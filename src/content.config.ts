@@ -11,6 +11,8 @@ export const VIZ = [
   "AttentionStepper",
   "ScalingViz",
   "AttentionCostCalc",
+  "IouPlayground",
+  "NmsStepper",
 ] as const;
 
 export type Block =
