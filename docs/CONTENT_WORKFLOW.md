@@ -35,4 +35,22 @@ This is the required process for every new topic (concept page, system-design ca
 | Date | Topics | Fact-check |
 |---|---|---|
 | 2026-12-10 | self-attention, kv-cache, backprop, iou-nms, rag-assistant case | done: 2 errors + 8 imprecisions fixed |
-| 2026-12-10 | normalization, decoding, lora, convolution, vit-patching | pending |
+| 2026-12-10 | normalization, decoding, lora, convolution, vit-patching | **pending** (see "Resume here") |
+
+## Resume here (state at the end of the 2026-12-10 session)
+
+The session stopped on the user's usage limit. State of batch 2:
+
+| Topic | State | Where |
+|---|---|---|
+| lora | merged into `main`, pushed | — |
+| normalization | merged into `main`, pushed | — |
+| vit-patching | **finished and committed by its agent, not merged yet** | branch `concept/vit-patching` (pushed to origin) |
+| decoding | agent was still writing; **unfinished** | snapshot on origin `wip/decoding`; local worktree `.worktrees/decoding` (branch `concept/decoding`) may hold newer work |
+| convolution | agent was still writing; **unfinished** | snapshot on origin `wip/convolution`; local worktree `.worktrees/convolution` (branch `concept/convolution`) may hold newer work |
+
+Next steps:
+1. **vit-patching:** review (its "unsure facts" list: DeiT recipe, ToMe speed-up, registers details, timm pos-embed resize, dataset sizes, SAM/LLaVA token counts, MAC estimates), then `git merge --no-ff concept/vit-patching`, resolve the additive registry conflicts (keep both sides), run all checks (`npx astro build --force`), Pyodide drill run, push.
+2. **decoding, convolution:** first check whether the agents committed on their branches (`git log concept/decoding`, `git -C .worktrees/decoding status`). If not finished, start a new writing agent in the same worktree with `docs/agent-briefs/concept.md` and tell it to continue from the files already there (compare with `wip/<slug>`). Task blocks used: decoding = llm, order 30, prefix `dec-`, drill `sampling-numpy` (logits/temperature/top-k/top-p/min-p; viz: live distribution + speculative decoding step-through); convolution = cv, order 10, prefix `conv-`, drill `conv2d-numpy` (viz: sliding kernel + receptive-field explorer).
+3. After all five are merged: **independent fact-check** of lora, normalization, decoding, convolution, vit-patching with `docs/agent-briefs/factcheck.md`. Then update this table and tell the owner.
+4. Clean up: remove merged worktrees and the `wip/*` branches on origin.
