@@ -11,6 +11,8 @@ export const VIZ = [
   "AttentionStepper",
   "ScalingViz",
   "AttentionCostCalc",
+  "BackpropGraph",
+  "GradientFlow",
 ] as const;
 
 export type Block =
