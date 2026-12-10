@@ -45,6 +45,10 @@ preview/shot.sh attn "/ru/c/llm/self-attention/?depth=lead&theme=dark&step=6" 13
 
 The vault path defaults to `../ML_Knowledge_Graph_Obsidian/ML Knowledge Graph`. Override it with `VAULT_DIR`. The site never writes to the vault.
 
+## Adding topics: the required process
+
+Every new topic follows `docs/CONTENT_WORKFLOW.md`: write it with an agent in its own worktree (`docs/agent-briefs/concept.md`), review and merge, then **run an independent fact-check** (`docs/agent-briefs/factcheck.md`). A topic is not done until the fact-check has passed and its fixes are merged.
+
 ## Text and translations
 
 All text lives in the localization table under `src/i18n/`. Content files hold only structure and refer to text by key. Rules:
