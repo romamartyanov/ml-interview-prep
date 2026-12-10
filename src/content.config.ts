@@ -17,6 +17,8 @@ export const VIZ = [
   "GradientFlow",
   "IouPlayground",
   "NmsStepper",
+  "NormAxes",
+  "BnTrainEval",
 ] as const;
 
 export type Block =

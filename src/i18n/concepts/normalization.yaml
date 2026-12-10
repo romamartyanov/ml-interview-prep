@@ -1,0 +1,554 @@
+# Text of the normalization concept page (BatchNorm vs LayerNorm). Page structure: src/content/concepts/core/normalization.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "BatchNorm vs LayerNorm", ru: "BatchNorm vs LayerNorm (нормализация активаций)" }
+summary:
+  en: "Normalization layers keep activations at a steady scale, so deep networks train faster and more reliably. The key question is which values you average over: the batch (BatchNorm) or the features of one sample (LayerNorm, RMSNorm)."
+  ru: "Слои нормализации держат активации в стабильном масштабе, поэтому глубокие сети учатся быстрее и надёжнее. Главный вопрос — по каким значениям усреднять: по батчу (BatchNorm) или по признакам одного примера (LayerNorm, RMSNorm)."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Every layer of a network passes numbers (activations) to the next layer. During training the weights change, so the scale of these numbers drifts. One layer may start sending values around 0.01, another around 100. The next layer then has to keep adapting to a moving target. Training becomes slow, and it becomes sensitive to the learning rate and to the initial weights.
+
+    A **normalization layer** fixes the scale. It takes a group of values, subtracts their mean and divides by their standard deviation. Now the group has mean 0 and standard deviation 1. Then it multiplies by a learned scale $\gamma$ and adds a learned shift $\beta$, so the network can still choose the scale it wants.
+
+    Everyday example: teachers grade on different scales. One gives marks out of 5, another out of 100. Before you compare students, you convert every mark to "how far above the class average, in standard deviations". The question is: **which class do you compare with?**
+
+    - **BatchNorm** compares each value with the same channel in **other samples of the batch**. It needs a batch, and it behaves differently in training and inference.
+    - **LayerNorm** compares each value with the **other features of the same sample** (in a transformer, the same token). It does not care about the batch, and it does the same thing in training and inference.
+    - **RMSNorm** is LayerNorm without subtracting the mean. Many modern LLMs, such as Llama, use it.
+
+    Classic image CNNs such as ResNet use BatchNorm. Transformers use LayerNorm or RMSNorm.
+  ru: |
+    Каждый слой сети передаёт следующему числа — активации. Во время обучения веса меняются, и масштаб этих чисел уплывает. Один слой начинает выдавать значения около 0.01, другой — около 100. Следующему слою приходится всё время подстраиваться под движущуюся цель. Обучение становится медленным и чувствительным к learning rate и начальным весам.
+
+    **Слой нормализации** фиксирует масштаб. Он берёт группу значений, вычитает их среднее и делит на стандартное отклонение. Теперь у группы среднее 0 и стандартное отклонение 1. Потом он умножает на обучаемый масштаб $\gamma$ и прибавляет обучаемый сдвиг $\beta$ — так сеть всё равно может выбрать нужный ей масштаб.
+
+    Пример из жизни: учителя ставят оценки по разным шкалам. Один — из 5, другой — из 100. Чтобы сравнить учеников, вы переводите каждую оценку в «на сколько стандартных отклонений выше среднего по классу». Вопрос в том, **с каким классом сравнивать?**
+
+    - **BatchNorm** сравнивает значение с тем же каналом **в других примерах батча**. Ему нужен батч, и в обучении он ведёт себя иначе, чем на инференсе.
+    - **LayerNorm** сравнивает значение с **другими признаками того же примера** (в трансформере — того же токена). Батч ему не важен, и в обучении он делает то же, что на инференсе.
+    - **RMSNorm** — это LayerNorm без вычитания среднего. Его используют многие современные LLM, например Llama.
+
+    Классические CNN для картинок, например ResNet, используют BatchNorm. Трансформеры используют LayerNorm или RMSNorm.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "The math", ru: "Математика" }
+math.body:
+  en: |
+    **One formula for the whole family.** Take a group of $m$ values $x_1, \dots, x_m$. Compute their mean and variance:
+
+    $$
+    \mu = \frac{1}{m}\sum_{i=1}^{m} x_i, \qquad \sigma^2 = \frac{1}{m}\sum_{i=1}^{m} (x_i - \mu)^2
+    $$
+
+    Then normalise every value and apply the learned scale and shift:
+
+    $$
+    \hat x_i = \frac{x_i - \mu}{\sqrt{\sigma^2 + \varepsilon}}, \qquad y_i = \gamma\,\hat x_i + \beta
+    $$
+
+    In words: shift the group to mean 0, scale it to standard deviation 1, then let the network pick its own mean $\beta$ and scale $\gamma$. The small $\varepsilon$ (often $10^{-5}$) keeps you from dividing by zero when all values in the group are equal.
+
+    **Why $\gamma$ and $\beta$?** Without them, every layer would be forced to output mean 0 and variance 1. That may be a bad range for the next activation function. With $\gamma = \sigma$ and $\beta = \mu$ the layer can even undo the normalization. So it removes nothing the network needs; it only makes the scale easy to control.
+
+    **The only difference between the norms is the group**, that is, which axes you average over:
+
+    <div class="table-wrap">
+
+    | Norm | CNN tensor $(N, C, H, W)$: average over | Transformer tensor $(N, T, C)$: average over | Number of $(\mu, \sigma^2)$ pairs |
+    |---|---|---|---|
+    | BatchNorm | $N, H, W$ (one group per channel) | $N, T$ (one group per feature) | $C$ |
+    | LayerNorm | $C, H, W$ (one group per sample) | $C$ (one group per token) | $N$ or $N \cdot T$ |
+    | InstanceNorm | $H, W$ | — (rare) | $N \cdot C$ |
+    | GroupNorm | $H, W$ and $C/G$ channels | — (rare) | $N \cdot G$ |
+    | RMSNorm | — (rare) | $C$, but no mean | $N \cdot T$ |
+
+    </div>
+
+    Here $N$ is the batch size, $C$ the channels (features), $H \times W$ the spatial positions, $T$ the tokens, $G$ the number of groups.
+
+    **Learned parameters.** $\gamma$ and $\beta$ have one value per channel (per feature), in every norm above: $2C$ numbers. BatchNorm also keeps two **buffers** that are not trained by gradients: the running mean and running variance, $C$ numbers each.
+
+    **RMSNorm** skips the mean:
+
+    $$
+    y_i = g_i \cdot \frac{x_i}{\sqrt{\frac{1}{d}\sum_{j=1}^{d} x_j^2 + \varepsilon}}
+    $$
+
+    In words: divide the token's vector by its root mean square (its typical size), then multiply by a learned weight $g$. There is no $\beta$, so it has $d$ parameters instead of $2d$. It saves one reduction (no mean) and one addition. In practice LLMs train just as well with it.
+  ru: |
+    **Одна формула на всё семейство.** Возьмём группу из $m$ значений $x_1, \dots, x_m$. Посчитаем их среднее и дисперсию:
+
+    $$
+    \mu = \frac{1}{m}\sum_{i=1}^{m} x_i, \qquad \sigma^2 = \frac{1}{m}\sum_{i=1}^{m} (x_i - \mu)^2
+    $$
+
+    Потом нормализуем каждое значение и применяем обучаемые масштаб и сдвиг:
+
+    $$
+    \hat x_i = \frac{x_i - \mu}{\sqrt{\sigma^2 + \varepsilon}}, \qquad y_i = \gamma\,\hat x_i + \beta
+    $$
+
+    Словами: сдвигаем группу к среднему 0, масштабируем к стандартному отклонению 1, а потом даём сети самой выбрать среднее $\beta$ и масштаб $\gamma$. Маленькое $\varepsilon$ (часто $10^{-5}$) защищает от деления на ноль, когда все значения в группе одинаковые.
+
+    **Зачем $\gamma$ и $\beta$?** Без них каждый слой был бы обязан выдавать среднее 0 и дисперсию 1. Для следующей функции активации это может быть плохой диапазон. При $\gamma = \sigma$ и $\beta = \mu$ слой может даже полностью отменить нормализацию. То есть он не отнимает у сети ничего нужного, а только делает масштаб легко управляемым.
+
+    **Нормализации отличаются только группой** — тем, по каким осям усреднять:
+
+    <div class="table-wrap">
+
+    | Нормализация | CNN-тензор $(N, C, H, W)$: усредняем по | Тензор трансформера $(N, T, C)$: усредняем по | Число пар $(\mu, \sigma^2)$ |
+    |---|---|---|---|
+    | BatchNorm | $N, H, W$ (группа на канал) | $N, T$ (группа на признак) | $C$ |
+    | LayerNorm | $C, H, W$ (группа на пример) | $C$ (группа на токен) | $N$ или $N \cdot T$ |
+    | InstanceNorm | $H, W$ | — (редко) | $N \cdot C$ |
+    | GroupNorm | $H, W$ и $C/G$ каналов | — (редко) | $N \cdot G$ |
+    | RMSNorm | — (редко) | $C$, но без среднего | $N \cdot T$ |
+
+    </div>
+
+    Здесь $N$ — размер батча, $C$ — каналы (признаки), $H \times W$ — пространственные позиции, $T$ — токены, $G$ — число групп.
+
+    **Обучаемые параметры.** У $\gamma$ и $\beta$ по одному значению на канал (на признак) во всех нормализациях выше: $2C$ чисел. BatchNorm ещё хранит два **буфера (buffers)**, которые не обучаются градиентом: running mean и running variance, по $C$ чисел каждый.
+
+    **RMSNorm** пропускает среднее:
+
+    $$
+    y_i = g_i \cdot \frac{x_i}{\sqrt{\frac{1}{d}\sum_{j=1}^{d} x_j^2 + \varepsilon}}
+    $$
+
+    Словами: делим вектор токена на его среднеквадратичное значение (RMS, его типичный размер) и умножаем на обучаемый вес $g$. $\beta$ нет, поэтому параметров $d$, а не $2d$. Экономится одна редукция (нет среднего) и одно сложение. На практике LLM учатся с ним не хуже.
+
+h.example: { en: "A worked example you can do by hand", ru: "Пример, который можно посчитать вручную" }
+example.body:
+  en: |
+    A batch of 2 samples with 3 features each. The second sample is the first one times 3:
+
+    $$
+    X = \begin{pmatrix} 1 & 2 & 3 \\ 3 & 6 & 9 \end{pmatrix}
+    $$
+
+    Take $\gamma = 1$, $\beta = 0$ and ignore $\varepsilon$.
+
+    **BatchNorm: down each column (feature), across the batch.**
+
+    - Column 1 is $[1, 3]$: mean 2, variance $((1-2)^2 + (3-2)^2)/2 = 1$, std 1. Output $[-1, 1]$.
+    - Column 2 is $[2, 6]$: mean 4, variance 4, std 2. Output $[-1, 1]$.
+    - Column 3 is $[3, 9]$: mean 6, variance 9, std 3. Output $[-1, 1]$.
+    - Result: $\begin{pmatrix} -1 & -1 & -1 \\ 1 & 1 & 1 \end{pmatrix}$. Sample 1 is "below average" in every feature, sample 2 "above". Each output depends on the **other** sample.
+
+    **LayerNorm: along each row (sample), across its features.**
+
+    - Row 1 is $[1, 2, 3]$: mean 2, variance $(1 + 0 + 1)/3 = 0.667$, std 0.816. Output $[-1.22, 0, 1.22]$.
+    - Row 2 is $[3, 6, 9]$: mean 6, variance $(9 + 0 + 9)/3 = 6$, std 2.449. Output $[-1.22, 0, 1.22]$.
+    - The two rows give **the same** result. LayerNorm removes each sample's own scale, and it never looks at the other sample.
+
+    **RMSNorm on row 1:** mean of squares $(1 + 4 + 9)/3 = 4.667$, RMS $= \sqrt{4.667} = 2.160$. Output $[0.46, 0.93, 1.39]$. Row 2 gives the same again. The mean is not removed, so all values stay positive.
+  ru: |
+    Батч из 2 примеров по 3 признака. Второй пример — это первый, умноженный на 3:
+
+    $$
+    X = \begin{pmatrix} 1 & 2 & 3 \\ 3 & 6 & 9 \end{pmatrix}
+    $$
+
+    Пусть $\gamma = 1$, $\beta = 0$, а $\varepsilon$ не учитываем.
+
+    **BatchNorm: вниз по каждому столбцу (признаку), через батч.**
+
+    - Столбец 1 — $[1, 3]$: среднее 2, дисперсия $((1-2)^2 + (3-2)^2)/2 = 1$, std 1. Выход $[-1, 1]$.
+    - Столбец 2 — $[2, 6]$: среднее 4, дисперсия 4, std 2. Выход $[-1, 1]$.
+    - Столбец 3 — $[3, 9]$: среднее 6, дисперсия 9, std 3. Выход $[-1, 1]$.
+    - Итог: $\begin{pmatrix} -1 & -1 & -1 \\ 1 & 1 & 1 \end{pmatrix}$. Пример 1 «ниже среднего» по всем признакам, пример 2 — «выше». Каждый выход зависит от **другого** примера.
+
+    **LayerNorm: вдоль каждой строки (примера), по его признакам.**
+
+    - Строка 1 — $[1, 2, 3]$: среднее 2, дисперсия $(1 + 0 + 1)/3 = 0.667$, std 0.816. Выход $[-1.22, 0, 1.22]$.
+    - Строка 2 — $[3, 6, 9]$: среднее 6, дисперсия $(9 + 0 + 9)/3 = 6$, std 2.449. Выход $[-1.22, 0, 1.22]$.
+    - Две строки дают **одинаковый** результат. LayerNorm убирает собственный масштаб каждого примера и никогда не смотрит на другой пример.
+
+    **RMSNorm для строки 1:** среднее квадратов $(1 + 4 + 9)/3 = 4.667$, RMS $= \sqrt{4.667} = 2.160$. Выход $[0.46, 0.93, 1.39]$. Строка 2 снова даёт то же самое. Среднее не вычитается, поэтому все значения остаются положительными.
+
+h.traineval: { en: "BatchNorm in training and in inference", ru: "BatchNorm на обучении и на инференсе" }
+traineval.body:
+  en: |
+    In training, BatchNorm uses the mean and variance of the **current batch**. At inference you may have one image, and its output must not depend on which other images happen to be in the batch. So BatchNorm keeps **running statistics**: an exponential moving average of the batch mean and variance, updated at every training step.
+
+    $$
+    \mu_\text{run} \leftarrow (1 - m)\,\mu_\text{run} + m\,\mu_\text{batch}, \qquad \sigma^2_\text{run} \leftarrow (1 - m)\,\sigma^2_\text{run} + m\,\sigma^2_\text{batch, unbiased}
+    $$
+
+    In words: keep 90% of the old value and mix in 10% of the new batch (PyTorch's default momentum $m = 0.1$).
+
+    - **Train mode** (`model.train()`): normalise with the batch statistics, and update the running ones.
+    - **Eval mode** (`model.eval()`): normalise with the running statistics. Nothing is updated. Now BatchNorm is a fixed per-channel scale and shift.
+    - PyTorch normalises with the **biased** variance (divide by $n$) but stores the **unbiased** one (divide by $n - 1$) in the running variance. The running stats start at mean 0 and variance 1.
+    - **Watch the momentum convention.** In PyTorch, `momentum=0.1` is the weight of the **new** batch. In Keras, `momentum=0.99` is the weight of the **old** value. They describe the same kind of update.
+    - **LayerNorm and RMSNorm have no running statistics.** They compute everything from the current sample, so train and eval modes are the same.
+
+    In the simulation below, try batch size 2 or 4: the batch statistics jump around, so the same input gets a different output every step. Then try a small momentum: the running mean needs hundreds of steps to forget its starting value of 0.
+  ru: |
+    При обучении BatchNorm берёт среднее и дисперсию **текущего батча**. На инференсе картинка может быть одна, и её выход не должен зависеть от того, какие ещё картинки случайно оказались в батче. Поэтому BatchNorm хранит **скользящую статистику (running statistics)**: экспоненциальное скользящее среднее от среднего и дисперсии батча, которое обновляется на каждом шаге обучения.
+
+    $$
+    \mu_\text{run} \leftarrow (1 - m)\,\mu_\text{run} + m\,\mu_\text{batch}, \qquad \sigma^2_\text{run} \leftarrow (1 - m)\,\sigma^2_\text{run} + m\,\sigma^2_\text{batch, unbiased}
+    $$
+
+    Словами: оставляем 90% старого значения и подмешиваем 10% нового батча (momentum по умолчанию в PyTorch $m = 0.1$).
+
+    - **Режим train** (`model.train()`): нормализуем статистикой батча и обновляем running stats.
+    - **Режим eval** (`model.eval()`): нормализуем running stats. Ничего не обновляется. Теперь BatchNorm — это фиксированный масштаб и сдвиг для каждого канала.
+    - PyTorch нормализует **смещённой** дисперсией (делит на $n$), а в running variance кладёт **несмещённую** (делит на $n - 1$). Running stats стартуют со среднего 0 и дисперсии 1.
+    - **Следите за соглашением о momentum.** В PyTorch `momentum=0.1` — это вес **нового** батча. В Keras `momentum=0.99` — это вес **старого** значения. Обновление по сути одно и то же.
+    - **У LayerNorm и RMSNorm нет running statistics.** Они всё считают по текущему примеру, поэтому режимы train и eval у них одинаковые.
+
+    В симуляции ниже попробуйте батч 2 или 4: статистика батча скачет, и один и тот же вход каждый шаг получает другой выход. Потом поставьте маленький momentum: running mean нужны сотни шагов, чтобы забыть стартовое значение 0.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    From scratch in numpy. The only thing that changes between BatchNorm and LayerNorm is the axes:
+
+    ```python
+    import numpy as np
+
+    def batchnorm(x, gamma, beta, run_mean, run_var, training, momentum=0.1, eps=1e-5):
+        axes = (0,) + tuple(range(2, x.ndim))        # (N, C) -> (0,);  (N, C, H, W) -> (0, 2, 3)
+        shape = (1, -1) + (1,) * (x.ndim - 2)        # (C,) -> broadcastable to x
+        if training:
+            n = x.size // x.shape[1]                 # values per channel
+            mean = x.mean(axis=axes)
+            var = x.var(axis=axes)                   # biased: divide by n
+            run_mean = (1 - momentum) * run_mean + momentum * mean
+            run_var = (1 - momentum) * run_var + momentum * var * n / (n - 1)  # unbiased
+        else:
+            mean, var = run_mean, run_var
+        x_hat = (x - mean.reshape(shape)) / np.sqrt(var.reshape(shape) + eps)
+        return gamma.reshape(shape) * x_hat + beta.reshape(shape), run_mean, run_var
+
+    def layernorm(x, gamma, beta, eps=1e-5):         # over the last axis, e.g. (N, T, C)
+        mean = x.mean(axis=-1, keepdims=True)
+        var = x.var(axis=-1, keepdims=True)
+        return gamma * (x - mean) / np.sqrt(var + eps) + beta
+
+    def rmsnorm(x, weight, eps=1e-6):
+        return x / np.sqrt((x ** 2).mean(axis=-1, keepdims=True) + eps) * weight
+    ```
+
+    The same layers in PyTorch:
+
+    ```python
+    import torch.nn as nn
+
+    nn.BatchNorm2d(256)              # (N, 256, H, W); momentum=0.1, eps=1e-5
+    nn.LayerNorm(4096)               # normalises the last dimension of (N, T, 4096)
+    nn.RMSNorm(4096)                 # recent PyTorch versions; older code writes its own
+    nn.GroupNorm(32, 256)            # 32 groups of 8 channels
+    nn.InstanceNorm2d(256)
+
+    model.train()                    # BatchNorm: batch stats + update running stats
+    model.eval()                     # BatchNorm: running stats; also turns dropout off
+    ```
+  ru: |
+    С нуля на numpy. Между BatchNorm и LayerNorm меняются только оси:
+
+    ```python
+    import numpy as np
+
+    def batchnorm(x, gamma, beta, run_mean, run_var, training, momentum=0.1, eps=1e-5):
+        axes = (0,) + tuple(range(2, x.ndim))        # (N, C) -> (0,);  (N, C, H, W) -> (0, 2, 3)
+        shape = (1, -1) + (1,) * (x.ndim - 2)        # (C,) -> форма для broadcasting к x
+        if training:
+            n = x.size // x.shape[1]                 # значений на канал
+            mean = x.mean(axis=axes)
+            var = x.var(axis=axes)                   # смещённая: делим на n
+            run_mean = (1 - momentum) * run_mean + momentum * mean
+            run_var = (1 - momentum) * run_var + momentum * var * n / (n - 1)  # несмещённая
+        else:
+            mean, var = run_mean, run_var
+        x_hat = (x - mean.reshape(shape)) / np.sqrt(var.reshape(shape) + eps)
+        return gamma.reshape(shape) * x_hat + beta.reshape(shape), run_mean, run_var
+
+    def layernorm(x, gamma, beta, eps=1e-5):         # по последней оси, например (N, T, C)
+        mean = x.mean(axis=-1, keepdims=True)
+        var = x.var(axis=-1, keepdims=True)
+        return gamma * (x - mean) / np.sqrt(var + eps) + beta
+
+    def rmsnorm(x, weight, eps=1e-6):
+        return x / np.sqrt((x ** 2).mean(axis=-1, keepdims=True) + eps) * weight
+    ```
+
+    Те же слои в PyTorch:
+
+    ```python
+    import torch.nn as nn
+
+    nn.BatchNorm2d(256)              # (N, 256, H, W); momentum=0.1, eps=1e-5
+    nn.LayerNorm(4096)               # нормализует последнюю ось (N, T, 4096)
+    nn.RMSNorm(4096)                 # в свежих версиях PyTorch; в старом коде пишут свой
+    nn.GroupNorm(32, 256)            # 32 группы по 8 каналов
+    nn.InstanceNorm2d(256)
+
+    model.train()                    # BatchNorm: статистика батча + обновление running stats
+    model.eval()                     # BatchNorm: running stats; заодно выключает dropout
+    ```
+
+h.variants: { en: "GroupNorm, InstanceNorm, RMSNorm: when to use which", ru: "GroupNorm, InstanceNorm, RMSNorm: когда что" }
+variants.body:
+  en: |
+    BatchNorm is only as good as its batch statistics. With 1–2 images per GPU, which is common in detection and segmentation with large images, those statistics are too noisy. The other norms do not use the batch at all:
+
+    <div class="table-wrap">
+
+    | Norm | Depends on the batch? | Typical use |
+    |---|---|---|
+    | BatchNorm | yes | CNN classifiers and backbones with a decent batch per GPU (roughly 16 or more) |
+    | GroupNorm | no | CNNs with small batches: detection, segmentation, video. 32 groups is the usual default |
+    | InstanceNorm | no | style transfer and some image generation: removes each image's own contrast |
+    | LayerNorm | no | transformers (text and ViT), RNNs |
+    | RMSNorm | no | many modern LLMs (Llama and others) |
+
+    </div>
+
+    - **GroupNorm** sits between the two extremes. With one group it is LayerNorm over $(C, H, W)$. With one channel per group it is InstanceNorm. The GroupNorm paper (Wu and He, 2018) showed that its accuracy stays nearly flat as the batch shrinks, while BatchNorm gets much worse below a few images per GPU.
+    - **InstanceNorm** throws away per-image contrast and colour statistics. For style transfer this is a feature. For classification it often throws away useful signal.
+    - **Frozen BatchNorm** is another common fix for small batches: take a backbone pretrained with BatchNorm and keep its BN layers in eval mode, with fixed $\gamma$, $\beta$ and running stats.
+  ru: |
+    BatchNorm хорош ровно настолько, насколько хороша статистика батча. При 1–2 картинках на GPU, что обычно для детекции и сегментации на больших картинках, эта статистика слишком шумная. Остальные нормализации батч вообще не используют:
+
+    <div class="table-wrap">
+
+    | Нормализация | Зависит от батча? | Где обычно |
+    |---|---|---|
+    | BatchNorm | да | CNN-классификаторы и бэкбоны (backbone) при приличном батче на GPU (примерно от 16) |
+    | GroupNorm | нет | CNN с маленьким батчем: детекция, сегментация, видео. Обычно 32 группы |
+    | InstanceNorm | нет | перенос стиля и часть генерации картинок: убирает собственный контраст картинки |
+    | LayerNorm | нет | трансформеры (текст и ViT), RNN |
+    | RMSNorm | нет | многие современные LLM (Llama и другие) |
+
+    </div>
+
+    - **GroupNorm** — середина между двумя крайностями. С одной группой это LayerNorm по $(C, H, W)$. С одним каналом в группе — InstanceNorm. Статья про GroupNorm (Wu и He, 2018) показала, что его точность почти не меняется при уменьшении батча, а BatchNorm сильно проседает, когда картинок на GPU остаётся несколько.
+    - **InstanceNorm** выбрасывает статистику контраста и цвета каждой картинки. Для переноса стиля это плюс. Для классификации он часто выбрасывает полезный сигнал.
+    - **Замороженный BatchNorm (frozen BN)** — ещё одно частое решение для маленьких батчей: берём бэкбон, предобученный с BatchNorm, и держим его BN-слои в режиме eval с фиксированными $\gamma$, $\beta$ и running stats.
+
+transformers.teaser: { en: "why transformers use LayerNorm or RMSNorm; Pre-LN vs Post-LN", ru: "почему трансформеры используют LayerNorm или RMSNorm; Pre-LN vs Post-LN" }
+transformers.body:
+  en: |
+    Why it matters: "where does the norm go?" decides whether a deep transformer trains at all without careful tuning.
+
+    **Why not BatchNorm in a transformer?**
+
+    - **Variable lengths and padding.** Batches mix short and long sequences, padded to one length. BatchNorm would average real tokens with padding tokens, unless you mask them carefully.
+    - **Dependence between samples and positions.** With BatchNorm, a sequence's output depends on the other sequences in the batch. It also averages over all positions, including future tokens, so a causal LM would get a small leak of future information during training.
+    - **Generation runs one token at a time.** At inference the "batch" is a few tokens from different requests. You would rely entirely on running stats, which may not match.
+    - **Statistics of text activations vary a lot** between batches, so the running stats are noisy. LayerNorm normalises each token by itself and avoids all of this.
+
+    **Post-LN vs Pre-LN.** A transformer block has a residual connection around each sub-layer $F$ (attention or MLP):
+
+    - **Post-LN** (the original 2017 Transformer): $x \leftarrow \text{LN}(x + F(x))$. The norm sits on the main residual path.
+    - **Pre-LN** (GPT-2 and most models since): $x \leftarrow x + F(\text{LN}(x))$, with one extra LN before the output head. The residual path from input to output has no norm on it.
+
+    <div class="table-wrap">
+
+    | | Post-LN | Pre-LN |
+    |---|---|---|
+    | Gradient path | every gradient passes through every LN on the way down | a clean identity path through the residuals |
+    | Stability | gradients near the output are large at the start; needs learning-rate warmup, can diverge when deep | trains stably, tolerates higher learning rates, warmup is less critical |
+    | Known downside | harder to train deep stacks | the residual stream grows with depth, so late layers change it relatively little |
+
+    </div>
+
+    Xiong et al. (2020) analysed this: with Post-LN, the gradients of the last layers are large at initialisation, which is why it needs warmup. Pre-LN keeps them well-behaved. Most modern LLMs use Pre-LN with RMSNorm (Llama is an example). Some recent models add more norms for stability, for example a norm on the queries and keys inside attention (QK-norm).
+  ru: |
+    Почему это важно: от того, «где стоит нормализация», зависит, будет ли глубокий трансформер вообще учиться без тонкой настройки.
+
+    **Почему не BatchNorm в трансформере?**
+
+    - **Разная длина и паддинг (padding).** В батче смешаны короткие и длинные последовательности, дополненные до одной длины. BatchNorm усреднял бы настоящие токены вместе с паддингом, если их аккуратно не маскировать.
+    - **Зависимость между примерами и позициями.** С BatchNorm выход последовательности зависит от других последовательностей в батче. А ещё он усредняет по всем позициям, включая будущие токены, и каузальная LM при обучении получала бы небольшую утечку информации из будущего.
+    - **Генерация идёт по одному токену.** На инференсе «батч» — это несколько токенов из разных запросов. Пришлось бы полностью полагаться на running stats, которые могут не совпасть.
+    - **Статистика активаций на тексте сильно гуляет** от батча к батчу, поэтому running stats шумные. LayerNorm нормализует каждый токен сам по себе и избегает всего этого.
+
+    **Post-LN vs Pre-LN.** В блоке трансформера вокруг каждого подслоя $F$ (attention или MLP) есть residual connection:
+
+    - **Post-LN** (исходный Transformer 2017 года): $x \leftarrow \text{LN}(x + F(x))$. Нормализация стоит на основном residual-пути.
+    - **Pre-LN** (GPT-2 и большинство моделей после него): $x \leftarrow x + F(\text{LN}(x))$ и ещё одна LN перед выходной головой. На residual-пути от входа к выходу нормализации нет.
+
+    <div class="table-wrap">
+
+    | | Post-LN | Pre-LN |
+    |---|---|---|
+    | Путь градиента | каждый градиент по пути вниз проходит через каждую LN | чистый тождественный путь через residual-связи |
+    | Стабильность | градиенты у выхода в начале большие; нужен warmup learning rate, глубокая сеть может разойтись | учится стабильно, терпит больший learning rate, warmup менее критичен |
+    | Известный минус | глубокие стеки учить труднее | residual-поток растёт с глубиной, и поздние слои меняют его относительно слабо |
+
+    </div>
+
+    Xiong et al. (2020) это разобрали: в Post-LN градиенты последних слоёв при инициализации большие, поэтому ей нужен warmup. В Pre-LN они ведут себя хорошо. Большинство современных LLM используют Pre-LN с RMSNorm (пример — Llama). Некоторые свежие модели добавляют ещё нормализации ради стабильности, например нормализацию запросов и ключей внутри attention (QK-norm).
+
+h.bugs: { en: "BatchNorm bugs that ship to production", ru: "Баги BatchNorm, которые доезжают до продакшена" }
+bugs.intro:
+  en: "BatchNorm is the only common layer whose output depends on other samples and on the train/eval mode. Most of its bugs come from that."
+  ru: "BatchNorm — единственный распространённый слой, чей выход зависит от других примеров и от режима train/eval. Отсюда почти все его баги."
+bugs.teaser: { en: "the usual failures, how each one shows up, and the check that finds it", ru: "типичные поломки, как каждая проявляется и какая проверка её находит" }
+bugs.body:
+  en: |
+    Why it matters: these bugs rarely crash. The model trains, the validation number is just wrong, or production is worse than offline.
+
+    - **Forgot `model.eval()`.** Inference uses batch statistics. Predictions change with the batch: the same image gets a different score alone than in a batch of 64. With batch size 1 on a `(1, C)` input, PyTorch raises an error in train mode; with `(1, C, H, W)` it silently normalises over one image. *Check:* run the same input alone and inside a batch; in eval mode the outputs must match exactly.
+    - **Forgot `model.train()` after validation.** The running stats stop updating, and dropout stays off. Training quietly gets worse after the first validation.
+    - **Batch size 1 or tiny batches.** Statistics are noise (see the simulation). With 2 values the normalised outputs are just $\pm 1$. *Fix:* GroupNorm, frozen BN, SyncBN, or a bigger batch. Gradient accumulation does **not** help: each micro-batch is still normalised on its own.
+    - **Non-i.i.d. batches.** If each batch holds one class, one domain or one video, its statistics differ from the overall ones. Train mode then sees one distribution and eval mode another. *Fix:* shuffle so each batch is mixed. In contrastive learning, the batch statistics can even leak information between the positive pair (MoCo shuffles BN across GPUs for this reason).
+    - **Fine-tuning with "frozen" BN.** Setting `requires_grad=False` freezes $\gamma$ and $\beta$, but in train mode the running stats **still update** from your small new batches. *Fix:* call `.eval()` on the BN modules after `model.train()`, or replace them with a frozen version (torchvision has `FrozenBatchNorm2d`; detection code often uses it for the backbone).
+    - **Train/test distribution shift.** Running stats describe the training data. A new camera, lighting or preprocessing changes the activation statistics, and every BN layer is off a bit. *Check:* recompute the BN statistics on a sample of the new data (no labels needed) and see whether accuracy recovers.
+    - **Running stats from the wrong weights.** The running average lags behind the changing weights. After a large learning-rate step, after weight averaging (EMA or SWA) or after pruning, the stored stats do not match the weights. *Fix:* run a few hundred batches in train mode without gradient updates to re-estimate them.
+  ru: |
+    Почему это важно: эти баги редко что-то роняют. Модель учится, просто число на валидации неверное или в продакшене хуже, чем офлайн.
+
+    - **Забыли `model.eval()`.** Инференс идёт со статистикой батча. Предсказания меняются от батча к батчу: одна и та же картинка получает один score отдельно и другой в батче из 64. При размере батча 1 и входе `(1, C)` PyTorch в режиме train бросает ошибку; при `(1, C, H, W)` молча нормализует по одной картинке. *Проверка:* прогоните один и тот же вход отдельно и внутри батча; в режиме eval выходы должны совпасть точно.
+    - **Забыли `model.train()` после валидации.** Running stats перестают обновляться, dropout остаётся выключен. Обучение тихо портится после первой валидации.
+    - **Батч 1 или крошечные батчи.** Статистика — это шум (см. симуляцию). При 2 значениях нормализованные выходы — просто $\pm 1$. *Решение:* GroupNorm, замороженный BN, SyncBN или батч побольше. Gradient accumulation **не** помогает: каждый micro-batch всё равно нормализуется сам по себе.
+    - **Не-i.i.d. батчи.** Если в батче один класс, один домен или одно видео, его статистика отличается от общей. Режим train видит одно распределение, режим eval — другое. *Решение:* перемешивать данные, чтобы батчи были смешанными. В контрастивном обучении (contrastive learning) статистика батча может даже передавать информацию между парой позитивов (поэтому MoCo перемешивает BN между GPU).
+    - **Fine-tuning с «замороженным» BN.** `requires_grad=False` замораживает $\gamma$ и $\beta$, но в режиме train running stats **всё равно обновляются** по вашим маленьким новым батчам. *Решение:* после `model.train()` вызвать `.eval()` у BN-модулей или заменить их замороженной версией (в torchvision есть `FrozenBatchNorm2d`; код для детекции часто использует его в бэкбоне).
+    - **Сдвиг распределения между train и test.** Running stats описывают обучающие данные. Новая камера, освещение или препроцессинг меняют статистику активаций, и каждый BN-слой немного ошибается. *Проверка:* пересчитайте статистику BN на выборке новых данных (разметка не нужна) и посмотрите, восстановится ли точность.
+    - **Running stats от других весов.** Скользящее среднее отстаёт от меняющихся весов. После большого шага learning rate, после усреднения весов (EMA или SWA) или после прунинга (pruning) сохранённая статистика не соответствует весам. *Решение:* прогоните несколько сотен батчей в режиме train без обновления весов, чтобы пересчитать её.
+
+h.deploy: { en: "Inference, distributed training and precision", ru: "Инференс, распределённое обучение и точность" }
+deploy.teaser: { en: "folding BN into the conv, SyncBatchNorm, eps and fp16", ru: "вклейка BN в свёртку, SyncBatchNorm, eps и fp16" }
+deploy.body:
+  en: |
+    Why it matters: in eval mode BatchNorm is free, if you fold it. In distributed training it is not free, if you synchronise it.
+
+    **Folding BN into the previous conv.** In eval mode BatchNorm is a fixed per-channel affine map: $y = s \cdot z + t$, with $s = \gamma / \sqrt{\sigma^2_\text{run} + \varepsilon}$ and $t = \beta - s\,\mu_\text{run}$. If $z = W x + b$ comes from a conv or linear layer, merge the two into one layer:
+
+    $$
+    W' = s \cdot W, \qquad b' = s\,(b - \mu_\text{run}) + \beta
+    $$
+
+    Here $s$ multiplies every weight of output channel $c$. Worked numbers for one channel: $W = 0.5$, $b = 1$, $\mu_\text{run} = 3$, $\sigma^2_\text{run} + \varepsilon = 4$, $\gamma = 3$, $\beta = 1$.
+
+    - $s = 3 / \sqrt{4} = 1.5$. So $W' = 0.75$ and $b' = 1.5 \cdot (1 - 3) + 1 = -2$.
+    - Check with $x = 6$: the conv gives $0.5 \cdot 6 + 1 = 4$; BN gives $(4 - 3)/2 \cdot 3 + 1 = 2.5$. The folded layer gives $0.75 \cdot 6 - 2 = 2.5$. ✓
+
+    The BN layer disappears: one fewer memory pass per layer, which matters on phones and edge devices. Inference toolkits usually do this for you. It works only with fixed (eval-mode) statistics, and only when nothing non-linear sits between the conv and the BN.
+
+    **SyncBatchNorm.** With data parallelism each GPU normally computes BN statistics on its own local batch. With 2 images per GPU that is noisy, even if the global batch is 64. `torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)` makes every BN layer combine the per-channel sums across all GPUs, so the statistics come from the global batch. The cost: an extra collective operation in every BN layer, in forward and in backward. The data is small (a few numbers per channel), but each call is a synchronisation point between GPUs.
+
+    **eps and fp16.** Normalization is where low precision breaks first:
+
+    - **Overflow.** fp16's largest value is 65,504. An activation of 300 has a square of 90,000: computing the variance in fp16 overflows to inf.
+    - **Cancellation.** The shortcut $E[x^2] - E[x]^2$ subtracts two large, nearly equal numbers. When the mean is large compared with the spread, the result is mostly rounding error and can be negative, so $\sqrt{\cdot}$ gives NaN. Use the two-pass formula or Welford's algorithm.
+    - **eps that does nothing.** fp16 has about 3 decimal digits. $1 + 10^{-5}$ rounds back to 1, so $\varepsilon$ only helps when the variance is tiny.
+    - **Fix:** compute norm statistics in fp32, even inside mixed precision. PyTorch autocast already runs LayerNorm and GroupNorm in fp32. A typical RMSNorm in LLM code also casts to fp32 for the mean of squares, then casts back. bf16 has the fp32 range, so overflow is rarer, but its precision is even lower.
+  ru: |
+    Почему это важно: в режиме eval BatchNorm бесплатен, если его вклеить. В распределённом обучении он не бесплатен, если его синхронизировать.
+
+    **Вклейка BN в предыдущую свёртку (BN folding).** В режиме eval BatchNorm — фиксированное аффинное преобразование для каждого канала: $y = s \cdot z + t$, где $s = \gamma / \sqrt{\sigma^2_\text{run} + \varepsilon}$ и $t = \beta - s\,\mu_\text{run}$. Если $z = W x + b$ выходит из свёртки или линейного слоя, их можно слить в один слой:
+
+    $$
+    W' = s \cdot W, \qquad b' = s\,(b - \mu_\text{run}) + \beta
+    $$
+
+    Здесь $s$ умножает все веса выходного канала $c$. Посчитаем для одного канала: $W = 0.5$, $b = 1$, $\mu_\text{run} = 3$, $\sigma^2_\text{run} + \varepsilon = 4$, $\gamma = 3$, $\beta = 1$.
+
+    - $s = 3 / \sqrt{4} = 1.5$. Значит, $W' = 0.75$ и $b' = 1.5 \cdot (1 - 3) + 1 = -2$.
+    - Проверка на $x = 6$: свёртка даёт $0.5 \cdot 6 + 1 = 4$; BN даёт $(4 - 3)/2 \cdot 3 + 1 = 2.5$. Слитый слой даёт $0.75 \cdot 6 - 2 = 2.5$. ✓
+
+    BN-слой исчезает: на каждый слой на один проход по памяти меньше, что важно на телефонах и edge-устройствах. Инструменты для инференса обычно делают это сами. Это работает только с фиксированной статистикой (режим eval) и только если между свёрткой и BN нет ничего нелинейного.
+
+    **SyncBatchNorm.** При data parallel каждая GPU обычно считает статистику BN по своему локальному батчу. При 2 картинках на GPU это шумно, даже если глобальный батч 64. `torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)` заставляет каждый BN-слой складывать суммы по каналам со всех GPU, и статистика считается по глобальному батчу. Цена: лишняя коллективная операция (collective) в каждом BN-слое, и в forward, и в backward. Данных мало (несколько чисел на канал), но каждый вызов — точка синхронизации между GPU.
+
+    **eps и fp16.** Нормализация — место, где низкая точность ломается первой:
+
+    - **Переполнение (overflow).** Максимум fp16 — 65 504. У активации 300 квадрат 90 000: дисперсия в fp16 переполнится до inf.
+    - **Взаимное уничтожение (cancellation).** Короткая формула $E[x^2] - E[x]^2$ вычитает два больших почти равных числа. Когда среднее большое по сравнению с разбросом, результат — в основном ошибка округления и может быть отрицательным, и тогда $\sqrt{\cdot}$ даёт NaN. Используйте формулу в два прохода или алгоритм Уэлфорда (Welford).
+    - **eps, который ничего не делает.** У fp16 около 3 десятичных знаков. $1 + 10^{-5}$ округляется обратно до 1, поэтому $\varepsilon$ помогает, только когда дисперсия крошечная.
+    - **Решение:** считать статистику нормализации в fp32 даже внутри mixed precision. Autocast в PyTorch уже выполняет LayerNorm и GroupNorm в fp32. Типичный RMSNorm в коде LLM тоже переводит значения в fp32 для среднего квадратов, а потом обратно. У bf16 диапазон как у fp32, поэтому переполнения реже, но точность у него ещё ниже.
+
+h.choose: { en: "Choosing a normalization for a new model", ru: "Выбор нормализации для новой модели" }
+choose.teaser: { en: "decisions for detection, LLMs and on-device models; the price of SyncBN; how to test the choice", ru: "решения для детекции, LLM и моделей на устройстве; цена SyncBN; как проверить выбор" }
+choose.body:
+  en: |
+    Why it matters: the norm decides your minimum batch per GPU, how many GPUs must talk to each other at every layer, and whether the model folds into a fast kernel on a phone.
+
+    **1. Start from the constraints.** Three questions decide most cases: How many samples per GPU will training see? Must inference work on one sample or a stream? Where does the model run, and does the runtime fuse the norm away?
+
+    <div class="table-wrap">
+
+    | Situation | Good default | Why |
+    |---|---|---|
+    | Detection or segmentation, 1–4 images per GPU | pretrained backbone with frozen BN; GroupNorm (or SyncBN) in the new heads | local batch stats would be noise; frozen BN costs nothing at inference |
+    | Same, training from scratch | GroupNorm, or SyncBN if the interconnect is fast | needs real statistics; GN has no communication |
+    | LLM pretraining | Pre-LN with RMSNorm; maybe QK-norm | no batch dependence; stable at scale; cheap |
+    | On-device CNN | BatchNorm, folded into the conv for export | zero inference cost; GN and LN cannot be folded, because their stats depend on the input |
+    | ViT | LayerNorm (Pre-LN) | the standard recipe; pretrained weights expect it |
+
+    </div>
+
+    **2. The price of SyncBN, in numbers.** ResNet-50 has 53 BN layers with 26,560 channels in total. In the simplest scheme each layer all-reduces two numbers per channel in forward (the sum and the sum of squares) and two in backward:
+
+    - Data per step: $26{,}560 \times 4 \times 4$ bytes $\approx 425$ KB. The gradient all-reduce for its 25.6M parameters is $25.6 \cdot 10^6 \times 4$ bytes $\approx 102$ MB. So SyncBN adds well under 1% of the bytes.
+    - But it adds **about 106 small blocking collectives per step** (53 forward + 53 backward). Each one waits for the slowest GPU, and the network latency is paid every time. Across nodes with a slow interconnect, this latency, not bandwidth, is what you feel in step time.
+    - PyTorch's implementation gathers every GPU's mean and variance in forward instead, so that part grows with the number of GPUs. It is still small next to the gradients within one node.
+    - So: SyncBN is usually cheap inside one node with fast links. Across many nodes, measure it, or sync within groups of GPUs, or use GroupNorm instead.
+
+    **3. How I would test the choice.**
+
+    - **Same budget, small ablation.** Train the candidates (BN, SyncBN, GN, frozen BN) for a short schedule with the same data, augmentations and learning-rate search. One norm often needs a different learning rate or warmup; a fixed learning rate makes the comparison unfair.
+    - **Metrics:** the task metric (mAP, accuracy, perplexity) with a few seeds, plus step time and memory. For LLMs, also count loss spikes and divergences.
+    - **Robustness:** accuracy versus batch size (BN degrades, GN should not), and on shifted data. For BN, compare stored running stats with stats recomputed on held-out data.
+    - **Deployment check:** export, fold, and compare outputs with the training framework on real inputs, in the target precision. Measure on-device latency.
+    - **Watch the second-order effects:** dropping SyncBN may allow faster scaling to more nodes; switching BN to GN loses free folding on device.
+  ru: |
+    Почему это важно: от нормализации зависят минимальный батч на GPU, сколько GPU должны общаться на каждом слое и сольётся ли модель в быстрый kernel на телефоне.
+
+    **1. Начать с ограничений.** Большинство случаев решают три вопроса. Сколько примеров на GPU увидит обучение? Должен ли инференс работать на одном примере или на потоке? Где работает модель и умеет ли рантайм вклеить нормализацию?
+
+    <div class="table-wrap">
+
+    | Ситуация | Хороший вариант по умолчанию | Почему |
+    |---|---|---|
+    | Детекция или сегментация, 1–4 картинки на GPU | предобученный бэкбон с замороженным BN; GroupNorm (или SyncBN) в новых головах | локальная статистика батча была бы шумом; замороженный BN на инференсе ничего не стоит |
+    | То же, обучение с нуля | GroupNorm или SyncBN, если interconnect быстрый | нужна настоящая статистика; у GN нет коммуникаций |
+    | Предобучение LLM | Pre-LN с RMSNorm; возможно, QK-norm | нет зависимости от батча; стабильно на масштабе; дёшево |
+    | CNN на устройстве | BatchNorm, вклеенный в свёртку при экспорте | ноль стоимости на инференсе; GN и LN не вклеиваются, потому что их статистика зависит от входа |
+    | ViT | LayerNorm (Pre-LN) | стандартный рецепт; предобученные веса ждут именно его |
+
+    </div>
+
+    **2. Цена SyncBN в цифрах.** В ResNet-50 53 BN-слоя, всего 26 560 каналов. В простейшей схеме каждый слой делает all-reduce двух чисел на канал в forward (суммы и суммы квадратов) и двух в backward:
+
+    - Данных за шаг: $26\,560 \times 4 \times 4$ байта $\approx 425$ KB. All-reduce градиентов для её 25.6M параметров — $25.6 \cdot 10^6 \times 4$ байта $\approx 102$ MB. Значит, SyncBN добавляет намного меньше 1% байтов.
+    - Но он добавляет **около 106 маленьких блокирующих коллективных операций на шаг** (53 в forward + 53 в backward). Каждая ждёт самую медленную GPU, и задержка (latency) сети платится каждый раз. Между узлами с медленной сетью время шага увеличивает именно эта задержка, а не пропускная способность.
+    - Реализация в PyTorch вместо этого в forward собирает среднее и дисперсию с каждой GPU (all-gather), поэтому эта часть растёт с числом GPU. Внутри одного узла это всё равно мало по сравнению с градиентами.
+    - Итого: внутри одного узла с быстрыми связями SyncBN обычно дешёвый. На многих узлах — измеряйте, синхронизируйте внутри групп GPU или берите GroupNorm.
+
+    **3. Как я бы проверял выбор.**
+
+    - **Одинаковый бюджет, маленькая абляция (ablation).** Обучить кандидатов (BN, SyncBN, GN, замороженный BN) по короткому расписанию с одинаковыми данными, аугментациями и поиском learning rate. Одной нормализации часто нужен другой learning rate или warmup; фиксированный learning rate делает сравнение нечестным.
+    - **Метрики:** метрика задачи (mAP, accuracy, perplexity) на нескольких сидах (seeds), плюс время шага и память. Для LLM — ещё число всплесков лосса (loss spikes) и расхождений.
+    - **Устойчивость:** точность в зависимости от размера батча (BN деградирует, GN не должен) и на сдвинутых данных. Для BN — сравнить сохранённые running stats со статистикой, пересчитанной на отложенных данных.
+    - **Проверка деплоя:** экспортировать, вклеить и сравнить выходы с фреймворком обучения на реальных входах в целевой точности. Измерить latency на устройстве.
+    - **Учесть эффекты второго порядка:** отказ от SyncBN может позволить легче масштабироваться на больше узлов; замена BN на GN теряет бесплатную вклейку на устройстве.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "LayerNorm normalises across the batch." No: LayerNorm uses one sample (one token) at a time. BatchNorm is the one that uses the batch.
+    - "BatchNorm behaves the same in training and inference." In training it uses batch statistics; in eval mode it uses running averages. Forgetting `model.eval()` is a classic bug.
+    - "Freezing BN parameters with `requires_grad=False` freezes BatchNorm." The running stats still update in train mode. Put the BN layers in eval mode too.
+    - "Gradient accumulation fixes small-batch BatchNorm." Each micro-batch is still normalised on its own statistics. Use GroupNorm, frozen BN or SyncBN.
+    - "RMSNorm is LayerNorm with a different epsilon." RMSNorm does not subtract the mean and usually has no bias. It divides by the root mean square.
+    - "$\gamma$ and $\beta$ are optional decoration." Without them every layer is forced to mean 0 and variance 1; they let the network pick the scale it needs.
+    - "Post-LN and Pre-LN are the same up to reordering." Pre-LN keeps a clean residual path and trains stably; Post-LN usually needs warmup and is harder to train deep.
+  ru: |
+    - «LayerNorm нормализует по батчу». Нет: LayerNorm работает с одним примером (одним токеном). По батчу нормализует BatchNorm.
+    - «BatchNorm ведёт себя одинаково в обучении и на инференсе». В обучении он берёт статистику батча, в режиме eval — running stats. Забытый `model.eval()` — классический баг.
+    - «`requires_grad=False` замораживает BatchNorm». Running stats в режиме train всё равно обновляются. BN-слои нужно ещё перевести в режим eval.
+    - «Gradient accumulation спасает BatchNorm при маленьком батче». Каждый micro-batch всё равно нормализуется своей статистикой. Нужен GroupNorm, замороженный BN или SyncBN.
+    - «RMSNorm — это LayerNorm с другим epsilon». RMSNorm не вычитает среднее и обычно не имеет bias. Он делит на среднеквадратичное значение.
+    - «$\gamma$ и $\beta$ — необязательное украшение». Без них каждый слой обязан выдавать среднее 0 и дисперсию 1; они дают сети выбрать нужный масштаб.
+    - «Post-LN и Pre-LN — одно и то же с точностью до порядка». Pre-LN сохраняет чистый residual-путь и учится стабильно; Post-LN обычно требует warmup, и глубокие сети с ней учить труднее.
