@@ -1,0 +1,688 @@
+# Question texts for LoRA. Structure (id, level, type): src/content/questions/lora.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+lora-what.q: { en: "What is LoRA, and why does it make fine-tuning cheaper?", ru: "Что такое LoRA и почему с ней fine-tuning дешевле?" }
+lora-what.key_points:
+  en:
+    - "Freeze the pretrained weight W; learn a correction ΔW = B·A with a small inner rank r"
+    - "Only A and B are trained: r × (d + k) numbers instead of d × k"
+    - "Saves gradients and optimizer state (most of the 16 bytes per parameter) for the frozen weights"
+    - "B starts at zero, so training starts exactly from the base model"
+    - "Can be merged into W after training: no extra inference cost; adapters are small files"
+  ru:
+    - "Замораживаем предобученный вес W и учим поправку ΔW = B·A с маленьким внутренним рангом r"
+    - "Обучаются только A и B: r × (d + k) чисел вместо d × k"
+    - "Экономятся градиенты и состояние оптимизатора (большая часть из 16 байт на параметр) для замороженных весов"
+    - "B в начале равна нулю, поэтому обучение стартует ровно с базовой модели"
+    - "После обучения можно влить в W: на инференсе ничего не стоит; адаптеры — маленькие файлы"
+lora-what.answer:
+  en: |
+    LoRA (Low-Rank Adaptation) fine-tunes a model without changing its original weights. For each chosen weight matrix $W$ ($d \times k$), it adds a trainable correction $\Delta W = \frac{\alpha}{r} BA$. $B$ is $d \times r$ and $A$ is $r \times k$, with a small rank $r$ such as 8 or 16. $W$ stays frozen.
+
+    Why it is cheaper: training memory is mostly not the weights. With Adam in mixed precision you keep about 16 bytes per trained parameter: the weight, its gradient, an fp32 copy and two Adam moments. LoRA needs that only for $A$ and $B$. For a 4096 × 4096 matrix with $r = 8$ that is 65,536 numbers instead of 16.8 million, 0.39%. The frozen weights cost only their 2 bytes each in bf16.
+
+    Two more properties matter in practice. $B$ starts at zero, so step 0 is exactly the base model. And after training you can add $BA$ into $W$ once, so the deployed model is as fast as the base. Or you keep the adapter as a small separate file and swap adapters for different tasks.
+  ru: |
+    LoRA (Low-Rank Adaptation) дообучает модель, не меняя её исходные веса. К каждой выбранной матрице весов $W$ ($d \times k$) добавляется обучаемая поправка $\Delta W = \frac{\alpha}{r} BA$. $B$ размером $d \times r$, $A$ — $r \times k$, ранг $r$ маленький, например 8 или 16. $W$ заморожена.
+
+    Почему дешевле: память при обучении уходит в основном не на веса. С Adam в mixed precision на каждый обучаемый параметр хранится около 16 байт: вес, его градиент, копия в fp32 и два момента Adam. LoRA нужно это только для $A$ и $B$. Для матрицы 4096 × 4096 при $r = 8$ это 65 536 чисел вместо 16,8 миллиона, 0,39%. Замороженные веса стоят только своих 2 байт каждый в bf16.
+
+    На практике важны ещё два свойства. $B$ в начале равна нулю, поэтому шаг 0 — ровно базовая модель. А после обучения $BA$ можно один раз прибавить к $W$, и модель в проде будет такой же быстрой, как база. Или держать адаптер отдельным маленьким файлом и менять адаптеры под разные задачи.
+lora-what.follow_ups:
+  en: ["Does LoRA reduce activation memory? Why not?", "What is ΔW's rank at most, and why is that enough?"]
+  ru: ["Уменьшает ли LoRA память на активации? Почему нет?", "Какой ранг у ΔW максимум и почему этого хватает?"]
+
+lora-init.q: { en: "Why is B initialised to zero and A randomly? What happens if both are zero, or both random?", ru: "Почему B инициализируют нулями, а A случайно? Что будет, если обе нулевые или обе случайные?" }
+lora-init.key_points:
+  en:
+    - "B = 0 makes BA = 0: the model at step 0 is exactly the base model"
+    - "Gradients: dL/dB depends on A, dL/dA depends on B"
+    - "Both zero: both gradients are zero, nothing ever trains"
+    - "Both random: the model starts with random noise added to every adapted layer"
+    - "With B = 0, A random: the first step moves only B, then both move"
+  ru:
+    - "B = 0 даёт BA = 0: на шаге 0 модель ровно базовая"
+    - "Градиенты: dL/dB зависит от A, dL/dA зависит от B"
+    - "Обе нулевые: оба градиента нулевые, ничего никогда не обучится"
+    - "Обе случайные: модель стартует со случайным шумом в каждом адаптированном слое"
+    - "При B = 0 и случайной A первый шаг двигает только B, дальше двигаются обе"
+lora-init.answer:
+  en: |
+    We want training to start from the pretrained model, so $BA$ must be zero at step 0. Making one factor zero is enough.
+
+    It cannot be both. With $h = xA^\top$, $G = \partial L/\partial y$ and $s = \alpha / r$, the gradients are $\partial L/\partial B = s\,G^\top h$ and $\partial L/\partial A = s\,(GB)^\top x$. The gradient of $B$ needs a non-zero $A$, and the gradient of $A$ needs a non-zero $B$. If both are zero, both gradients are zero forever.
+
+    If both are random, $BA$ is random noise added to every adapted layer. The model starts worse than the base and must first undo that noise.
+
+    So: $A$ random, $B = 0$. At step 0, $\partial L/\partial A = 0$ and $\partial L/\partial B \ne 0$. The first update moves $B$, and from then on both learn. The paper uses a Gaussian for $A$; Hugging Face PEFT uses Kaiming-uniform.
+  ru: |
+    Мы хотим начать обучение с предобученной модели, поэтому на шаге 0 $BA$ должно быть нулём. Для этого достаточно обнулить один множитель.
+
+    Обнулить оба нельзя. Пусть $h = xA^\top$, $G = \partial L/\partial y$, $s = \alpha / r$. Тогда $\partial L/\partial B = s\,G^\top h$ и $\partial L/\partial A = s\,(GB)^\top x$. Градиенту $B$ нужна ненулевая $A$, а градиенту $A$ — ненулевая $B$. Если обе нулевые, оба градиента нулевые навсегда.
+
+    Если обе случайные, $BA$ — случайный шум в каждом адаптированном слое. Модель стартует хуже базовой и сначала должна этот шум убрать.
+
+    Поэтому: $A$ случайная, $B = 0$. На шаге 0 $\partial L/\partial A = 0$, а $\partial L/\partial B \ne 0$. Первое обновление двигает $B$, а дальше учатся обе. В статье $A$ берут из нормального распределения; в Hugging Face PEFT — Kaiming-uniform.
+lora-init.follow_ups:
+  en: ["Could you set A = 0 and B random instead? Anything different?", "How would you check in a test that the init is right?"]
+  ru: ["Можно ли наоборот: A = 0, B случайная? Есть ли разница?", "Как проверить в тесте, что инициализация правильная?"]
+
+lora-params.q:
+  en: "A 7B-class model has the Llama 2 7B shape: 32 layers, width 4096, q, k, v, o all 4096 × 4096. How many trainable parameters does LoRA with r = 8 on q and v add? What share of the model is that?"
+  ru: "У модели класса 7B форма Llama 2 7B: 32 слоя, ширина 4096, q, k, v, o — все 4096 × 4096. Сколько обучаемых параметров добавит LoRA с r = 8 на q и v? Какая это доля модели?"
+lora-params.key_points:
+  en:
+    - "Per matrix: r × (d + k) = 8 × (4096 + 4096) = 65,536"
+    - "Per layer, 2 matrices: 131,072"
+    - "32 layers: 4,194,304 ≈ 4.2M"
+    - "Share: 4.19M / 6.74B ≈ 0.062%"
+    - "Sanity check: one matrix is 2r/d = 0.39% of its W"
+  ru:
+    - "На матрицу: r × (d + k) = 8 × (4096 + 4096) = 65 536"
+    - "На слой, 2 матрицы: 131 072"
+    - "32 слоя: 4 194 304 ≈ 4,2M"
+    - "Доля: 4,19M / 6,74B ≈ 0,062%"
+    - "Проверка: одна матрица — это 2r/d = 0,39% от своей W"
+lora-params.answer:
+  en: |
+    Each adapter is $B$ (4096 × 8) plus $A$ (8 × 4096), so $r \times (d + k)$ numbers:
+
+    - Per matrix: 8 × (4096 + 4096) = **65,536**.
+    - Per layer (q and v): 2 × 65,536 = **131,072**.
+    - Whole model: 32 × 131,072 = **4,194,304** ≈ 4.2M.
+
+    The model has about 6.74B parameters, so the share is 4.19 × 10⁶ / 6.74 × 10⁹ ≈ **0.062%**. This is the number PEFT prints for this setup.
+
+    Sanity check: per matrix the share is $2r/d$ = 16 / 4096 = 0.39%. But only 2 of the 7 big matrices per layer are adapted, and the MLP holds most of the weights, so the whole-model share is much lower.
+
+    For comparison, all 7 linear layers with $r = 16$: 4 × 16 × 8,192 + 3 × 16 × (4,096 + 11,008) = 1,249,280 per layer, so about 40M in total, about 0.59%.
+  ru: |
+    Каждый адаптер — это $B$ (4096 × 8) плюс $A$ (8 × 4096), то есть $r \times (d + k)$ чисел:
+
+    - На матрицу: 8 × (4096 + 4096) = **65 536**.
+    - На слой (q и v): 2 × 65 536 = **131 072**.
+    - На всю модель: 32 × 131 072 = **4 194 304** ≈ 4,2M.
+
+    В модели около 6,74B параметров, поэтому доля — 4,19 × 10⁶ / 6,74 × 10⁹ ≈ **0,062%**. Именно это число печатает PEFT для такой настройки.
+
+    Проверка: для одной матрицы доля равна $2r/d$ = 16 / 4096 = 0,39%. Но адаптированы только 2 из 7 больших матриц слоя, а большая часть весов — в MLP, поэтому доля от всей модели гораздо меньше.
+
+    Для сравнения, все 7 линейных слоёв с $r = 16$: 4 × 16 × 8 192 + 3 × 16 × (4 096 + 11 008) = 1 249 280 на слой, то есть около 40M всего, примерно 0,59%.
+lora-params.follow_ups:
+  en: ["How big is that adapter file in bf16?", "How much Adam state does it save compared with full fine-tuning?"]
+  ru: ["Сколько весит такой файл адаптера в bf16?", "Сколько памяти под состояние Adam это экономит по сравнению с полным fine-tuning?"]
+
+lora-merge.q: { en: "How can LoRA have zero inference overhead? When would you NOT merge the adapter?", ru: "Как у LoRA может не быть накладных расходов на инференсе? Когда адаптер НЕ стоит вливать?" }
+lora-merge.key_points:
+  en:
+    - "Merge: W' = W + (α/r)·B·A, computed once; same shape and speed as the base"
+    - "Unmerged: one extra pair of thin matmuls per adapted layer"
+    - "Don't merge when serving many adapters on one base, or switching adapters often"
+    - "Don't merge into a quantised base without care; merging in bf16 rounds the weights"
+    - "Merged model is a full copy per task: GBs instead of MBs"
+  ru:
+    - "Merge: W' = W + (α/r)·B·A, считается один раз; та же форма и скорость, что у базы"
+    - "Без merge: лишняя пара тонких матричных умножений на каждый адаптированный слой"
+    - "Не вливать, когда много адаптеров на одной базе или они часто меняются"
+    - "Аккуратно с квантизованной базой; merge в bf16 округляет веса"
+    - "Влитая модель — полная копия на каждую задачу: гигабайты вместо мегабайт"
+lora-merge.answer:
+  en: |
+    The adapter is linear, so it can be folded into the weight: $W' = W + \frac{\alpha}{r} BA$. You compute this once after training. The new $W'$ has the same shape as $W$, so the model runs exactly as fast as the base. Adapters built from extra layers (the older "adapter" layers between blocks) cannot do this, because they add new layers in series.
+
+    When not to merge:
+
+    - **Many adapters on one base** (one per customer or task). Merging means a full model copy per adapter: about 13.5 GB each for 7B, instead of MBs. Unmerged adapters let one GPU serve all of them, even in one batch.
+    - **Frequent switching or A/B tests.** Swapping a small adapter is faster than loading another full model.
+    - **A quantised base (QLoRA).** You cannot add bf16 numbers to 4-bit weights directly. You de-quantise, merge, and either keep it in bf16 or re-quantise, which slightly changes the model. Evaluate the result.
+
+    The price of not merging is small: one extra pair of thin matmuls per adapted layer, under 1% more FLOPs for $r = 16$ on a 4096 × 4096 layer. The real overhead depends on the kernels.
+  ru: |
+    Адаптер линейный, поэтому его можно сложить с весом: $W' = W + \frac{\alpha}{r} BA$. Это считается один раз после обучения. У $W'$ та же форма, что у $W$, поэтому модель работает ровно так же быстро, как база. Адаптеры из дополнительных слоёв (старые «adapter»-слои между блоками) так не умеют: они добавляют новые слои последовательно.
+
+    Когда не вливать:
+
+    - **Много адаптеров на одной базе** (по одному на клиента или задачу). Merge означает полную копию модели на каждый адаптер: около 13,5 GB каждая для 7B вместо мегабайт. Невлитые адаптеры позволяют одной GPU обслуживать их все, даже в одном batch.
+    - **Частое переключение или A/B-тесты.** Сменить маленький адаптер быстрее, чем загрузить ещё одну полную модель.
+    - **Квантизованная база (QLoRA).** Прибавить числа bf16 к 4-битным весам напрямую нельзя. Нужно распаковать, влить и либо оставить в bf16, либо квантизовать заново, а это немного меняет модель. Оцените результат.
+
+    Цена отказа от merge небольшая: лишняя пара тонких умножений на каждый адаптированный слой, меньше 1% FLOPs для $r = 16$ на слое 4096 × 4096. Реальные накладные расходы зависят от ядер (kernels).
+lora-merge.follow_ups:
+  en: ["Can you unmerge exactly? What if the weights are in bf16?", "How would you test that merging did not change the outputs?"]
+  ru: ["Можно ли точно сделать unmerge? А если веса в bf16?", "Как проверить, что merge не изменил ответы?"]
+
+lora-targets.q: { en: "Which layers do you put LoRA adapters on, and why?", ru: "На какие слои ставить LoRA-адаптеры и почему?" }
+lora-targets.key_points:
+  en:
+    - "Original paper: attention query and value (W_q, W_v), on GPT-3"
+    - "Common now: all linear layers in each block (q, k, v, o, MLP)"
+    - "QLoRA paper: all linear layers needed to match full fine-tuning"
+    - "More layers often help more than a higher rank at the same parameter budget"
+    - "Embeddings and output head usually frozen, unless new tokens are added"
+  ru:
+    - "Исходная статья: query и value в attention (W_q, W_v), на GPT-3"
+    - "Сейчас обычно: все линейные слои в блоке (q, k, v, o, MLP)"
+    - "Статья про QLoRA: все линейные слои нужны, чтобы догнать полный fine-tuning"
+    - "При том же бюджете параметров больше слоёв часто полезнее, чем выше ранг"
+    - "Embeddings и выходной слой обычно заморожены, если не добавляли новые токены"
+lora-targets.answer:
+  en: |
+    The original LoRA paper adapted only the attention query and value matrices. For a fixed budget of trainable parameters, that worked best in their GPT-3 experiments.
+
+    Today the usual default is **all linear layers** in each block: q, k, v, o and the MLP projections. The QLoRA paper found that adapters on all linear layers were needed to match full 16-bit fine-tuning. A useful rule: spreading the budget over more layers often helps more than raising the rank on a few layers. The cost is more trainable parameters: for a 7B model with $r = 16$, about 40M for all linear layers against about 8M for q and v.
+
+    Embeddings and the output head usually stay frozen. The exception: if you add new tokens, their embedding rows and the head must be trained and saved too.
+
+    In practice: start with all linear layers. Go narrower only if memory or adapter size is tight, and check the validation metric when you do.
+  ru: |
+    В исходной статье про LoRA адаптировали только матрицы query и value в attention. В их экспериментах на GPT-3 это работало лучше всего при фиксированном бюджете обучаемых параметров.
+
+    Сегодня обычный выбор по умолчанию — **все линейные слои** в блоке: q, k, v, o и проекции MLP. В статье про QLoRA показали, что адаптеры на всех линейных слоях нужны, чтобы догнать полный fine-tuning в 16 битах. Полезное правило: распределить бюджет по большему числу слоёв часто полезнее, чем поднять ранг на нескольких слоях. Цена — больше обучаемых параметров: для модели 7B при $r = 16$ около 40M на всех линейных слоях против примерно 8M на q и v.
+
+    Embeddings и выходной слой обычно остаются замороженными. Исключение: если вы добавили новые токены, их строки embedding и выходной слой тоже надо обучать и сохранять.
+
+    На практике: начинайте со всех линейных слоёв. Сужайте, только если не хватает памяти или адаптер получается слишком большим, и при этом смотрите на метрику на валидации.
+lora-targets.follow_ups:
+  en: ["How do you find the module names in an unfamiliar model?", "Would you put LoRA on the embedding layer? When?"]
+  ru: ["Как найти имена модулей в незнакомой модели?", "Стали бы вы ставить LoRA на слой embedding? Когда?"]
+
+lora-implement.q: { en: "Write a LoRA wrapper for a PyTorch linear layer. What must you get right?", ru: "Напишите LoRA-обёртку для линейного слоя PyTorch. Что важно сделать правильно?" }
+lora-implement.key_points:
+  en:
+    - "Freeze the base weight and bias (requires_grad = False)"
+    - "A: (r, in), random; B: (out, r), zeros; scale = α / r"
+    - "forward: base(x) + scale · (x @ A.T) @ B.T, without building B @ A"
+    - "Dropout only on the adapter input"
+    - "merge adds scale · B @ A into W under no_grad; then stop adding the adapter"
+  ru:
+    - "Заморозить базовый вес и bias (requires_grad = False)"
+    - "A: (r, in), случайная; B: (out, r), нули; scale = α / r"
+    - "forward: base(x) + scale · (x @ A.T) @ B.T, не собирая B @ A"
+    - "Dropout только на входе адаптера"
+    - "merge прибавляет scale · B @ A к W под no_grad; после этого адаптер больше не прибавляется"
+lora-implement.answer:
+  en: |
+    ```python
+    class LoRALinear(nn.Module):
+        def __init__(self, base: nn.Linear, r=8, alpha=16, dropout=0.05):
+            super().__init__()
+            self.base = base
+            for p in base.parameters():
+                p.requires_grad = False
+            d_out, d_in = base.weight.shape
+            self.A = nn.Parameter(torch.empty(r, d_in))
+            nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))
+            self.B = nn.Parameter(torch.zeros(d_out, r))
+            self.scale, self.drop, self.merged = alpha / r, nn.Dropout(dropout), False
+
+        def forward(self, x):
+            y = self.base(x)
+            if not self.merged:
+                y = y + (self.drop(x) @ self.A.T @ self.B.T) * self.scale
+            return y
+
+        @torch.no_grad()
+        def merge(self):
+            if not self.merged:
+                self.base.weight += (self.B @ self.A) * self.scale
+                self.merged = True
+    ```
+
+    What to get right:
+
+    - **Freeze the base**, including the bias. Pass only `A` and `B` to the optimizer, or check `requires_grad`.
+    - **Shapes:** `A` is (r, in), `B` is (out, r), matching `nn.Linear`'s (out, in) weight.
+    - **Init:** `B` zeros, `A` random, so step 0 equals the base model.
+    - **Order of matmuls:** `(x @ A.T) @ B.T` costs about $r(d+k)$ multiply-adds per token. Building `B @ A` first costs $d \cdot k \cdot r$ per call and a full $d \times k$ matrix in memory.
+    - **Merge** once, under `no_grad`, and set a flag so the update is not added twice.
+  ru: |
+    ```python
+    class LoRALinear(nn.Module):
+        def __init__(self, base: nn.Linear, r=8, alpha=16, dropout=0.05):
+            super().__init__()
+            self.base = base
+            for p in base.parameters():
+                p.requires_grad = False
+            d_out, d_in = base.weight.shape
+            self.A = nn.Parameter(torch.empty(r, d_in))
+            nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))
+            self.B = nn.Parameter(torch.zeros(d_out, r))
+            self.scale, self.drop, self.merged = alpha / r, nn.Dropout(dropout), False
+
+        def forward(self, x):
+            y = self.base(x)
+            if not self.merged:
+                y = y + (self.drop(x) @ self.A.T @ self.B.T) * self.scale
+            return y
+
+        @torch.no_grad()
+        def merge(self):
+            if not self.merged:
+                self.base.weight += (self.B @ self.A) * self.scale
+                self.merged = True
+    ```
+
+    Что важно сделать правильно:
+
+    - **Заморозить базу**, включая bias. Передавать в оптимизатор только `A` и `B` или проверять `requires_grad`.
+    - **Размерности:** `A` — (r, in), `B` — (out, r), под вес `nn.Linear` формы (out, in).
+    - **Инициализация:** `B` нули, `A` случайная, чтобы шаг 0 совпадал с базовой моделью.
+    - **Порядок умножений:** `(x @ A.T) @ B.T` стоит около $r(d+k)$ умножений-сложений на токен. Если сначала собрать `B @ A`, это $d \cdot k \cdot r$ на каждый вызов и полная матрица $d \times k$ в памяти.
+    - **Merge** один раз, под `no_grad`, и с флагом, чтобы обновление не прибавилось дважды.
+lora-implement.follow_ups:
+  en: ["How would you apply this to every q_proj and v_proj in a loaded model?", "How do you save only the adapter weights?"]
+  ru: ["Как применить это ко всем q_proj и v_proj в загруженной модели?", "Как сохранить только веса адаптера?"]
+
+# ---------------- Senior ----------------
+lora-memory-7b.q: { en: "Estimate GPU memory to fine-tune a 7B model: full fine-tuning, LoRA, and QLoRA.", ru: "Оцените память GPU для дообучения модели 7B: полный fine-tuning, LoRA и QLoRA." }
+lora-memory-7b.key_points:
+  en:
+    - "Full: 16 bytes/param (bf16 weight + grad, fp32 master, Adam m and v) × 7 × 10⁹ = 112 GB"
+    - "LoRA: frozen bf16 weights 14 GB + 40M trainable × 16 bytes ≈ 0.64 GB ≈ 14.6 GB"
+    - "QLoRA: 4-bit base ≈ 3.5 GB + scales + adapter ≈ roughly 4–5 GB"
+    - "Activations on top in all cases; LoRA does not shrink them"
+    - "Compute: LoRA ≈ 4N per token vs 6N, since activation gradients are still needed"
+  ru:
+    - "Полный: 16 байт на параметр (вес и градиент bf16, мастер-копия fp32, m и v Adam) × 7 × 10⁹ = 112 GB"
+    - "LoRA: замороженные веса bf16 14 GB + 40M обучаемых × 16 байт ≈ 0,64 GB ≈ 14,6 GB"
+    - "QLoRA: 4-битная база ≈ 3,5 GB + масштабы + адаптер ≈ примерно 4–5 GB"
+    - "Во всех случаях сверху активации; LoRA их не уменьшает"
+    - "Вычисления: LoRA ≈ 4N на токен против 6N, потому что градиенты по активациям всё равно нужны"
+lora-memory-7b.answer:
+  en: |
+    Use bytes per parameter. Take $N$ = 7 × 10⁹, and a LoRA adapter on all linear layers with $r = 16$ (about 40M parameters).
+
+    - **Full fine-tuning** with Adam in mixed precision: 2 (bf16 weight) + 2 (gradient) + 4 (fp32 master copy) + 4 + 4 (Adam $m$, $v$) = 16 bytes. 7 × 10⁹ × 16 = **112 GB**. That needs several 80 GB GPUs with ZeRO / FSDP sharding.
+    - **LoRA, bf16 base:** frozen weights 7 × 10⁹ × 2 = 14 GB. Adapter 40 × 10⁶ × 16 = 0.64 GB. Total **≈ 14.6 GB**.
+    - **QLoRA:** base in 4-bit NF4: 7 × 10⁹ × 0.5 = 3.5 GB, plus roughly 0.1 GB of block scales with double quantisation. Embeddings and the head usually stay in 16-bit, a few hundred MB more. Adapter 0.64 GB. Total **roughly 4–5 GB**.
+
+    All three need **activations on top**. They grow with batch × sequence length × layers. LoRA does not reduce them, because the backward pass still runs through every layer to reach the adapters. Use gradient checkpointing and measure the peak.
+
+    Sanity check on compute: full fine-tuning is about $6N$ FLOPs per token. LoRA skips the weight gradients of frozen weights but still needs activation gradients, so about $4N$. LoRA saves far more memory than compute.
+  ru: |
+    Считаем байты на параметр. $N$ = 7 × 10⁹, адаптер LoRA на всех линейных слоях с $r = 16$ (около 40M параметров).
+
+    - **Полный fine-tuning** с Adam в mixed precision: 2 (вес bf16) + 2 (градиент) + 4 (мастер-копия fp32) + 4 + 4 (Adam $m$, $v$) = 16 байт. 7 × 10⁹ × 16 = **112 GB**. Нужно несколько GPU по 80 GB с шардированием ZeRO / FSDP.
+    - **LoRA, база в bf16:** замороженные веса 7 × 10⁹ × 2 = 14 GB. Адаптер 40 × 10⁶ × 16 = 0,64 GB. Итого **≈ 14,6 GB**.
+    - **QLoRA:** база в 4-битном NF4: 7 × 10⁹ × 0,5 = 3,5 GB, плюс примерно 0,1 GB масштабов блоков с двойной квантизацией. Embeddings и выходной слой обычно остаются в 16 битах — ещё несколько сотен MB. Адаптер 0,64 GB. Итого **примерно 4–5 GB**.
+
+    Во всех трёх случаях **сверху активации**. Они растут с batch × длина последовательности × число слоёв. LoRA их не уменьшает: обратный проход всё равно идёт через все слои, чтобы дойти до адаптеров. Включайте gradient checkpointing и меряйте пик.
+
+    Проверка по вычислениям: полный fine-tuning — около $6N$ FLOPs на токен. LoRA пропускает градиенты по замороженным весам, но градиенты по активациям всё равно нужны, поэтому около $4N$. LoRA экономит гораздо больше памяти, чем вычислений.
+lora-memory-7b.follow_ups:
+  en: ["Where does the 16 bytes per parameter come from? When is it different?", "What would you change to fit a 70B model on one 80 GB GPU?"]
+  ru: ["Откуда берутся 16 байт на параметр? Когда их другое число?", "Что бы вы изменили, чтобы уместить модель 70B на одну GPU с 80 GB?"]
+
+lora-qlora.q: { en: "What does QLoRA add on top of LoRA, and what does it cost you?", ru: "Что QLoRA добавляет к LoRA и чем за это платим?" }
+lora-qlora.key_points:
+  en:
+    - "Frozen base stored in 4-bit NF4, in blocks of 64 with a scale each"
+    - "Double quantisation: the scales are quantised too (≈ 0.5 → ≈ 0.13 bits per parameter)"
+    - "Paged optimizers: optimizer state moves to CPU memory on spikes instead of OOM"
+    - "Compute in bf16: weights de-quantised per layer on the fly; adapters in 16-bit"
+    - "Costs: slower steps; adapter fits the 4-bit base, so merging into bf16 changes the model slightly"
+  ru:
+    - "Замороженная база хранится в 4-битном NF4, блоками по 64, у каждого свой масштаб"
+    - "Двойная квантизация: масштабы тоже квантизуются (≈ 0,5 → ≈ 0,13 бита на параметр)"
+    - "Paged optimizers: при всплесках состояние оптимизатора уезжает в память CPU, а не падает с OOM"
+    - "Вычисления в bf16: веса распаковываются послойно на лету; адаптеры в 16 битах"
+    - "Цена: шаги медленнее; адаптер подогнан под 4-битную базу, поэтому merge в bf16 слегка меняет модель"
+lora-qlora.answer:
+  en: |
+    QLoRA keeps the LoRA idea and shrinks the frozen base model. Three pieces:
+
+    - **4-bit NormalFloat (NF4).** The frozen weights are stored in 4 bits. The 16 levels are placed to suit roughly normally distributed weights, which pretrained weights are. Each block of 64 weights has its own scale.
+    - **Double quantisation.** The block scales are quantised as well. That cuts their overhead from about 0.5 bits per parameter to roughly 0.13.
+    - **Paged optimizers.** On memory spikes the optimizer state is paged to CPU memory instead of crashing with out-of-memory.
+
+    The maths still runs in bf16. Each layer de-quantises its weights on the fly, and the LoRA matrices stay in 16-bit. Only the storage of the frozen base is 4-bit. For 7B the base drops from about 14 GB to about 3.5 GB plus scales. The paper fine-tuned a 65B model on one 48 GB GPU.
+
+    What it costs:
+
+    - **Speed:** every step de-quantises every layer, so steps are slower than LoRA on a bf16 base.
+    - **A mismatch at merge:** the adapter learned to correct the 4-bit weights. Merged into the bf16 originals, the model is slightly different. Evaluate the merged model.
+    - **Some quality risk** from the 4-bit base, usually small; the paper reported results close to 16-bit fine-tuning.
+
+    Use QLoRA when memory is the limit. If the model fits in bf16 with LoRA, plain LoRA is faster and simpler.
+  ru: |
+    QLoRA сохраняет идею LoRA и сжимает замороженную базовую модель. Три части:
+
+    - **4-bit NormalFloat (NF4).** Замороженные веса хранятся в 4 битах. 16 уровней расставлены под примерно нормальное распределение, а у предобученных весов оно примерно такое. У каждого блока из 64 весов свой масштаб.
+    - **Двойная квантизация (double quantization).** Масштабы блоков тоже квантизуются. Это снижает их накладные расходы примерно с 0,5 бита на параметр до примерно 0,13.
+    - **Paged optimizers.** При всплесках памяти состояние оптимизатора выгружается в память CPU, а не роняет обучение с out-of-memory.
+
+    Вычисления по-прежнему идут в bf16. Каждый слой на лету распаковывает свои веса, а матрицы LoRA остаются в 16 битах. В 4 битах только хранилище замороженной базы. Для 7B база уменьшается примерно с 14 GB до примерно 3,5 GB плюс масштабы. В статье так дообучили модель 65B на одной GPU с 48 GB.
+
+    Чем платим:
+
+    - **Скорость:** каждый шаг распаковывает каждый слой, поэтому шаги медленнее, чем у LoRA на базе в bf16.
+    - **Расхождение при merge:** адаптер учился поправлять 4-битные веса. Если влить его в исходные веса bf16, модель будет немного другой. Оценивайте модель после merge.
+    - **Некоторый риск по качеству** из-за 4-битной базы, обычно небольшой; в статье результаты были близки к fine-tuning в 16 битах.
+
+    Берите QLoRA, когда упираетесь в память. Если модель влезает в bf16 с LoRA, обычная LoRA быстрее и проще.
+lora-qlora.follow_ups:
+  en: ["Why NF4 rather than plain int4?", "How would you serve a QLoRA-trained adapter: 4-bit base, or merged bf16?"]
+  ru: ["Почему NF4, а не обычный int4?", "Как сервить адаптер после QLoRA: на 4-битной базе или влитым в bf16?"]
+
+lora-rank-alpha.q: { en: "How do you choose the rank r, alpha and the learning rate for LoRA?", ru: "Как выбрать ранг r, alpha и learning rate для LoRA?" }
+lora-rank-alpha.key_points:
+  en:
+    - "r sets capacity: start 8–16, try up to 64, stop when validation stops improving"
+    - "α acts like a learning-rate multiplier with Adam: fix it (r or 2r), tune the LR"
+    - "Raising r with fixed α shrinks the scale α/r; rsLoRA uses α/√r so higher ranks can help"
+    - "LoRA learning rates are often ~10× full fine-tuning (≈ 1e-4 – 2e-4 vs ≈ 1e-5 – 2e-5)"
+    - "Use the loss curves: flat = LR too low or adapter not attached; spikes = too high; val up = overfit"
+  ru:
+    - "r задаёт ёмкость: начать с 8–16, пробовать до 64, остановиться, когда валидация перестанет улучшаться"
+    - "С Adam α работает как множитель learning rate: зафиксировать (r или 2r) и подбирать LR"
+    - "Рост r при фиксированном α уменьшает множитель α/r; rsLoRA использует α/√r, чтобы высокие ранги помогали"
+    - "Learning rate для LoRA часто в ~10 раз выше, чем для полного fine-tuning (≈ 1e-4 – 2e-4 против ≈ 1e-5 – 2e-5)"
+    - "Смотреть на кривые лосса: плоская — LR мал или адаптер не подключён; скачки — велик; валидация растёт — переобучение"
+lora-rank-alpha.answer:
+  en: |
+    Start from defaults, then sweep what matters.
+
+    **Rank.** $r$ is how many directions the update can use. Start with 8 or 16 on all linear layers. Try 32 and 64 if the task is large or far from the base model's data. Stop when the validation metric stops improving. Higher rank means more memory, a bigger file and more risk of overfitting on small data.
+
+    **Alpha.** The update is scaled by $\alpha / r$. With Adam, scaling the update acts much like scaling the learning rate. So fix $\alpha$, often $r$ or $2r$, and tune the learning rate. A trap: if you raise $r$ and keep $\alpha$ fixed, the scale drops and the adapter learns more slowly. **rsLoRA** scales by $\alpha / \sqrt{r}$ instead, so that higher ranks keep a useful update size and can actually help.
+
+    **Learning rate.** LoRA usually needs a higher rate than full fine-tuning: common values are around 1e-4 to 2e-4, against around 1e-5 to 2e-5 for full fine-tuning of a 7B model. Treat these as starting points. Sweep about 3 values with warmup and a decaying schedule.
+
+    **Read the curves.** Flat loss: the rate is too low, or the adapter is not attached (check the trainable parameter count). Spikes or NaN: too high. Training loss down and validation loss up: overfitting; use fewer epochs, more dropout, more data or a lower rank.
+  ru: |
+    Начните со значений по умолчанию, потом перебирайте то, что важно.
+
+    **Ранг.** $r$ — сколько направлений может использовать обновление. Начните с 8 или 16 на всех линейных слоях. Пробуйте 32 и 64, если задача большая или далека от данных базовой модели. Остановитесь, когда метрика на валидации перестанет расти. Выше ранг — больше памяти, больше файл и выше риск переобучения на маленьких данных.
+
+    **Alpha.** Обновление умножается на $\alpha / r$. С Adam масштаб обновления действует почти как масштаб learning rate. Поэтому зафиксируйте $\alpha$, часто $r$ или $2r$, и подбирайте learning rate. Ловушка: если поднять $r$ и оставить $\alpha$ прежним, множитель упадёт, и адаптер будет учиться медленнее. **rsLoRA** использует $\alpha / \sqrt{r}$, чтобы у высоких рангов оставался полезный размер обновления и они действительно помогали.
+
+    **Learning rate.** LoRA обычно нужен больший шаг, чем полному fine-tuning: часто около 1e-4 – 2e-4 против около 1e-5 – 2e-5 для полного fine-tuning модели 7B. Это стартовые значения. Переберите около 3 значений с прогревом (warmup) и затухающим расписанием.
+
+    **Смотрите на кривые.** Лосс плоский: шаг слишком мал или адаптер не подключён (проверьте число обучаемых параметров). Скачки или NaN: слишком велик. Лосс на обучении падает, а на валидации растёт: переобучение; меньше эпох, больше dropout, больше данных или ниже ранг.
+lora-rank-alpha.follow_ups:
+  en: ["You doubled r from 16 to 32 and nothing changed. Why might that be?", "What is DoRA, and when would you try it?"]
+  ru: ["Вы удвоили r с 16 до 32, и ничего не изменилось. Почему так может быть?", "Что такое DoRA и когда её стоит попробовать?"]
+
+lora-no-effect.q: { en: "After LoRA fine-tuning, the model answers exactly like the base model. What do you check?", ru: "После fine-tuning с LoRA модель отвечает ровно как базовая. Что проверяете?" }
+lora-no-effect.key_points:
+  en:
+    - "Is the adapter loaded and active at eval? Compare logits with and without it"
+    - "Did training touch anything? Trainable parameter count; target module names match"
+    - "Did B move from zero? Check the norm of B per layer"
+    - "Are gradients flowing? Optimizer has the adapter params; LR not tiny; no frozen-input checkpointing issue"
+    - "Is the scale right? α/r not tiny; the right adapter / checkpoint was saved and loaded"
+  ru:
+    - "Загружен ли адаптер и активен ли на eval? Сравнить логиты с ним и без него"
+    - "Трогало ли обучение хоть что-то? Число обучаемых параметров; имена target modules совпадают"
+    - "Сдвинулась ли B с нуля? Проверить норму B по слоям"
+    - "Идут ли градиенты? В оптимизаторе параметры адаптера; LR не крошечный; нет проблемы с checkpointing и замороженным входом"
+    - "Правильный ли множитель? α/r не крошечный; сохранён и загружен нужный адаптер / чекпоинт"
+lora-no-effect.answer:
+  en: |
+    "Exactly like the base" means the adapter adds nothing. Either it is not applied, or $BA$ is still about zero. Check in this order:
+
+    1. **Is it applied at eval?** Run one prompt with the adapter enabled and disabled and compare the logits. If they are identical, the adapter is not loaded, is disabled, or you are evaluating the base model object.
+    2. **Did $B$ move?** Load the adapter weights and print the norm of $B$ per layer. All zeros means training never updated it.
+    3. **Did training cover the right layers?** Print the trainable parameter count and the names of the adapted modules. A `target_modules` name that matches nothing in this model architecture gives zero or very few adapters.
+    4. **Did gradients flow?** Check that the optimizer received the adapter parameters and that their `.grad` is not None after one step. With gradient checkpointing and frozen embeddings, Hugging Face needs `enable_input_require_grads()`.
+    5. **Is the step size sensible?** A learning rate meant for full fine-tuning (1e-5) or a tiny $\alpha / r$ can make the change too small to see.
+    6. **Is it the right file?** The saved adapter may be from step 0, or the wrong checkpoint was loaded.
+
+    Prevent it with a test: at step 0 the LoRA logits equal the base logits, and after a few steps on a tiny batch they must differ and the loss must fall.
+  ru: |
+    «Ровно как база» означает, что адаптер ничего не добавляет. Либо он не применяется, либо $BA$ всё ещё около нуля. Проверяйте по порядку:
+
+    1. **Применяется ли он на eval?** Прогоните один промпт с включённым и выключенным адаптером и сравните логиты. Если они одинаковые, адаптер не загружен, выключен, или вы оцениваете объект базовой модели.
+    2. **Сдвинулась ли $B$?** Загрузите веса адаптера и выведите норму $B$ по слоям. Одни нули — обучение её ни разу не обновило.
+    3. **Обучались ли нужные слои?** Выведите число обучаемых параметров и имена адаптированных модулей. Имя в `target_modules`, которому ничего не соответствует в этой архитектуре, даёт ноль или очень мало адаптеров.
+    4. **Шли ли градиенты?** Проверьте, что оптимизатор получил параметры адаптера и что их `.grad` не None после одного шага. При gradient checkpointing и замороженных embeddings в Hugging Face нужен `enable_input_require_grads()`.
+    5. **Разумный ли размер шага?** Learning rate от полного fine-tuning (1e-5) или крошечный $\alpha / r$ могут сделать изменение слишком маленьким, чтобы его заметить.
+    6. **Тот ли файл?** Возможно, сохранили адаптер с шага 0 или загрузили не тот чекпоинт.
+
+    Защита — тест: на шаге 0 логиты LoRA совпадают с логитами базы, а после нескольких шагов на крошечном batch они должны отличаться, и лосс должен падать.
+lora-no-effect.follow_ups:
+  en: ["The logits differ, but only by 1e-6. What does that tell you?", "How would you make this check part of CI?"]
+  ru: ["Логиты отличаются, но только на 1e-6. О чём это говорит?", "Как встроить эту проверку в CI?"]
+
+lora-merged-worse.q: { en: "The adapter scores well in evaluation, but after merging and deploying, quality drops. What could be wrong?", ru: "Адаптер хорошо проходит оценку, но после merge и деплоя качество падает. Что может быть не так?" }
+lora-merged-worse.key_points:
+  en:
+    - "Merged into a different base: other revision, other instruct version, other quantisation"
+    - "QLoRA adapter merged into bf16 weights: it was fit to the 4-bit base"
+    - "Precision: merge done in bf16 / fp16, or re-quantised after merge"
+    - "Update counted twice (merged and still applied) or scale α/r wrong (rsLoRA flag lost)"
+    - "Serving differences: chat template, tokenizer, special tokens, generation settings"
+  ru:
+    - "Влили в другую базу: другая ревизия, другая instruct-версия, другая квантизация"
+    - "Адаптер QLoRA влит в веса bf16, а подгонялся под 4-битную базу"
+    - "Точность: merge сделан в bf16 / fp16 или после merge модель снова квантизовали"
+    - "Обновление учтено дважды (влито и всё ещё применяется) или неверный множитель α/r (потерян флаг rsLoRA)"
+    - "Отличия в сервинге: chat template, токенизатор, специальные токены, настройки генерации"
+lora-merged-worse.answer:
+  en: |
+    First find where the outputs start to differ: compare logits of (base + adapter, unmerged) with the merged model on the same prompts, in the training stack and then in the serving stack.
+
+    If the **merged model differs from the unmerged one**:
+
+    - **Different base.** The merge used another revision, another instruct version, or another quantisation than training. An adapter only fits the exact weights it was trained on.
+    - **QLoRA.** The adapter corrected 4-bit weights. Merged into the bf16 originals, it is slightly off. Either serve the adapter on the same 4-bit base, or evaluate the merged bf16 model and accept the difference.
+    - **Precision.** Merging in bf16 rounds every weight. Re-quantising after the merge (for example to int4 for serving) adds more error, and small LoRA updates can partly vanish in it. Merge in fp32, then quantise, then evaluate *that* model.
+    - **Wrong scale or double counting.** The update was added twice, or the scale differs: a changed $\alpha$, or a lost `use_rslora` flag ($\alpha/\sqrt{r}$ vs $\alpha/r$).
+
+    If the **merged model matches, but production is worse**, the problem is around the model:
+
+    - a different chat template or system prompt than in training;
+    - a different tokenizer, or missing new special tokens;
+    - different generation settings (temperature, stop tokens, maximum length).
+
+    The fix is a release check: the exact serving artefact must reproduce the evaluation scores before it ships.
+  ru: |
+    Сначала найдите, где ответы начинают расходиться: сравните логиты (база + невлитый адаптер) и влитой модели на одних и тех же промптах — сначала в стеке обучения, потом в стеке сервинга.
+
+    Если **влитая модель отличается от невлитой**:
+
+    - **Другая база.** При merge взяли другую ревизию, другую instruct-версию или другую квантизацию, чем при обучении. Адаптер подходит только к тем весам, на которых его обучали.
+    - **QLoRA.** Адаптер поправлял 4-битные веса. Если влить его в исходные веса bf16, он немного промахивается. Либо сервите адаптер на той же 4-битной базе, либо оцените влитую модель в bf16 и примите разницу.
+    - **Точность.** Merge в bf16 округляет каждый вес. Повторная квантизация после merge (например, в int4 для сервинга) добавляет ещё ошибку, и маленькие обновления LoRA могут в ней частично пропасть. Вливайте в fp32, потом квантизуйте, потом оценивайте *именно эту* модель.
+    - **Не тот множитель или двойной учёт.** Обновление прибавили дважды, или множитель другой: изменили $\alpha$ или потеряли флаг `use_rslora` ($\alpha/\sqrt{r}$ против $\alpha/r$).
+
+    Если **влитая модель совпадает, а в проде хуже**, проблема вокруг модели:
+
+    - другой chat template или системный промпт, чем при обучении;
+    - другой токенизатор или нет новых специальных токенов;
+    - другие настройки генерации (temperature, стоп-токены, максимальная длина).
+
+    Лечение — проверка перед релизом: ровно тот артефакт, который пойдёт в сервинг, должен повторить оценки с этапа evaluation.
+lora-merged-worse.follow_ups:
+  en: ["How small a logit difference would you accept after merging in bf16?", "Would you rather ship merged or unmerged here, and why?"]
+  ru: ["Какую разницу в логитах после merge в bf16 вы бы приняли?", "Что бы вы выкатили здесь — влитую модель или адаптер отдельно, и почему?"]
+
+# ---------------- Lead ----------------
+lora-multi-tenant.q: { en: "Design serving for 500 enterprise customers, each with their own fine-tuned version of a 7B model.", ru: "Спроектируйте сервинг для 500 корпоративных клиентов, у каждого своя дообученная версия модели 7B." }
+lora-multi-tenant.key_points:
+  en:
+    - "One LoRA adapter per customer on a shared base; not 500 full models"
+    - "Multi-adapter batching: shared base matmul + per-request adapter via gather kernels (Punica/S-LoRA style, vLLM multi-LoRA)"
+    - "Memory: adapter size × count; hot adapters on GPU, the rest in CPU/disk with LRU loading"
+    - "Standardise rank and target modules; cap the maximum rank"
+    - "Isolation tests, adapter id in prefix-cache keys, per-customer evaluation and rollback"
+  ru:
+    - "Один LoRA-адаптер на клиента поверх общей базы, а не 500 полных моделей"
+    - "Batching с разными адаптерами: общее умножение на базу + адаптер для каждого запроса через gather-ядра (как в Punica/S-LoRA, multi-LoRA в vLLM)"
+    - "Память: размер адаптера × число; горячие адаптеры на GPU, остальные в CPU/на диске с подгрузкой LRU"
+    - "Единый ранг и target modules; ограничить максимальный ранг"
+    - "Тесты изоляции, id адаптера в ключе prefix cache, оценка по каждому клиенту и откат"
+lora-multi-tenant.answer:
+  en: |
+    **Requirements to ask about:** traffic per customer (a few large ones or a long tail?), latency targets, data isolation rules, and how often customers retrain.
+
+    **Main decision:** one shared base model plus one LoRA adapter per customer. 500 full 7B copies would be 500 × 13.5 GB ≈ 6.7 TB of weights. 500 adapters are MBs to tens of MBs each.
+
+    **Serving.** Use an engine with multi-adapter batching (vLLM supports many LoRA adapters; Punica and S-LoRA introduced the kernels). In one batch, every request shares the base matmul, and a gather kernel applies each request's own $A$ and $B$. So a GPU serves many customers at once, not one at a time.
+
+    **Memory.** Standardise the adapter: for example $r = 16$ on all linear layers is about 80 MB in bf16, so 500 of them are 40 GB. That does not fit on one 80 GB GPU next to the base and the KV cache. So keep the active adapters on the GPU, the rest in CPU memory or on disk, and load them on demand with LRU eviction. Smaller adapters ($r = 8$ on q and v: about 8.4 MB, 4.2 GB for all 500) fit, but may lose quality; measure. Cap the maximum rank, because kernels and memory are sized for it.
+
+    **Big customers.** For the top few by traffic, consider a dedicated merged deployment: zero adapter overhead and isolated capacity.
+
+    **Safety and quality.**
+
+    - Test isolation: a routing bug that sends customer A's request through customer B's adapter is a data incident.
+    - Include the adapter id in the prefix-cache key.
+    - Per-customer evaluation before each adapter goes live, with rollback to the previous adapter.
+
+    **Upgrades.** A new base model version invalidates all 500 adapters. Plan a retraining and evaluation pipeline that runs per customer, automatically.
+  ru: |
+    **Что уточнить:** трафик по клиентам (несколько крупных или длинный хвост?), цели по задержке, правила изоляции данных и как часто клиенты переобучаются.
+
+    **Главное решение:** одна общая базовая модель плюс по LoRA-адаптеру на клиента. 500 полных копий 7B — это 500 × 13,5 GB ≈ 6,7 TB весов. 500 адаптеров — от мегабайт до десятков мегабайт каждый.
+
+    **Сервинг.** Берите движок с batching для разных адаптеров (vLLM умеет обслуживать много LoRA-адаптеров; ядра для этого предложили Punica и S-LoRA). В одном batch все запросы делят умножение на базу, а gather-ядро применяет для каждого запроса его собственные $A$ и $B$. Так одна GPU обслуживает многих клиентов одновременно, а не по очереди.
+
+    **Память.** Стандартизуйте адаптер: например, $r = 16$ на всех линейных слоях — это около 80 MB в bf16, значит, 500 штук — 40 GB. Это не влезет на одну GPU с 80 GB рядом с базой и KV cache. Поэтому держите активные адаптеры на GPU, остальные — в памяти CPU или на диске, подгружайте по требованию и вытесняйте по LRU. Адаптеры поменьше ($r = 8$ на q и v: около 8,4 MB, 4,2 GB на все 500) влезут, но могут потерять в качестве; меряйте. Ограничьте максимальный ранг: ядра и память рассчитываются под него.
+
+    **Крупные клиенты.** Для нескольких самых нагруженных подумайте об отдельном деплое с влитым адаптером: никаких накладных расходов на адаптер и своя изолированная мощность.
+
+    **Безопасность и качество.**
+
+    - Тестируйте изоляцию: баг маршрутизации, который отправит запрос клиента A через адаптер клиента B, — это инцидент с данными.
+    - Включайте id адаптера в ключ prefix cache.
+    - Оценка по каждому клиенту перед выкаткой адаптера и откат на предыдущий адаптер.
+
+    **Обновления.** Новая версия базовой модели делает все 500 адаптеров недействительными. Заложите автоматический конвейер переобучения и оценки для каждого клиента.
+lora-multi-tenant.follow_ups:
+  en: ["A customer complains their first request of the day is slow. Why, and what do you do?", "How do you schedule a batch where requests use 40 different adapters?"]
+  ru: ["Клиент жалуется, что первый запрос за день медленный. Почему и что делать?", "Как планировать batch, в котором запросы используют 40 разных адаптеров?"]
+
+lora-build-buy.q: { en: "Your team wants a model fine-tuned for a support product. Would you use a provider's fine-tuning API or train your own LoRA on an open model?", ru: "Команде нужна дообученная модель для продукта поддержки. Вы возьмёте fine-tuning через API провайдера или обучите свою LoRA на открытой модели?" }
+lora-build-buy.key_points:
+  en:
+    - "First check that prompting and RAG are not enough"
+    - "API: fast start, no infra; but limited control, data leaves the perimeter, weights stay with the provider, base model can be retired"
+    - "Own LoRA: control, privacy, portability, cheap per adapter at scale; but needs a team for training, evaluation and serving"
+    - "Decide on volume, privacy rules, need for control, team skills"
+    - "Typical path: prototype on API, move in-house when volume or privacy justify it; same evaluation set for both"
+  ru:
+    - "Сначала убедиться, что промпта и RAG не хватает"
+    - "API: быстрый старт, без инфраструктуры; но мало контроля, данные уходят за периметр, веса у провайдера, базовую модель могут вывести из эксплуатации"
+    - "Своя LoRA: контроль, приватность, переносимость, дёшево на адаптер при масштабе; но нужна команда на обучение, оценку и сервинг"
+    - "Решать по объёму, требованиям к приватности, нужде в контроле, навыкам команды"
+    - "Обычный путь: прототип на API, переход к себе, когда объём или приватность это оправдывают; один и тот же набор для оценки"
+lora-build-buy.answer:
+  en: |
+    **Step 0:** make sure fine-tuning is needed. A strong prompt with examples, plus RAG over the help-centre articles, often solves support. Fine-tune for things prompts do badly: a strict format, a house tone, or a smaller and cheaper model doing a narrow task.
+
+    **Compare the options:**
+
+    - **Provider API.** Results in days, no GPUs or serving to run. But you control few settings, your customer data leaves your perimeter, the weights usually stay with the provider, and the provider can retire the base model on its own schedule. You pay per training token and per inference token.
+    - **Own LoRA on an open model.** Full control over data, method and serving. The data stays with you, and the weights are yours. At scale each extra adapter is cheap. But you need people for training, evaluation, serving and on-call, and the open base model may be weaker than the provider's.
+
+    **What decides it:**
+
+    - privacy and compliance (can support tickets leave your systems?);
+    - volume (at high volume, serving your own small model is often cheaper per token — check with your own numbers);
+    - the need for control (many customer-specific adapters, special decoding);
+    - whether you already have an ML platform team.
+
+    **My usual plan:** build the evaluation set first. Prototype with the API to prove the value quickly, if the data rules allow it. In parallel, run a LoRA on an open model against the same evaluation set. Move in-house when quality is comparable and volume or privacy justify the team.
+  ru: |
+    **Шаг 0:** убедитесь, что fine-tuning нужен. Сильный промпт с примерами плюс RAG по статьям базы знаний часто решают задачу поддержки. Дообучайте ради того, что промпт делает плохо: строгий формат, фирменный тон или меньшая и дешёвая модель на узкой задаче.
+
+    **Сравните варианты:**
+
+    - **API провайдера.** Результат за дни, не нужно держать GPU и сервинг. Но настроек мало, данные клиентов уходят за ваш периметр, веса обычно остаются у провайдера, и провайдер может вывести базовую модель из эксплуатации по своему графику. Платите за токены обучения и за токены инференса.
+    - **Своя LoRA на открытой модели.** Полный контроль над данными, методом и сервингом. Данные остаются у вас, веса ваши. При масштабе каждый новый адаптер дешёвый. Но нужны люди на обучение, оценку, сервинг и дежурства, а открытая базовая модель может быть слабее модели провайдера.
+
+    **Что решает:**
+
+    - приватность и требования регуляторов (могут ли тикеты поддержки покидать ваши системы?);
+    - объём (при большом объёме своя маленькая модель часто дешевле на токен — проверьте на своих цифрах);
+    - нужда в контроле (много адаптеров под клиентов, особое декодирование);
+    - есть ли уже команда ML-платформы.
+
+    **Мой обычный план:** сначала собрать набор для оценки. Если правила работы с данными позволяют, быстро доказать пользу прототипом на API. Параллельно обучить LoRA на открытой модели и проверить на том же наборе. Переходить к себе, когда качество сопоставимо, а объём или приватность оправдывают команду.
+lora-build-buy.follow_ups:
+  en: ["How would you compare the cost per 1,000 tickets for the two options?", "The provider announces the base model will be retired in 6 months. What is your plan?"]
+  ru: ["Как сравнить стоимость на 1 000 тикетов для двух вариантов?", "Провайдер объявил, что базовую модель выведут через 6 месяцев. Ваш план?"]
+
+lora-ready.q: { en: "How do you decide a fine-tuned model is ready to ship?", ru: "Как решить, что дообученная модель готова к выкатке?" }
+lora-ready.key_points:
+  en:
+    - "Baselines: base model with a good prompt, and a stronger prompted model"
+    - "Task metrics on held-out real production data; check train/test leakage"
+    - "Regression suite on general ability: instructions, safety, reasoning, languages"
+    - "Slices (customer, length, language) and several checkpoints, not only the last"
+    - "Online: shadow or A/B with guardrails; rollback = switch adapter"
+  ru:
+    - "Базовые линии: базовая модель с хорошим промптом и более сильная модель с промптом"
+    - "Метрики задачи на отложенных реальных данных продакшена; проверить утечку train/test"
+    - "Регрессионный набор по общим навыкам: инструкции, безопасность, рассуждения, языки"
+    - "Срезы (клиент, длина, язык) и несколько чекпоинтов, а не только последний"
+    - "Онлайн: shadow или A/B с guardrails; откат = смена адаптера"
+lora-ready.answer:
+  en: |
+    "Ready" means two things: it beats the alternatives on the task, and it did not break anything else.
+
+    1. **Baselines.** Compare against the base model with a good prompt and against a stronger prompted model. If the fine-tune does not clearly beat them, ship the prompt instead.
+    2. **Task metrics on the right data.** Use a held-out set sampled from real production inputs, not from the same templates as the training data. Check for leakage: near-duplicates between train and test inflate scores. Use exact-match or programmatic checks where possible. If you use an LLM judge, check it against a few hundred human labels first.
+    3. **Regressions.** Fine-tuning can quietly damage general skills (catastrophic forgetting). Run a fixed suite: instruction following, safety refusals, reasoning, other languages, long inputs. Set thresholds before you look at the results.
+    4. **Slices and checkpoints.** Report by customer, input length and language, because the average hides failures. Evaluate several checkpoints: the best one is often not the last.
+    5. **Online.** Shadow traffic first, then an A/B test with guardrail metrics (escalation rate, complaints, latency). With LoRA, rollback is just switching back to the old adapter, so keep it ready.
+
+    Write down the ship criteria before training. Otherwise it is easy to move the goalposts.
+  ru: |
+    «Готова» значит две вещи: она лучше альтернатив на задаче и ничего другого не сломала.
+
+    1. **Базовые линии.** Сравните с базовой моделью с хорошим промптом и с более сильной моделью с промптом. Если fine-tune их явно не обходит, выкатывайте промпт.
+    2. **Метрики задачи на правильных данных.** Берите отложенный набор из реальных входов продакшена, а не из тех же шаблонов, что и обучающие данные. Проверьте утечку: почти-дубликаты между train и test завышают оценки. Где можно, используйте точное совпадение или программные проверки. Если берёте LLM-судью, сначала сверьте его с несколькими сотнями человеческих оценок.
+    3. **Регрессии.** Fine-tuning может тихо испортить общие навыки (катастрофическое забывание). Прогоните фиксированный набор: следование инструкциям, отказы по безопасности, рассуждения, другие языки, длинные входы. Пороги задайте до того, как посмотрите на результаты.
+    4. **Срезы и чекпоинты.** Показывайте результаты по клиентам, длине входа и языку: среднее прячет провалы. Оценивайте несколько чекпоинтов: лучший часто не последний.
+    5. **Онлайн.** Сначала теневой трафик, потом A/B-тест с защитными метриками (доля эскалаций, жалобы, задержка). С LoRA откат — это просто возврат к старому адаптеру, держите его наготове.
+
+    Запишите критерии выкатки до обучения. Иначе легко подвинуть планку задним числом.
+lora-ready.follow_ups:
+  en: ["The fine-tune wins on the task but loses 3 points on a safety suite. Do you ship?", "How many test examples do you need to trust a 2-point improvement?"]
+  ru: ["Fine-tune выигрывает на задаче, но теряет 3 пункта на наборе по безопасности. Выкатываете?", "Сколько тестовых примеров нужно, чтобы поверить в улучшение на 2 пункта?"]
+
+lora-cost.q: { en: "Estimate the GPU cost of a LoRA fine-tune of a 7B model on 20M tokens for 3 epochs. What dominates the total cost of the project?", ru: "Оцените стоимость GPU для fine-tuning модели 7B с LoRA на 20M токенов за 3 эпохи. Что главное в общей стоимости проекта?" }
+lora-cost.key_points:
+  en:
+    - "Tokens processed: 20M × 3 = 60M"
+    - "LoRA FLOPs ≈ 4N per token (no weight grads for frozen W): 4 × 7e9 × 6e7 ≈ 1.7e18"
+    - "A100: 312 TFLOP/s peak bf16; at ~40% ≈ 125 TFLOP/s → ≈ 13,400 s ≈ 3.7 GPU-hours (≈ 5.6 with checkpointing)"
+    - "At an example \\$2/GPU-hour: about \\$7–11; even 10× worse is ~\\$100"
+    - "Real cost: data creation and review, evaluation, serving, retraining on base model updates"
+  ru:
+    - "Обработанных токенов: 20M × 3 = 60M"
+    - "FLOPs у LoRA ≈ 4N на токен (нет градиентов по замороженному W): 4 × 7e9 × 6e7 ≈ 1,7e18"
+    - "A100: пик 312 TFLOP/s в bf16; при ~40% ≈ 125 TFLOP/s → ≈ 13 400 с ≈ 3,7 GPU-часа (≈ 5,6 с checkpointing)"
+    - "При условных \\$2 за GPU-час: около \\$7–11; даже в 10 раз хуже — ~\\$100"
+    - "Настоящая цена: создание и проверка данных, оценка, сервинг, переобучение при обновлении базовой модели"
+lora-cost.answer:
+  en: |
+    **Compute.** Training with all weights trainable costs about $6N$ FLOPs per token: $2N$ forward and $4N$ backward. LoRA skips the weight gradients of the frozen weights, so about $4N$.
+
+    - Tokens: 20M × 3 epochs = 6 × 10⁷.
+    - FLOPs: 4 × 7 × 10⁹ × 6 × 10⁷ ≈ 1.7 × 10¹⁸.
+    - An A100 peaks at 312 TFLOP/s in bf16. Assume about 40% of that in practice: ≈ 1.25 × 10¹⁴ FLOP/s.
+    - Time: 1.7 × 10¹⁸ / 1.25 × 10¹⁴ ≈ 13,400 s ≈ **3.7 GPU-hours**. With gradient checkpointing (one more forward, about $6N$): ≈ 5.6 hours.
+    - At an example price of \$2 per GPU-hour: 3.7–5.6 h × \$2 ≈ **\$7–11**. QLoRA would be slower per step. Even if every assumption is 10× too optimistic, it is about \$100.
+
+    Sanity check: one 7B LoRA run on a few tens of millions of tokens finishes in hours on one GPU. That matches common experience.
+
+    **What dominates.** Not the GPU. If writing and checking one example takes an expert 5 minutes, 20,000 examples are 20,000 × 5 = 100,000 minutes ≈ 1,700 hours of expert time. Add the evaluation set, several training runs for the hyperparameter sweep, serving, monitoring, and retraining every adapter when the base model changes. So at Lead level, budget for data and evaluation. Compute is a rounding error for a single LoRA run.
+  ru: |
+    **Вычисления.** Обучение, где обучаются все веса, стоит около $6N$ FLOPs на токен: $2N$ forward и $4N$ backward. LoRA пропускает градиенты по замороженным весам, поэтому около $4N$.
+
+    - Токенов: 20M × 3 эпохи = 6 × 10⁷.
+    - FLOPs: 4 × 7 × 10⁹ × 6 × 10⁷ ≈ 1,7 × 10¹⁸.
+    - Пик A100 — 312 TFLOP/s в bf16. Допустим, на практике около 40% от пика: ≈ 1,25 × 10¹⁴ FLOP/s.
+    - Время: 1,7 × 10¹⁸ / 1,25 × 10¹⁴ ≈ 13 400 с ≈ **3,7 GPU-часа**. С gradient checkpointing (ещё один forward, около $6N$): ≈ 5,6 часа.
+    - При условной цене \$2 за GPU-час: 3,7–5,6 ч × \$2 ≈ **\$7–11**. С QLoRA каждый шаг медленнее. Даже если все допущения в 10 раз оптимистичнее реальности, это около \$100.
+
+    Проверка: один прогон LoRA на 7B на нескольких десятках миллионов токенов заканчивается за часы на одной GPU. Это совпадает с обычным опытом.
+
+    **Что главное.** Не GPU. Если эксперт пишет и проверяет один пример за 5 минут, то 20 000 примеров — это 20 000 × 5 = 100 000 минут ≈ 1 700 часов работы экспертов. Добавьте набор для оценки, несколько прогонов для подбора гиперпараметров, сервинг, мониторинг и переобучение каждого адаптера при смене базовой модели. Поэтому на уровне Lead бюджет закладывают на данные и оценку. Вычисления для одного прогона LoRA — это погрешность округления.
+lora-cost.follow_ups:
+  en: ["How would the estimate change for full fine-tuning of the same model?", "What would make the GPU part expensive after all?"]
+  ru: ["Как изменится оценка для полного fine-tuning той же модели?", "Что всё-таки может сделать часть с GPU дорогой?"]
