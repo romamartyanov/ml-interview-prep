@@ -19,6 +19,8 @@ export const VIZ = [
   "NmsStepper",
   "LoraMatrices",
   "LowRankSvd",
+  "NormAxes",
+  "BnTrainEval",
 ] as const;
 
 export type Block =
