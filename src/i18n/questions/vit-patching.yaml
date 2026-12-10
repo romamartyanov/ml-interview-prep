@@ -1,0 +1,656 @@
+# Question texts for the Vision Transformer (ViT) page. Structure (id, level, type): src/content/questions/vit-patching.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+vit-token-count.q: { en: "ViT-B/16 gets a 224 × 224 RGB image. How many tokens does the encoder see? How many numbers are in one patch? How big is one attention matrix? What changes at 384 × 384?", ru: "ViT-B/16 получает RGB-картинку 224 × 224. Сколько токенов видит энкодер? Сколько чисел в одном патче? Какого размера одна матрица attention? Что изменится при 384 × 384?" }
+vit-token-count.key_points:
+  en:
+    - "224 / 16 = 14 per side → 14 × 14 = 196 patches, + [CLS] = 197 tokens"
+    - "One patch: 16 × 16 × 3 = 768 numbers"
+    - "One attention matrix: 197 × 197 = 38,809 entries per head per layer (12 heads, 12 layers)"
+    - "At 384: 24 × 24 = 576 patches, 577 tokens, 577² = 332,929 entries, about 8.6× more"
+  ru:
+    - "224 / 16 = 14 на сторону → 14 × 14 = 196 патчей, + [CLS] = 197 токенов"
+    - "Один патч: 16 × 16 × 3 = 768 чисел"
+    - "Одна матрица attention: 197 × 197 = 38 809 чисел на голову и слой (12 голов, 12 слоёв)"
+    - "При 384: 24 × 24 = 576 патчей, 577 токенов, 577² = 332 929 чисел, примерно в 8.6 раза больше"
+vit-token-count.answer:
+  en: |
+    - **Tokens.** $224 / 16 = 14$ patches per side, so $14 \times 14 = 196$ patches. Add the [CLS] token: 197 tokens.
+    - **One patch.** $16 \times 16$ pixels $\times$ 3 channels $= 768$ numbers. The patch embedding maps them to D = 768.
+    - **Attention.** One matrix is $197 \times 197 = 38{,}809$ entries, per head and per layer. ViT-B has 12 heads and 12 layers.
+    - **At 384.** $384 / 16 = 24$, so $24^2 = 576$ patches and 577 tokens. One attention matrix: $577^2 = 332{,}929$ entries. That is about 2.9× the tokens and about 8.6× the attention entries.
+
+    Rule: with a fixed patch size, tokens grow with the square of the side and attention with the 4th power.
+  ru: |
+    - **Токены.** $224 / 16 = 14$ патчей на сторону, значит $14 \times 14 = 196$ патчей. Плюс токен [CLS]: 197 токенов.
+    - **Один патч.** $16 \times 16$ пикселей $\times$ 3 канала $= 768$ чисел. Эмбеддинг патчей переводит их в D = 768.
+    - **Attention.** Одна матрица — $197 \times 197 = 38\,809$ чисел на голову и на слой. У ViT-B 12 голов и 12 слоёв.
+    - **При 384.** $384 / 16 = 24$, значит $24^2 = 576$ патчей и 577 токенов. Одна матрица attention: $577^2 = 332\,929$ чисел. Это примерно в 2.9 раза больше токенов и в 8.6 раза больше чисел в attention.
+
+    Правило: при фиксированном размере патча токены растут как квадрат стороны, а attention — как 4-я степень.
+vit-token-count.follow_ups:
+  en: ["How many tokens does CLIP ViT-L/14 at 336 × 336 produce?", "Is it required that the patch has as many numbers as D?"]
+  ru: ["Сколько токенов даёт CLIP ViT-L/14 на 336 × 336?", "Обязательно ли, чтобы в патче было столько же чисел, сколько D?"]
+
+vit-pipeline.q: { en: "Walk me through a ViT forward pass for image classification.", ru: "Расскажите по шагам прямой проход ViT для классификации картинки." }
+vit-pipeline.key_points:
+  en:
+    - "Cut the image into non-overlapping P × P patches, raster order"
+    - "Flatten each patch and project it with one shared linear layer to D (a conv with kernel = stride = P)"
+    - "Prepend a learned [CLS] token, add position embeddings"
+    - "Standard transformer encoder: LayerNorm → multi-head self-attention → LayerNorm → MLP, with residuals"
+    - "Final LayerNorm, [CLS] output (or mean pooling) → linear head → class logits"
+  ru:
+    - "Разрезать картинку на непересекающиеся патчи P × P в raster order"
+    - "Вытянуть каждый патч и спроецировать одним общим линейным слоем в D (свёртка с kernel = stride = P)"
+    - "Добавить в начало обучаемый токен [CLS], прибавить position embeddings"
+    - "Обычный энкодер трансформера: LayerNorm → multi-head self-attention → LayerNorm → MLP, с residual-связями"
+    - "Финальный LayerNorm, выход [CLS] (или среднее) → линейная голова → логиты классов"
+vit-pipeline.answer:
+  en: |
+    Take ViT-B/16 at 224 × 224.
+
+    1. **Patches.** Cut the image into 16 × 16 patches: 14 × 14 = 196 of them, numbered row by row.
+    2. **Patch embedding.** Flatten each patch to 768 numbers and multiply by one learned matrix (768 × D, D = 768). In code this is `Conv2d(3, 768, kernel_size=16, stride=16)` followed by a flatten.
+    3. **[CLS] and positions.** Put a learned [CLS] vector in front (197 tokens). Add a position embedding to every token, because attention by itself does not know the order.
+    4. **Encoder.** 12 standard pre-norm transformer blocks: LayerNorm → multi-head self-attention → residual, then LayerNorm → MLP (768 → 3072 → 768, GELU) → residual. Every token can attend to every other token from the first layer.
+    5. **Head.** Apply a final LayerNorm, take the [CLS] output (or the mean of the patch outputs), and pass it through a linear layer to get class logits.
+  ru: |
+    Возьмём ViT-B/16 на 224 × 224.
+
+    1. **Патчи.** Разрезать картинку на патчи 16 × 16: их 14 × 14 = 196, нумерация по строкам.
+    2. **Эмбеддинг патчей.** Вытянуть каждый патч в 768 чисел и умножить на одну обучаемую матрицу (768 × D, D = 768). В коде это `Conv2d(3, 768, kernel_size=16, stride=16)` и потом flatten.
+    3. **[CLS] и позиции.** Поставить обучаемый вектор [CLS] в начало (197 токенов). К каждому токену прибавить position embedding, потому что attention сам по себе порядка не знает.
+    4. **Энкодер.** 12 обычных pre-norm блоков трансформера: LayerNorm → multi-head self-attention → residual, потом LayerNorm → MLP (768 → 3072 → 768, GELU) → residual. Каждый токен может смотреть на любой другой уже с первого слоя.
+    5. **Голова.** Финальный LayerNorm, взять выход [CLS] (или среднее выходов патчей) и пропустить через линейный слой — получаются логиты классов.
+vit-pipeline.follow_ups:
+  en: ["Why is a position embedding needed at all?", "What would you change to get a segmentation map instead of a class?"]
+  ru: ["Зачем вообще нужен position embedding?", "Что вы поменяете, чтобы получить карту сегментации, а не класс?"]
+
+vit-patch-conv.q: { en: "How is the patch embedding implemented in practice? Why is it the same as a linear layer on flattened patches?", ru: "Как на практике реализуют эмбеддинг патчей? Почему это то же самое, что линейный слой на вытянутых патчах?" }
+vit-patch-conv.key_points:
+  en:
+    - "Conv2d(C, D, kernel_size=P, stride=P): windows do not overlap, each sees exactly one patch"
+    - "Each output channel is a dot product of one filter (C·P·P weights) with one patch = one column of the linear matrix"
+    - "Same weights for every patch, just like one shared linear layer"
+    - "Weight count P·P·C·D + D: 590,592 for ViT-B/16"
+    - "The flatten order must match the conv weight layout (D, C, P, P)"
+  ru:
+    - "Conv2d(C, D, kernel_size=P, stride=P): окна не перекрываются, каждое видит ровно один патч"
+    - "Каждый выходной канал — скалярное произведение одного фильтра (C·P·P весов) с одним патчем = один столбец линейной матрицы"
+    - "Одни и те же веса для всех патчей, как у одного общего линейного слоя"
+    - "Весов P·P·C·D + D: 590 592 у ViT-B/16"
+    - "Порядок вытягивания должен совпадать с раскладкой весов свёртки (D, C, P, P)"
+vit-patch-conv.answer:
+  en: |
+    It is a `Conv2d(3, D, kernel_size=P, stride=P)`. Then the output `(B, D, H/P, W/P)` is flattened to `(B, N, D)`.
+
+    Why it is the same as a linear layer: with kernel = stride = P, the windows do not overlap, and each window covers exactly one patch. Output channel $d$ at one position is the dot product of filter $d$ (C·P·P weights) with that patch's pixels, plus a bias. Stack the D filters as columns and you get a matrix of shape $(P^2 C, D)$. The same filters are used at every position, so it is one shared linear layer applied to every flattened patch.
+
+    For ViT-B/16 it has $16 \cdot 16 \cdot 3 \cdot 768 + 768 = 590{,}592$ weights.
+
+    One detail: to turn conv weights `(D, C, P, P)` into a linear matrix, you must reshape them in the same order as you flatten the patch. For a $(P, P, C)$ flatten it is `weight.permute(2, 3, 1, 0).reshape(P*P*C, D)`.
+  ru: |
+    Это `Conv2d(3, D, kernel_size=P, stride=P)`. Потом выход `(B, D, H/P, W/P)` вытягивается в `(B, N, D)`.
+
+    Почему это то же самое, что линейный слой: при kernel = stride = P окна не перекрываются, и каждое окно покрывает ровно один патч. Выходной канал $d$ в одной позиции — это скалярное произведение фильтра $d$ (C·P·P весов) с пикселями этого патча плюс bias. Сложите D фильтров столбцами — получится матрица формы $(P^2 C, D)$. Во всех позициях используются одни и те же фильтры, значит, это один общий линейный слой, применённый к каждому вытянутому патчу.
+
+    У ViT-B/16 в нём $16 \cdot 16 \cdot 3 \cdot 768 + 768 = 590\,592$ веса.
+
+    Деталь: чтобы превратить веса свёртки `(D, C, P, P)` в линейную матрицу, их надо переложить в том же порядке, в каком вы вытягиваете патч. Для порядка $(P, P, C)$ это `weight.permute(2, 3, 1, 0).reshape(P*P*C, D)`.
+vit-patch-conv.follow_ups:
+  en: ["What happens with a 230 × 230 image and this conv?", "Some models use a small stack of convolutions instead of one big one (a conv stem). Why?"]
+  ru: ["Что будет с картинкой 230 × 230 и такой свёрткой?", "Некоторые модели вместо одной большой свёртки берут несколько маленьких (conv stem). Зачем?"]
+
+vit-inductive-bias.q: { en: "Why does a ViT need more data than a CNN? You have 10,000 labelled images: what do you do?", ru: "Почему ViT нужно больше данных, чем CNN? У вас 10 000 размеченных картинок — что делаете?" }
+vit-inductive-bias.key_points:
+  en:
+    - "CNN inductive bias: locality and translation equivariance (weight sharing), built in"
+    - "ViT: only patch-level locality; global attention from layer 1; must learn that neighbours matter"
+    - "ViT paper: worse than ResNets on ImageNet-1k only, comparable with ImageNet-21k, better with JFT-300M"
+    - "With 10k images: fine-tune a pretrained ViT (or CNN), start with a frozen backbone + head; strong augmentation"
+    - "Training from scratch needs a DeiT-style recipe and is still a poor choice at this size"
+  ru:
+    - "Inductive bias CNN: локальность и эквивариантность к сдвигу (общие веса), встроены в архитектуру"
+    - "ViT: только локальность внутри патча; глобальный attention с первого слоя; надо выучить, что соседи важны"
+    - "Статья ViT: хуже ResNet только на ImageNet-1k, наравне с ImageNet-21k, лучше с JFT-300M"
+    - "С 10 тыс. картинок: дообучить предобученный ViT (или CNN), начать с замороженного backbone + головы; сильные аугментации"
+    - "Обучение с нуля требует рецепта в стиле DeiT и на таком объёме всё равно плохой выбор"
+vit-inductive-bias.answer:
+  en: |
+    A CNN has assumptions about images built into its design (*inductive bias*). Its small filters look at neighbouring pixels (locality), and the same filter slides over the whole image (translation equivariance). A ViT has almost none of this. After the patch embedding, any patch can attend to any other, and the model must learn from data that nearby patches matter. Fewer assumptions mean more data is needed to learn them. In the ViT paper, ViTs trained only on ImageNet-1k were worse than ResNets, comparable when pretrained on ImageNet-21k, and better when pretrained on JFT-300M.
+
+    With 10,000 labelled images I would not train a ViT from scratch:
+
+    1. Start from a pretrained encoder (DINOv2, CLIP or a supervised ImageNet-21k ViT; or a pretrained CNN).
+    2. First train only a linear head on frozen features. It is fast and gives a baseline.
+    3. Then fine-tune the whole model with a small learning rate, layer-wise decay if needed, and strong augmentation.
+    4. Compare with a pretrained CNN of the same cost. At this data size the gap is often small, and the hardware may decide.
+  ru: |
+    В устройство CNN встроены предположения о картинках (*inductive bias*). Её маленькие фильтры смотрят на соседние пиксели (локальность), а один фильтр скользит по всей картинке (эквивариантность к сдвигу). У ViT почти ничего этого нет. После эмбеддинга патчей любой патч может смотреть на любой, и что соседние патчи важны, модель должна выучить из данных. Меньше предположений — больше данных, чтобы их выучить. В статье ViT модели, обученные только на ImageNet-1k, были хуже ResNet, наравне — с предобучением на ImageNet-21k, и лучше — с предобучением на JFT-300M.
+
+    С 10 000 размеченных картинок я бы не обучал ViT с нуля:
+
+    1. Взять предобученный энкодер (DINOv2, CLIP или ViT, обученный с учителем на ImageNet-21k; или предобученную CNN).
+    2. Сначала обучить только линейную голову на замороженных признаках. Это быстро и даёт baseline.
+    3. Потом дообучить всю модель с маленьким learning rate, при необходимости с затуханием по слоям (layer-wise decay), и сильными аугментациями.
+    4. Сравнить с предобученной CNN той же стоимости. На таком объёме разница часто небольшая, и решить может железо.
+vit-inductive-bias.follow_ups:
+  en: ["What did DeiT change to train ViT on ImageNet-1k alone?", "Is the lack of inductive bias ever an advantage?"]
+  ru: ["Что изменил DeiT, чтобы обучить ViT только на ImageNet-1k?", "Бывает ли отсутствие inductive bias преимуществом?"]
+
+vit-cls-vs-pool.q: { en: "[CLS] token or mean pooling of the patch tokens: which would you use, and why?", ru: "Токен [CLS] или среднее по токенам-патчам: что выберете и почему?" }
+vit-cls-vs-pool.key_points:
+  en:
+    - "[CLS]: a learned extra token that gathers information through attention; idea taken from BERT"
+    - "Mean pooling: average the patch outputs; simple, uses every token"
+    - "The ViT paper found both work about equally well once the learning rate is tuned"
+    - "Dense tasks use the patch tokens anyway; with registers, ignore the register outputs"
+    - "Choose by what the pretrained checkpoint was trained with"
+  ru:
+    - "[CLS]: обучаемый лишний токен, который собирает информацию через attention; идея взята из BERT"
+    - "Mean pooling: среднее выходов патчей; просто и использует все токены"
+    - "В статье ViT оба варианта работали примерно одинаково после подбора learning rate"
+    - "Плотные задачи всё равно используют токены-патчи; с регистрами выходы регистров игнорируют"
+    - "Выбирать по тому, с чем обучали предобученный чекпойнт"
+vit-cls-vs-pool.answer:
+  en: |
+    Both work. The difference is small, and the most important rule is: use what the pretrained checkpoint was trained with.
+
+    - **[CLS]** is one extra learned token, an idea taken from BERT. It has no patch of its own. Through attention it collects what the model needs for the global decision. Its attention map is a handy picture of where the model looks. It costs one token.
+    - **Mean pooling** averages the outputs of all patch tokens. It is simple, uses every token, and needs no extra parameter. Many later models use it.
+    - The ViT paper reports that both reach about the same accuracy, but they need different learning rates.
+
+    For dense tasks (segmentation, depth), you use the patch tokens anyway. For retrieval, it is worth trying both, or the two concatenated, on your own data. If the model has register tokens, ignore their outputs in both cases.
+  ru: |
+    Работают оба. Разница маленькая, и главное правило: используйте то, с чем обучали предобученный чекпойнт.
+
+    - **[CLS]** — один лишний обучаемый токен, идея взята из BERT. Своего патча у него нет. Через attention он собирает то, что нужно модели для решения по всей картинке. Его карта attention удобно показывает, куда смотрит модель. Стоит один токен.
+    - **Mean pooling** усредняет выходы всех токенов-патчей. Просто, использует все токены, лишних параметров нет. Многие более поздние модели используют его.
+    - В статье ViT оба варианта дают примерно одинаковую точность, но им нужны разные learning rate.
+
+    В плотных задачах (сегментация, глубина) всё равно используются токены-патчи. Для поиска (retrieval) стоит попробовать оба варианта или их конкатенацию на своих данных. Если в модели есть токены-регистры, их выходы игнорируйте в обоих случаях.
+vit-cls-vs-pool.follow_ups:
+  en: ["Your [CLS] attention maps look noisy, with bright spots in the background. Why?", "How would you pool for multi-label classification?"]
+  ru: ["Карты attention у [CLS] шумные, с яркими точками на фоне. Почему?", "Как бы вы делали pooling для multi-label классификации?"]
+
+vit-patchify-bug.q: { en: "You wrote your own patchify for an MAE-style experiment. When you show a patch, you see a thin horizontal strip of the image, not a square. What is the bug and how do you test for it?", ru: "Вы написали свой patchify для эксперимента в стиле MAE. Когда показываете патч, видите тонкую горизонтальную полоску картинки, а не квадрат. В чём баг и как его проверить?" }
+vit-patchify-bug.key_points:
+  en:
+    - "Likely `img.reshape(N, p*p*C)` directly on (H, W, C): consecutive memory is a pixel row, so a 'patch' is a strip"
+    - "Fix: reshape to (H/p, p, W/p, p, C), transpose to (H/p, W/p, p, p, C), then reshape"
+    - "Also check the layout: (C, H, W) in PyTorch vs (H, W, C) in numpy/PIL"
+    - "Tests: unpatchify(patchify(x)) == x; patch 1 starts at x = p; patch W/p starts at y = p; compare with a conv with reshaped weights"
+  ru:
+    - "Скорее всего `img.reshape(N, p*p*C)` прямо на (H, W, C): подряд в памяти лежит строка пикселей, поэтому «патч» — полоска"
+    - "Исправление: reshape в (H/p, p, W/p, p, C), transpose в (H/p, W/p, p, p, C), потом reshape"
+    - "Также проверить раскладку: (C, H, W) в PyTorch и (H, W, C) в numpy/PIL"
+    - "Тесты: unpatchify(patchify(x)) == x; патч 1 начинается с x = p; патч W/p — с y = p; сравнение со свёрткой с переложенными весами"
+vit-patchify-bug.answer:
+  en: |
+    The most likely bug is a plain `img.reshape(-1, p * p * c)` on an `(H, W, C)` array. Numbers that sit next to each other in memory are one *image row*. So the first "patch" is the first $p \cdot p$ pixels of row 0, plus the start of row 1: a strip, not a square. Nothing crashes, because the shapes are right.
+
+    The fix splits each axis into "which patch" and "where inside the patch", then moves the patch axes to the front:
+
+    ```python
+    x = img.reshape(H // p, p, W // p, p, C).transpose(0, 2, 1, 3, 4)
+    patches = x.reshape(-1, p * p * C)
+    ```
+
+    Tests that catch it:
+
+    - **Round trip:** `unpatchify(patchify(x))` must equal `x` exactly.
+    - **Order:** fill an image with pixel indices. Check that patch 1 starts at column $p$ of row 0, and patch $W/p$ starts at row $p$.
+    - **Visual:** show patch 0 and patch 1 next to the image.
+    - **Layout:** check that the array is `(H, W, C)` and not PyTorch's `(C, H, W)`. Mixing them also gives garbage with correct shapes.
+  ru: |
+    Самый вероятный баг — простой `img.reshape(-1, p * p * c)` на массиве `(H, W, C)`. Числа, которые лежат рядом в памяти, — это одна *строка картинки*. Значит, первый «патч» — первые $p \cdot p$ пикселей строки 0 плюс начало строки 1: полоска, а не квадрат. Ничего не падает, потому что размерности правильные.
+
+    Исправление разбивает каждую ось на «какой патч» и «где внутри патча», а потом ставит оси патчей вперёд:
+
+    ```python
+    x = img.reshape(H // p, p, W // p, p, C).transpose(0, 2, 1, 3, 4)
+    patches = x.reshape(-1, p * p * C)
+    ```
+
+    Тесты, которые это ловят:
+
+    - **Туда и обратно:** `unpatchify(patchify(x))` должен точно совпасть с `x`.
+    - **Порядок:** заполните картинку номерами пикселей. Проверьте, что патч 1 начинается со столбца $p$ строки 0, а патч $W/p$ — со строки $p$.
+    - **Глазами:** покажите патч 0 и патч 1 рядом с картинкой.
+    - **Раскладка:** проверьте, что массив `(H, W, C)`, а не `(C, H, W)` как в PyTorch. Их смешение тоже даёт мусор с правильными размерностями.
+vit-patchify-bug.follow_ups:
+  en: ["Why does the loss still go down a little with the wrong patchify?", "How would you write the same thing with einops?"]
+  ru: ["Почему loss всё равно немного падает с неправильным patchify?", "Как записать то же самое через einops?"]
+
+# ---------------- Senior ----------------
+vit-resolution.q: { en: "You load a ViT-B/16 checkpoint trained at 224 to fine-tune at 384. Loading fails: pos_embed has shape (1, 197, 768) in the checkpoint but (1, 577, 768) in the model. What is going on, how do you fix it, and what if you just skip loading pos_embed?", ru: "Вы загружаете чекпойнт ViT-B/16, обученный на 224, чтобы дообучить на 384. Загрузка падает: у pos_embed форма (1, 197, 768) в чекпойнте и (1, 577, 768) в модели. Что происходит, как исправить и что будет, если просто не загружать pos_embed?" }
+vit-resolution.key_points:
+  en:
+    - "Patch size fixed → grid 14 × 14 becomes 24 × 24: 196 + 1 → 576 + 1 positions"
+    - "Fix: split off [CLS], reshape to 14 × 14 × D, bicubic resize to 24 × 24, flatten, concat [CLS] back"
+    - "Then fine-tune at 384; interpolation is a good start, not exact"
+    - "Skipping pos_embed = random positions: the model loses its spatial knowledge, accuracy drops, slow recovery"
+    - "Cost: 577 vs 197 tokens, ≈ 3.2× compute; attention ≈ 8.6×"
+  ru:
+    - "Размер патча фиксирован → сетка 14 × 14 становится 24 × 24: 196 + 1 → 576 + 1 позиций"
+    - "Исправление: отделить [CLS], reshape в 14 × 14 × D, бикубический ресайз до 24 × 24, flatten, вернуть [CLS]"
+    - "Потом дообучить на 384; интерполяция — хорошее начало, но не точное"
+    - "Пропустить pos_embed = случайные позиции: модель теряет пространственные знания, точность падает и долго восстанавливается"
+    - "Стоимость: 577 токенов против 197, вычислений ≈ в 3.2 раза больше; attention ≈ в 8.6 раза"
+vit-resolution.answer:
+  en: |
+    The patch size is still 16, so the grid grows from $224/16 = 14$ to $384/16 = 24$ per side. The learned position table has one row per position: $14^2 + 1 = 197$ in the checkpoint, $24^2 + 1 = 577$ in the new model.
+
+    **Fix: interpolate the table in 2D** (as in the ViT paper):
+
+    1. Split off the [CLS] row.
+    2. Reshape the other 196 rows to a 14 × 14 × 768 grid.
+    3. Resize to 24 × 24 with bicubic interpolation.
+    4. Flatten to 576 rows and put [CLS] back in front: 577 rows.
+    5. Fine-tune at 384. The interpolated table is a good start, not a perfect one.
+
+    timm does this for you when you create the model with `img_size=384` and load pretrained weights.
+
+    **If you skip pos_embed**, it starts random. The patch weights still work, but the model has lost what it learned about where things are. Accuracy drops, and fine-tuning has to relearn positions on a small dataset.
+
+    Also expect the cost: 577 tokens instead of 197. Compute goes from about 17.5 G to about 55 G multiply-adds per image (about 3.2×), and attention entries grow about 8.6×. Lower the batch size or use gradient checkpointing.
+  ru: |
+    Размер патча по-прежнему 16, поэтому сетка растёт с $224/16 = 14$ до $384/16 = 24$ на сторону. В обучаемой таблице позиций по строке на позицию: $14^2 + 1 = 197$ в чекпойнте и $24^2 + 1 = 577$ в новой модели.
+
+    **Исправление — интерполировать таблицу в 2D** (как в статье ViT):
+
+    1. Отделить строку [CLS].
+    2. Остальные 196 строк превратить в сетку 14 × 14 × 768.
+    3. Изменить размер до 24 × 24 бикубической интерполяцией.
+    4. Вытянуть в 576 строк и вернуть [CLS] в начало: 577 строк.
+    5. Дообучить на 384. Интерполированная таблица — хорошее начало, но не идеальное.
+
+    timm делает это сам, если создать модель с `img_size=384` и загрузить предобученные веса.
+
+    **Если не загружать pos_embed**, он стартует случайным. Веса патчей по-прежнему работают, но модель потеряла выученное знание о том, где что находится. Точность падает, и при дообучении на маленьком датасете позиции приходится учить заново.
+
+    И учтите стоимость: 577 токенов вместо 197. Вычисления растут примерно с 17.5 G до 55 G multiply-adds на картинку (примерно в 3.2 раза), а чисел в attention — примерно в 8.6 раза. Уменьшите батч или включите gradient checkpointing.
+vit-resolution.follow_ups:
+  en: ["Would fixed sin-cos embeddings avoid the problem?", "Why does fine-tuning at a higher resolution than training usually help?"]
+  ru: ["Решили бы проблему фиксированные sin-cos эмбеддинги?", "Почему дообучение на разрешении выше, чем при обучении, обычно помогает?"]
+
+vit-patch-size.q: { en: "Patch 16 or patch 8 at 224 × 224: what changes in cost and in quality? When would you pick 8?", ru: "Патч 16 или патч 8 при 224 × 224: что меняется в стоимости и в качестве? Когда выберете 8?" }
+vit-patch-size.key_points:
+  en:
+    - "P = 16: 196 patches; P = 8: 784 patches (4×)"
+    - "Linear layers ≈ 4× (12·N·D²), attention ≈ 16× (2·N²·D); total ≈ 17.5 G → 78 G multiply-adds for ViT-B"
+    - "Smaller patches: finer detail, finer output grid (28 × 28 instead of 14 × 14), better for small objects and dense tasks"
+    - "Alternative: 448 with P = 16 gives the same 784 patches and sees more pixels"
+    - "Pick 8 when fine detail matters and the budget allows; otherwise 16 or 14"
+  ru:
+    - "P = 16: 196 патчей; P = 8: 784 патча (в 4 раза больше)"
+    - "Линейные слои ≈ в 4 раза (12·N·D²), attention ≈ в 16 раз (2·N²·D); всего ≈ 17.5 G → 78 G multiply-adds у ViT-B"
+    - "Маленькие патчи: мельче детали, мельче выходная сетка (28 × 28 вместо 14 × 14), лучше для маленьких объектов и плотных задач"
+    - "Альтернатива: 448 с P = 16 даёт те же 784 патча и видит больше пикселей"
+    - "Брать 8, когда важны мелкие детали и бюджет позволяет; иначе 16 или 14"
+vit-patch-size.answer:
+  en: |
+    **Tokens.** $224/16 = 14$, so 196 patches. $224/8 = 28$, so 784 patches: 4× more.
+
+    **Cost** (ViT-B body, per layer: $12 N D^2$ for the linear layers, $2 N^2 D$ for attention):
+
+    - The linear layers grow with N: about 4×.
+    - Attention grows with $N^2$: about 16×.
+    - In total ViT-B goes from about 17.5 G to about 78 G multiply-adds per image, roughly 4.5×. Attention memory without a fused kernel grows 16×.
+
+    **Quality.** Each token covers 8 × 8 pixels instead of 16 × 16. Small objects, thin structures and text survive the first projection better. Dense tasks get a 28 × 28 output grid instead of 14 × 14. Self-supervised models with P = 8 (for example DINO ViT-S/8 and ViT-B/8) give noticeably sharper attention and feature maps.
+
+    **When to pick 8:** small objects or fine detail matter, the output must be dense, and the budget allows about 4–5× the compute. Otherwise, consider 448 with P = 16. It has the same 784 tokens and the same transformer cost, but sees 4× more pixels. Its patch embedding is bigger (768 inputs per patch instead of 192).
+  ru: |
+    **Токены.** $224/16 = 14$, значит 196 патчей. $224/8 = 28$, значит 784 патча: в 4 раза больше.
+
+    **Стоимость** (тело ViT-B, на слой: $12 N D^2$ на линейные слои, $2 N^2 D$ на attention):
+
+    - Линейные слои растут как N: примерно в 4 раза.
+    - Attention растёт как $N^2$: примерно в 16 раз.
+    - Всего ViT-B переходит примерно с 17.5 G на 78 G multiply-adds на картинку, примерно в 4.5 раза. Память под attention без fused-ядра растёт в 16 раз.
+
+    **Качество.** Каждый токен покрывает 8 × 8 пикселей вместо 16 × 16. Маленькие объекты, тонкие структуры и текст лучше переживают первую проекцию. Плотные задачи получают выходную сетку 28 × 28 вместо 14 × 14. Self-supervised модели с P = 8 (например, DINO ViT-S/8 и ViT-B/8) дают заметно более чёткие карты attention и признаков.
+
+    **Когда брать 8:** важны маленькие объекты или мелкие детали, выход должен быть плотным, и бюджет выдерживает примерно в 4–5 раз больше вычислений. Иначе подумайте о 448 с P = 16. Токенов те же 784, и трансформер стоит столько же, но пикселей видно в 4 раза больше. Эмбеддинг патчей больше (768 входов на патч вместо 192).
+vit-patch-size.follow_ups:
+  en: ["Can you change the patch size of a pretrained model?", "Why is attention still only about 15% of the compute at P = 8?"]
+  ru: ["Можно ли поменять размер патча у предобученной модели?", "Почему при P = 8 attention всё ещё только около 15% вычислений?"]
+
+vit-cost-split.q: { en: "Estimate the multiply-adds of one ViT-B/16 forward pass at 224 × 224, and how much of it is attention. How does that change at 1024 × 1024?", ru: "Оцените число multiply-adds одного прямого прохода ViT-B/16 на 224 × 224 и долю attention. Как это меняется на 1024 × 1024?" }
+vit-cost-split.key_points:
+  en:
+    - "Per layer: linear ≈ 12·N·D² (4D² for Q, K, V, output; 8D² for the MLP), attention ≈ 2·N²·D (QKᵀ and weights·V)"
+    - "224: N = 197, D = 768: 1.39 G + 0.06 G per layer; × 12 ≈ 17.5 G; attention ≈ 4%"
+    - "1024: N = 4,096: 29 G + 26 G per layer; × 12 ≈ 660 G; attention ≈ 47%"
+    - "Sanity check: the commonly quoted figure for ViT-B/16 at 224 is about 17.6 G"
+  ru:
+    - "На слой: линейные ≈ 12·N·D² (4D² на Q, K, V и выход; 8D² на MLP), attention ≈ 2·N²·D (QKᵀ и веса·V)"
+    - "224: N = 197, D = 768: 1.39 G + 0.06 G на слой; × 12 ≈ 17.5 G; attention ≈ 4%"
+    - "1024: N = 4096: 29 G + 26 G на слой; × 12 ≈ 660 G; attention ≈ 47%"
+    - "Проверка: для ViT-B/16 на 224 обычно приводят около 17.6 G"
+vit-cost-split.answer:
+  en: |
+    **Formula per layer.** The linear layers: Q, K, V and the output projection are $4 D^2$ per token, the MLP ($D \to 4D \to D$) is $8 D^2$. Together $12 N D^2$. Attention: $QK^\top$ is $N^2 D$ and the weighted sum of V is another $N^2 D$, so $2 N^2 D$.
+
+    **At 224:** $N = 197$, $D = 768$, 12 layers.
+
+    - Linear: $12 \cdot 197 \cdot 768^2 = 12 \cdot 197 \cdot 589{,}824 \approx 1.39$ G per layer.
+    - Attention: $2 \cdot 197^2 \cdot 768 \approx 0.06$ G per layer.
+    - Total: $12 \times 1.45 \approx 17.5$ G multiply-adds. Attention is about 4%.
+    - Sanity check: the usual figure for ViT-B/16 at 224 is about 17.6 G.
+
+    **At 1024:** $N = 64^2 = 4{,}096$.
+
+    - Linear: $12 \cdot 4096 \cdot 768^2 \approx 29$ G per layer.
+    - Attention: $2 \cdot 4096^2 \cdot 768 \approx 25.8$ G per layer.
+    - Total: about 660 G multiply-adds, roughly 38× the cost at 224. Attention is now about half.
+
+    So "attention is quadratic" matters only once N is large compared to D. For ViT-B, attention and the linear layers cost the same when $2 N^2 D = 12 N D^2$, that is at $N = 6D = 4{,}608$ tokens.
+  ru: |
+    **Формула на слой.** Линейные слои: Q, K, V и выходная проекция — $4 D^2$ на токен, MLP ($D \to 4D \to D$) — $8 D^2$. Вместе $12 N D^2$. Attention: $QK^\top$ — это $N^2 D$, и взвешенная сумма V — ещё $N^2 D$, итого $2 N^2 D$.
+
+    **При 224:** $N = 197$, $D = 768$, 12 слоёв.
+
+    - Линейные: $12 \cdot 197 \cdot 768^2 = 12 \cdot 197 \cdot 589\,824 \approx 1.39$ G на слой.
+    - Attention: $2 \cdot 197^2 \cdot 768 \approx 0.06$ G на слой.
+    - Всего: $12 \times 1.45 \approx 17.5$ G multiply-adds. Доля attention около 4%.
+    - Проверка: для ViT-B/16 на 224 обычно приводят около 17.6 G.
+
+    **При 1024:** $N = 64^2 = 4096$.
+
+    - Линейные: $12 \cdot 4096 \cdot 768^2 \approx 29$ G на слой.
+    - Attention: $2 \cdot 4096^2 \cdot 768 \approx 25.8$ G на слой.
+    - Всего: около 660 G multiply-adds, примерно в 38 раз дороже, чем при 224. Теперь attention — около половины.
+
+    Значит, «attention квадратичный» становится важным только когда N велико по сравнению с D. У ViT-B attention и линейные слои стоят одинаково при $2 N^2 D = 12 N D^2$, то есть при $N = 6D = 4608$ токенах.
+vit-cost-split.follow_ups:
+  en: ["How much memory does one 4,096 × 4,096 attention matrix take in bf16, per head?", "What does FlashAttention change here, and what not?"]
+  ru: ["Сколько памяти занимает одна матрица attention 4096 × 4096 в bf16 на голову?", "Что здесь меняет FlashAttention, а что нет?"]
+
+vit-registers.q: { en: "Attention maps of your DINOv2-based model show a few very bright patches in empty background, such as sky. Your segmentation head also behaves oddly there. What is going on and what do you do?", ru: "Карты attention вашей модели на DINOv2 показывают несколько очень ярких патчей на пустом фоне, например на небе. Голова сегментации там тоже ведёт себя странно. Что происходит и что делать?" }
+vit-registers.key_points:
+  en:
+    - "Known artifact of large, well-trained ViTs: a few high-norm tokens in low-information background patches"
+    - "The model uses them to store global information; they carry little local information"
+    - "Check: heatmap of output token norms over the grid; outliers in empty regions"
+    - "Fix: registers, a few extra learned tokens without position embeddings, thrown away at the output ('Vision Transformers Need Registers', 2023)"
+    - "In practice: switch to a checkpoint trained with registers; it costs about 4 extra tokens"
+  ru:
+    - "Известный артефакт больших, хорошо обученных ViT: несколько токенов с большой нормой в малоинформативных патчах фона"
+    - "Модель хранит в них глобальную информацию; локальной информации в них мало"
+    - "Проверка: тепловая карта норм выходных токенов по сетке; выбросы в пустых местах"
+    - "Решение: регистры — несколько обучаемых токенов без position embeddings, которые выбрасывают на выходе ('Vision Transformers Need Registers', 2023)"
+    - "На практике: перейти на чекпойнт, обученный с регистрами; это около 4 лишних токенов"
+vit-registers.answer:
+  en: |
+    This is a known artifact of large, well-trained ViTs. A few patch tokens, usually in plain background, get outputs with a very high norm. The model uses them as scratch space for global information, so they say little about their own patch. Other tokens attend to them a lot, which gives the bright spots. Dense heads that read those tokens get outliers.
+
+    **Confirm it:** plot the norm of every output patch token as a heatmap over the grid. A handful of cells with norms far above the rest, in low-information regions, is the signature. It usually appears only in larger models trained for long.
+
+    **Fix:** the paper "Vision Transformers Need Registers" (Darcet et al., 2023) adds a few extra learned tokens, called *registers*, to the sequence. They have no position embedding and are dropped at the output. The model stores the global information there, and the patch tokens become clean. For DINOv2, use the released "with registers" checkpoints (`..._reg`). The cost is about 4 extra tokens, about 2% for 197 tokens.
+
+    If you cannot change the backbone, clip or ignore the outlier tokens in the head as a stopgap, but expect a worse result than with registers.
+  ru: |
+    Это известный артефакт больших, хорошо обученных ViT. Несколько токенов-патчей, обычно на однородном фоне, получают на выходе векторы с очень большой нормой. Модель использует их как черновик для глобальной информации, поэтому о своём патче они говорят мало. Другие токены сильно на них смотрят — отсюда яркие точки. Плотные головы, которые читают эти токены, получают выбросы.
+
+    **Подтвердите:** нарисуйте норму каждого выходного токена-патча как тепловую карту по сетке. Несколько клеток с нормой намного выше остальных, в малоинформативных местах, — это оно. Обычно появляется только у больших моделей, которые долго обучали.
+
+    **Решение:** статья "Vision Transformers Need Registers" (Darcet et al., 2023) добавляет в последовательность несколько обучаемых токенов — *регистров*. Position embedding у них нет, на выходе их выбрасывают. Модель хранит глобальную информацию в них, и токены-патчи становятся чистыми. Для DINOv2 возьмите выпущенные чекпойнты «with registers» (`..._reg`). Цена — около 4 лишних токенов, примерно 2% при 197 токенах.
+
+    Если backbone менять нельзя, временно обрезайте или игнорируйте токены-выбросы в голове, но результат будет хуже, чем с регистрами.
+vit-registers.follow_ups:
+  en: ["Why would a model 'recycle' background patches for global information?", "How would you check that the fix helped?"]
+  ru: ["Зачем модели «перерабатывать» патчи фона под глобальную информацию?", "Как проверить, что решение помогло?"]
+
+vit-pretraining.q: { en: "MAE, DINOv2 or CLIP features. Which would you choose for (a) semantic segmentation with a frozen backbone, (b) zero-shot tagging of product photos with new tags every week, (c) a new domain with 2 million unlabelled images and 5,000 labelled ones?", ru: "Признаки MAE, DINOv2 или CLIP. Что выберете для (a) семантической сегментации с замороженным backbone, (b) zero-shot разметки фото товаров тегами, которые меняются каждую неделю, (c) нового домена с 2 млн неразмеченных и 5000 размеченных картинок?" }
+vit-pretraining.key_points:
+  en:
+    - "(a) DINOv2: strong frozen patch features for dense tasks; MAE is weak frozen; CLIP is weaker at localisation"
+    - "(b) CLIP or SigLIP: text-aligned embeddings give zero-shot classes from prompts; no retraining when tags change"
+    - "(c) Self-supervised pretraining (MAE- or DINO-style) on the 2M domain images, then fine-tune on 5k; compare with fine-tuning DINOv2 directly"
+    - "Explain why: what each objective learns (pixels, view invariance, alignment with text)"
+    - "Validate cheaply: linear probe on each candidate before committing"
+  ru:
+    - "(a) DINOv2: сильные замороженные признаки патчей для плотных задач; MAE слаб в замороженном виде; CLIP слабее в локализации"
+    - "(b) CLIP или SigLIP: эмбеддинги, согласованные с текстом, дают zero-shot классы по промптам; при смене тегов переобучать не нужно"
+    - "(c) Self-supervised предобучение (в стиле MAE или DINO) на 2 млн картинок домена, потом дообучение на 5 тыс.; сравнить с прямым дообучением DINOv2"
+    - "Объяснить почему: что учит каждая задача (пиксели, инвариантность к видам, связь с текстом)"
+    - "Проверить дёшево: linear probe для каждого кандидата до решения"
+vit-pretraining.answer:
+  en: |
+    The pretraining objective decides what the features are good at.
+
+    **(a) Segmentation, frozen backbone → DINOv2.** Its self-distillation plus a patch-level masked objective gives patch features that are strong *frozen*, both for semantics and for geometry. MAE features are good after fine-tuning but weaker frozen. CLIP features are trained only to match whole images to captions, so they localise less precisely.
+
+    **(b) Zero-shot tagging → CLIP or SigLIP.** Image and text live in one embedding space. A new tag is just a new text prompt: embed "a photo of a {tag}" and compare it with the image embeddings. Nothing is retrained when tags change. Check accuracy per tag on a small labelled set, because prompt wording matters.
+
+    **(c) New domain, 2M unlabelled + 5k labelled → pretrain on your own data.** Continue self-supervised pretraining (MAE-style or DINO-style) on the 2M domain images, then fine-tune on the 5k labelled ones. MAE is attractive here because the encoder sees only 25% of the patches, so it is cheap. Always compare against simply fine-tuning DINOv2 on the 5k. If the domain is close to natural photos, the off-the-shelf model may already be good enough.
+
+    For all three: run a linear probe on each candidate first. It takes hours and turns the choice into a measurement.
+  ru: |
+    Задача предобучения решает, в чём признаки будут сильны.
+
+    **(a) Сегментация, замороженный backbone → DINOv2.** Самодистилляция плюс маскированная задача на уровне патчей дают признаки патчей, сильные в *замороженном* виде — и по смыслу, и по геометрии. Признаки MAE хороши после дообучения, но слабее в замороженном виде. CLIP учится только сопоставлять целые картинки с подписями, поэтому локализует хуже.
+
+    **(b) Zero-shot теги → CLIP или SigLIP.** Картинки и текст живут в одном пространстве эмбеддингов. Новый тег — это просто новый текстовый промпт: эмбеддинг "a photo of a {tag}" сравнивается с эмбеддингами картинок. При смене тегов ничего не переобучается. Проверьте точность по каждому тегу на маленьком размеченном наборе: формулировка промпта важна.
+
+    **(c) Новый домен, 2 млн неразмеченных + 5 тыс. размеченных → предобучение на своих данных.** Продолжить self-supervised предобучение (в стиле MAE или DINO) на 2 млн картинок домена, потом дообучить на 5 тыс. размеченных. MAE здесь удобен: энкодер видит только 25% патчей, поэтому это дёшево. Обязательно сравните с простым дообучением DINOv2 на 5 тыс. Если домен близок к обычным фото, готовой модели может уже хватить.
+
+    Во всех трёх случаях: сначала linear probe для каждого кандидата. Это часы работы, и выбор превращается в измерение.
+vit-pretraining.follow_ups:
+  en: ["Why is MAE pretraining cheaper per step than DINO?", "How would you combine CLIP and DINOv2 features?"]
+  ru: ["Почему шаг предобучения MAE дешевле, чем у DINO?", "Как бы вы объединили признаки CLIP и DINOv2?"]
+
+# ---------------- Lead ----------------
+vit-backbone-choice.q: { en: "Design: a visual inspection system that classifies defects on a factory line. You have 8,000 labelled images and must run at 30 images per second on an edge device next to the line. CNN or ViT? Pretrained or from scratch? How do you decide?", ru: "Дизайн: система визуального контроля, которая классифицирует дефекты на конвейере. Есть 8000 размеченных картинок, нужно 30 картинок в секунду на edge-устройстве рядом с линией. CNN или ViT? Предобученная модель или с нуля? Как будете решать?" }
+vit-backbone-choice.key_points:
+  en:
+    - "Constraints first: 30 img/s → ≈ 33 ms per image including preprocessing; target device and its runtime; defect size in pixels"
+    - "8k labels → pretrained backbone, never from scratch; frozen-probe baseline, then fine-tune"
+    - "Edge: CNNs and hybrids are often better supported and quantise more easily; ViT ops may fall back on the NPU"
+    - "Resolution decided by the smallest defect, not by the model default"
+    - "Decide by a bake-off: 2–3 candidates, accuracy on hard slices + measured latency on the device after int8 export"
+    - "Plan for drift: new products, lighting; monitoring and a labelling loop"
+  ru:
+    - "Сначала ограничения: 30 картинок/с → ≈ 33 мс на картинку вместе с предобработкой; целевое устройство и его рантайм; размер дефекта в пикселях"
+    - "8 тыс. меток → предобученный backbone, не с нуля; baseline на замороженных признаках, потом дообучение"
+    - "Edge: CNN и гибриды часто лучше поддержаны и проще квантуются; операции ViT могут уходить с NPU"
+    - "Разрешение задаёт самый маленький дефект, а не настройки модели по умолчанию"
+    - "Решать сравнением: 2–3 кандидата, точность на трудных срезах + измеренная latency на устройстве после экспорта в int8"
+    - "Готовиться к дрейфу: новые изделия, освещение; мониторинг и цикл доразметки"
+vit-backbone-choice.answer:
+  en: |
+    **Requirements and limits.** 30 images per second leaves about 33 ms per image, including preprocessing. I need to know the device (an NPU, a small GPU like a Jetson, or a CPU) and what its runtime supports. I also need the size of the smallest defect in pixels. It decides the input resolution, and with it the token count.
+
+    **Data.** 8,000 labelled images is far too few to train a ViT from scratch, and not much for a CNN either. Start from a pretrained backbone. Defect images are far from ImageNet, so fine-tuning will be needed. If there are many unlabelled images from the line, self-supervised pretraining on them is worth a try later.
+
+    **CNN or ViT.** On a server GPU I would happily try a ViT. On an edge device the answer depends on the runtime. Convolutions are usually the best-supported operations and quantise to int8 easily. Attention, softmax, LayerNorm and GELU may run on slower paths or lose accuracy. Hybrids (FastViT, MobileViT, EfficientViT) sit in between. And if defects are tiny, I need high resolution, where a CNN or a windowed model scales better than a plain ViT.
+
+    **How I decide (about a week):**
+
+    1. Two or three candidates: an efficient CNN, a hybrid, a small ViT (ViT-S or similar).
+    2. Frozen-feature linear probe, then a short fine-tune, on the same split.
+    3. Measure accuracy on the slices that matter (rare defect types, small defects, new product variants) and the false-reject rate the line can tolerate.
+    4. Export to the device runtime in int8, measure p50 and p95 latency there, and check accuracy after quantisation.
+    5. Pick the cheapest model that meets both the accuracy bar and the latency budget with some margin.
+
+    **After launch:** monitor the score distribution and the reject rate per product. Collect hard cases for relabelling, and retrain on a schedule.
+  ru: |
+    **Требования и ограничения.** 30 картинок в секунду — это около 33 мс на картинку вместе с предобработкой. Нужно знать устройство (NPU, маленькая GPU вроде Jetson или CPU) и что поддерживает его рантайм. Ещё нужен размер самого маленького дефекта в пикселях. Он задаёт входное разрешение, а значит, и число токенов.
+
+    **Данные.** 8000 размеченных картинок — слишком мало, чтобы обучать ViT с нуля, да и для CNN немного. Стартуем с предобученного backbone. Картинки дефектов далеки от ImageNet, поэтому дообучение понадобится. Если с линии есть много неразмеченных картинок, позже стоит попробовать self-supervised предобучение на них.
+
+    **CNN или ViT.** На серверной GPU я бы спокойно попробовал ViT. На edge-устройстве ответ зависит от рантайма. Свёртки обычно поддержаны лучше всего и легко квантуются в int8. Attention, softmax, LayerNorm и GELU могут уходить на медленный путь или терять точность. Гибриды (FastViT, MobileViT, EfficientViT) где-то посередине. А если дефекты крошечные, нужно высокое разрешение, и там CNN или модель с окнами масштабируются лучше обычного ViT.
+
+    **Как решаю (примерно неделя):**
+
+    1. Два-три кандидата: эффективная CNN, гибрид, маленький ViT (ViT-S или похожий).
+    2. Linear probe на замороженных признаках, потом короткое дообучение, на одном и том же разбиении.
+    3. Измеряю точность на важных срезах (редкие типы дефектов, маленькие дефекты, новые варианты изделий) и долю ложных отбраковок, которую линия может выдержать.
+    4. Экспорт в рантайм устройства в int8, замер p50 и p95 latency там же, проверка точности после квантизации.
+    5. Выбираю самую дешёвую модель, которая с запасом проходит и по точности, и по latency.
+
+    **После запуска:** мониторю распределение score и долю отбраковки по каждому изделию. Собираю трудные случаи на доразметку и переобучаю по расписанию.
+vit-backbone-choice.follow_ups:
+  en: ["The defects are 6 × 6 pixels on a 2048 × 2048 image. What changes?", "Only 50 images of the rarest defect exist. What do you do?"]
+  ru: ["Дефекты размером 6 × 6 пикселей на картинке 2048 × 2048. Что меняется?", "Самого редкого дефекта всего 50 картинок. Что делаете?"]
+
+vit-highres.q: { en: "Satellite images are 8,000 × 8,000 pixels, and you must detect cars that are about 15 × 15 pixels. How do you use a ViT-based backbone here? Show the arithmetic.", ru: "Спутниковые снимки 8000 × 8000 пикселей, нужно находить машины размером около 15 × 15 пикселей. Как использовать здесь backbone на основе ViT? Покажите расчёт." }
+vit-highres.key_points:
+  en:
+    - "Whole image at P = 16: 500² = 250,000 tokens; one attention matrix 6.25 × 10¹⁰ entries: impossible"
+    - "Downscaling is out: a 15-pixel car would shrink below one patch"
+    - "Tiles of 1024 with overlap (stride 896): 9 × 9 = 81 tiles of 4,096 tokens; ≈ 0.66 T multiply-adds per tile, ≈ 53 T per image"
+    - "A car ≈ one 16 × 16 patch: too coarse at stride 16 → upsample 2×, smaller patches, or a hierarchical backbone with stride-4/8 features"
+    - "Windowed attention (ViTDet-style) inside each tile; merge detections across tiles with NMS"
+    - "Validate: recall on small cars and on tile borders; throughput per km²"
+  ru:
+    - "Вся картинка при P = 16: 500² = 250 000 токенов; одна матрица attention — 6.25 × 10¹⁰ чисел: невозможно"
+    - "Уменьшать нельзя: машина в 15 пикселей станет меньше одного патча"
+    - "Тайлы 1024 с перекрытием (шаг 896): 9 × 9 = 81 тайл по 4096 токенов; ≈ 0.66 T multiply-adds на тайл, ≈ 53 T на снимок"
+    - "Машина ≈ один патч 16 × 16: при stride 16 слишком грубо → увеличить в 2 раза, патчи поменьше или иерархический backbone с признаками stride 4/8"
+    - "Attention в окнах (в стиле ViTDet) внутри тайла; объединять детекции по тайлам через NMS"
+    - "Проверка: recall на маленьких машинах и на границах тайлов; пропускная способность на км²"
+vit-highres.answer:
+  en: |
+    **Whole image at once: impossible.** With P = 16 the grid is $8000/16 = 500$ per side, so 250,000 tokens. One attention matrix would have $250{,}000^2 = 6.25 \times 10^{10}$ entries, per head and per layer.
+
+    **Downscaling: not an option.** A 15 × 15 car is already less than one 16 × 16 patch. Shrink the image and it disappears.
+
+    **Tiling.** Use 1024 × 1024 tiles with 128 pixels of overlap (stride 896), so cars on borders appear whole in some tile. Per side: $\lceil (8000 - 1024) / 896 \rceil + 1 = 9$ tiles, so 81 tiles. Each tile has $64^2 = 4{,}096$ tokens. A ViT-B body costs about $12 \times (12 \cdot 4096 \cdot 768^2 + 2 \cdot 4096^2 \cdot 768) \approx 0.66$ T multiply-adds per tile, so about 53 T per image. Use windowed attention in most blocks (ViTDet-style) to cut the attention half of that.
+
+    **Resolution of the features.** Stride-16 features give one cell per car. Two parked cars side by side can fall into the same cell. Options:
+
+    - Upsample the image 2× so a car covers about 2 × 2 patches. This costs about 4× the compute.
+    - Use a hierarchical backbone (Swin or a CNN with an FPN) that has stride-4 and stride-8 feature maps.
+    - Use a ViT with a ViTDet-style pyramid that builds finer maps from the stride-16 output. It is cheaper but recovers less detail.
+
+    I would start with a hierarchical backbone on overlapping 1024 tiles and keep the plain ViT as a comparison.
+
+    **Merging and evaluation.** Shift the boxes from each tile back to image coordinates, then run NMS across tiles. Measure recall on small cars and separately near tile borders. Report throughput in km² per GPU-hour, since that is what the product pays for.
+  ru: |
+    **Весь снимок сразу — невозможно.** При P = 16 сетка $8000/16 = 500$ на сторону, то есть 250 000 токенов. В одной матрице attention было бы $250\,000^2 = 6.25 \times 10^{10}$ чисел на голову и слой.
+
+    **Уменьшить — не вариант.** Машина 15 × 15 уже меньше одного патча 16 × 16. Уменьшите картинку — и она исчезнет.
+
+    **Тайлинг.** Тайлы 1024 × 1024 с перекрытием 128 пикселей (шаг 896), чтобы машины на границах целиком попадали хотя бы в один тайл. На сторону: $\lceil (8000 - 1024) / 896 \rceil + 1 = 9$ тайлов, всего 81. В каждом тайле $64^2 = 4096$ токенов. Тело ViT-B стоит примерно $12 \times (12 \cdot 4096 \cdot 768^2 + 2 \cdot 4096^2 \cdot 768) \approx 0.66$ T multiply-adds на тайл, то есть около 53 T на снимок. Attention в окнах в большинстве блоков (в стиле ViTDet) срезает «attention-половину» этой суммы.
+
+    **Разрешение признаков.** Признаки со stride 16 дают одну клетку на машину. Две машины, стоящие рядом, могут попасть в одну клетку. Варианты:
+
+    - Увеличить картинку в 2 раза, чтобы машина занимала примерно 2 × 2 патча. Это примерно в 4 раза больше вычислений.
+    - Взять иерархический backbone (Swin или CNN с FPN), у которого есть карты признаков со stride 4 и 8.
+    - Взять ViT с пирамидой в стиле ViTDet, которая строит более мелкие карты из выхода со stride 16. Дешевле, но деталей восстанавливает меньше.
+
+    Я бы начал с иерархического backbone на перекрывающихся тайлах 1024, а обычный ViT оставил для сравнения.
+
+    **Объединение и оценка.** Перевести боксы каждого тайла в координаты снимка и сделать NMS по всем тайлам. Мерить recall на маленьких машинах и отдельно у границ тайлов. Пропускную способность считать в км² на GPU-час: именно за это платит продукт.
+vit-highres.follow_ups:
+  en: ["How large should the tile overlap be, and why?", "Some cars are only visible with context (a parking lot pattern). How do you add global context?"]
+  ru: ["Каким должно быть перекрытие тайлов и почему?", "Некоторые машины видны только с контекстом (рисунок парковки). Как добавить глобальный контекст?"]
+
+vit-vlm-tokens.q: { en: "Your vision-language model uses a CLIP ViT-L/14 encoder at 336 × 336. Users send up to 10 images per request, and the prefill latency of the LLM is too high. What are your options? Use numbers.", ru: "Ваша vision-language модель использует энкодер CLIP ViT-L/14 на 336 × 336. Пользователи присылают до 10 картинок в запросе, и latency префилла LLM слишком большая. Какие есть варианты? С цифрами." }
+vit-vlm-tokens.key_points:
+  en:
+    - "336 / 14 = 24 → 576 visual tokens per image (LLaVA-1.5 uses this setup); 10 images → 5,760 tokens"
+    - "Prefill cost ≈ 2 × params × tokens: for a 7B LLM ≈ 8 × 10¹³ FLOPs just for the images"
+    - "Options: lower resolution (224 → 256 tokens), merge 2 × 2 neighbouring tokens (576 → 144), drop or pool tokens by relevance"
+    - "Cache encodings of repeated images; encode images in parallel; batch requests"
+    - "Trade-off: fine detail (OCR, charts, small objects) suffers first; evaluate per task type"
+    - "Roll out behind a flag, compare task quality and p95 latency"
+  ru:
+    - "336 / 14 = 24 → 576 визуальных токенов на картинку (так устроена LLaVA-1.5); 10 картинок → 5760 токенов"
+    - "Стоимость префилла ≈ 2 × параметры × токены: для LLM на 7B ≈ 8 × 10¹³ FLOPs только на картинки"
+    - "Варианты: ниже разрешение (224 → 256 токенов), слить соседние 2 × 2 токена (576 → 144), выбрасывать или пулить токены по важности"
+    - "Кэшировать кодирование повторяющихся картинок; кодировать картинки параллельно; батчить запросы"
+    - "Trade-off: первыми страдают мелкие детали (OCR, графики, маленькие объекты); оценивать по типам задач"
+    - "Выкатывать за флагом, сравнивать качество задач и p95 latency"
+vit-vlm-tokens.answer:
+  en: |
+    **Where the tokens come from.** $336 / 14 = 24$ patches per side, so $24^2 = 576$ visual tokens per image. LLaVA-1.5 uses exactly this setup. Ten images give 5,760 tokens before the user's text.
+
+    **What it costs.** The prefill of a decoder costs roughly $2 \times \text{params} \times \text{tokens}$ FLOPs. For a 7B LLM: $2 \times 7 \times 10^9 \times 5{,}760 \approx 8 \times 10^{13}$ FLOPs for the images alone. The KV cache grows with the same 5,760 tokens.
+
+    **Options, from cheapest to most work:**
+
+    1. **Fewer tokens per image after the encoder.** Merge each 2 × 2 group of neighbouring tokens into one, for example by concatenating them and projecting with the MLP that already maps vision features into the LLM: 576 → 144 tokens, 4× less. This needs some fine-tuning of the projector (and ideally the LLM).
+    2. **Lower resolution.** At 224, $16^2 = 256$ tokens per image, 2.25× fewer. Cheap, but text and small details suffer.
+    3. **Adaptive budget.** Spend full resolution only where it matters: a low-resolution pass for all images, high-resolution tiles only for images the question is about. Or drop tokens with little relevance.
+    4. **Systems fixes.** Cache encoder outputs (and their KV) for images that repeat. Run the image encoder in parallel with tokenising the text. Batch prefill across requests.
+
+    **The trade-off and how to test it.** Merging and lower resolution hurt fine detail first: OCR, charts, counting small objects. Build an evaluation set split by task type, measure quality and p95 latency for each option, and roll out behind a flag. A common outcome is merged tokens by default plus a high-resolution path for document-like images.
+  ru: |
+    **Откуда токены.** $336 / 14 = 24$ патча на сторону, значит $24^2 = 576$ визуальных токенов на картинку. Ровно так устроена LLaVA-1.5. Десять картинок дают 5760 токенов ещё до текста пользователя.
+
+    **Сколько это стоит.** Префилл декодера стоит примерно $2 \times \text{params} \times \text{tokens}$ FLOPs. Для LLM на 7B: $2 \times 7 \times 10^9 \times 5760 \approx 8 \times 10^{13}$ FLOPs только на картинки. KV cache растёт на те же 5760 токенов.
+
+    **Варианты, от самого дешёвого к самому трудоёмкому:**
+
+    1. **Меньше токенов на картинку после энкодера.** Сливать каждую группу 2 × 2 соседних токенов в один, например конкатенировать их и проецировать тем MLP, который и так переводит визуальные признаки в LLM: 576 → 144 токена, в 4 раза меньше. Нужно немного дообучить проектор (а лучше и LLM).
+    2. **Ниже разрешение.** При 224 токенов $16^2 = 256$ на картинку, в 2.25 раза меньше. Дёшево, но страдают текст и мелкие детали.
+    3. **Адаптивный бюджет.** Полное разрешение только там, где нужно: проход в низком разрешении для всех картинок, тайлы высокого разрешения только для картинок, о которых вопрос. Или выбрасывать малозначимые токены.
+    4. **Системные исправления.** Кэшировать выходы энкодера (и их KV) для повторяющихся картинок. Запускать энкодер картинок параллельно с токенизацией текста. Батчить префилл разных запросов.
+
+    **Trade-off и как его проверить.** Слияние и низкое разрешение первыми бьют по мелким деталям: OCR, графики, подсчёт маленьких объектов. Соберите набор для оценки с разбивкой по типам задач, измерьте качество и p95 latency для каждого варианта и выкатывайте за флагом. Частый итог: слитые токены по умолчанию плюс путь высокого разрешения для картинок-документов.
+vit-vlm-tokens.follow_ups:
+  en: ["Why not just use a ViT with patch size 28?", "How would you decide which images need the high-resolution path?"]
+  ru: ["Почему бы просто не взять ViT с патчем 28?", "Как решать, каким картинкам нужен путь высокого разрешения?"]
+
+vit-migration.q: { en: "You want to replace the ResNet-50 backbone of a production image classifier with a ViT. How do you evaluate the change and roll it out?", ru: "Вы хотите заменить backbone ResNet-50 в продакшен-классификаторе картинок на ViT. Как оценить изменение и выкатить его?" }
+vit-migration.key_points:
+  en:
+    - "State the goal: accuracy, robustness, or features reused elsewhere; and the budget (latency, cost per 1k images)"
+    - "Fair offline comparison: same data split, same resolution, same test-time preprocessing; per-slice metrics and calibration"
+    - "Measure latency and memory after export, at serving batch size; check fused attention and quantisation accuracy"
+    - "Shadow mode on live traffic, then A/B test on the product metric; watch p95 latency"
+    - "Rollback plan, monitoring of score drift; downstream consumers of the embeddings must be migrated too"
+  ru:
+    - "Назвать цель: точность, устойчивость или признаки для других задач; и бюджет (latency, стоимость за 1000 картинок)"
+    - "Честное офлайн-сравнение: то же разбиение, то же разрешение, та же предобработка; метрики по срезам и калибровка"
+    - "Замерить latency и память после экспорта при рабочем батче; проверить fused attention и точность после квантизации"
+    - "Теневой режим на живом трафике, потом A/B-тест по продуктовой метрике; следить за p95 latency"
+    - "План отката, мониторинг дрейфа score; потребителей эмбеддингов тоже надо перевести"
+vit-migration.answer:
+  en: |
+    **Goal and budget first.** Why switch: higher accuracy, better robustness to new cameras, or shared features for other tasks? And what can we spend: latency per image, GPU cost per 1,000 images, memory.
+
+    **Offline evaluation, fair and sliced.**
+
+    - Same data split, same input resolution, same test-time preprocessing for both models. A ViT at 384 against a ResNet at 224 mixes two changes.
+    - Metrics per slice: rare classes, small objects, new devices, bad lighting. ViTs pretrained on large data are often more robust to such shifts, but measure it on ours.
+    - Calibration: if a threshold on the score drives a product decision, a better top-1 with worse calibration can still hurt.
+    - Error analysis: which examples flip from right to wrong. A small net gain can hide a broken slice.
+
+    **Serving check.** Export the model and measure p50 and p95 latency and memory at the real batch size. Check that the fused attention kernel is used after export, and check accuracy after quantisation.
+
+    **Online roll-out.**
+
+    1. Shadow mode: run both models on live traffic and compare predictions and latency, with no user impact.
+    2. A/B test on the product metric, with a guardrail on latency.
+    3. Gradual ramp-up, with a fast rollback path.
+
+    **Do not forget the consumers.** If other systems use the backbone's embeddings (search indexes, other heads), the new embeddings are incompatible. Plan to re-index and migrate them, or keep both models running for a while.
+  ru: |
+    **Сначала цель и бюджет.** Зачем менять: выше точность, устойчивее к новым камерам или общие признаки для других задач? И что можно потратить: latency на картинку, стоимость GPU на 1000 картинок, память.
+
+    **Офлайн-оценка: честная и по срезам.**
+
+    - То же разбиение данных, то же входное разрешение, та же предобработка на инференсе для обеих моделей. ViT на 384 против ResNet на 224 смешивает два изменения.
+    - Метрики по срезам: редкие классы, маленькие объекты, новые устройства, плохое освещение. ViT, предобученные на больших данных, часто устойчивее к таким сдвигам, но меряйте на наших.
+    - Калибровка: если продуктовое решение принимается по порогу на score, то лучший top-1 с худшей калибровкой всё равно может навредить.
+    - Разбор ошибок: какие примеры перешли из «верно» в «неверно». Небольшой общий выигрыш может прятать сломанный срез.
+
+    **Проверка для обслуживания.** Экспортируйте модель и измерьте p50 и p95 latency и память при реальном размере батча. Проверьте, что после экспорта используется fused-ядро attention, и проверьте точность после квантизации.
+
+    **Онлайн-выкатка.**
+
+    1. Теневой режим: обе модели на живом трафике, сравнение предсказаний и latency, пользователи ничего не замечают.
+    2. A/B-тест по продуктовой метрике с ограничением (guardrail) по latency.
+    3. Постепенное увеличение доли трафика с быстрым откатом.
+
+    **Не забудьте о потребителях.** Если эмбеддинги backbone используют другие системы (поисковые индексы, другие головы), новые эмбеддинги с ними несовместимы. Запланируйте переиндексацию и перевод этих систем или на время держите обе модели.
+vit-migration.follow_ups:
+  en: ["The ViT is 1.5 points better offline but the A/B test shows no change. What do you check?", "How would you distil the ViT back into a cheaper CNN?"]
+  ru: ["Офлайн ViT лучше на 1.5 пункта, а A/B-тест не показывает разницы. Что проверите?", "Как бы вы дистиллировали ViT обратно в более дешёвую CNN?"]
