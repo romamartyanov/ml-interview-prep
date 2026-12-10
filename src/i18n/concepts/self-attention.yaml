@@ -1,33 +1,48 @@
 # Text of the self-attention concept page. Page structure: src/content/concepts/llm/self-attention.yaml.
 # Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Writing rules: docs/STYLE.md (plain language, short sentences).
 
 title: { en: "Self-attention", ru: "Self-attention (самовнимание)" }
 summary:
-  en: "How every token builds its new representation by querying all the others. The core of every transformer, in LLMs and in ViTs."
-  ru: "Как каждый токен строит своё новое представление, опрашивая все остальные. Сердце любого трансформера — и в LLM, и в ViT."
+  en: "How each token looks at all the other tokens to understand its context. The core of every transformer, in LLMs and in vision models."
+  ru: "Как каждый токен смотрит на все остальные, чтобы понять свой контекст. Основа любого трансформера — и в LLM, и в моделях для картинок."
 
 h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
 idea.body:
   en: |
-    Each token needs a new representation that depends on its context: "bank" next to "river" should end up different from "bank" next to "loan". Self-attention does this as a **soft, differentiable dictionary lookup**:
+    The word "bank" means different things in "river bank" and "bank loan". So a model cannot give each word one fixed vector. Each token needs a new vector that depends on the words around it.
 
-    - every token sends out a **query**: *what am I looking for?*
-    - every token advertises a **key**: *what do I contain?*
-    - every token offers a **value**: *what I pass on if you pick me.*
+    Self-attention builds that vector like a **soft search**. Every token makes three vectors:
 
-    A token compares its query with all keys, turns the match scores into weights that sum to 1, and takes the weighted average of the values. All tokens do this at the same time, as a couple of matrix multiplications.
+    - a **query**: *what am I looking for?*
+    - a **key**: *what do I contain?*
+    - a **value**: *what do I give if someone picks me?*
 
-    Two properties make it the default building block. **Any token reaches any other in one step** (an RNN needs O(n) steps, which is why it forgets long-range information), and **all positions are computed in parallel** on a GPU. The price is that every token is compared with every other token, so the cost is **quadratic in sequence length**.
+    A token compares its query with the keys of all tokens. Good matches get high scores. The scores become weights that add up to 1. The token's new vector is the weighted average of all the values.
+
+    All tokens do this at the same time, with a few matrix multiplications. That brings two big benefits:
+
+    - **Any token can reach any other in one step.** An RNN needs many steps, so it forgets things that are far away.
+    - **Everything runs in parallel** on a GPU.
+
+    The cost: every token is compared with every other token. So the work grows with the **square of the text length**.
   ru: |
-    Каждому токену нужно новое представление, которое зависит от контекста: «bank» рядом с «river» (берег) должен в итоге отличаться от «bank» рядом с «loan» (банк). Self-attention делает это как **мягкий дифференцируемый поиск по словарю (soft dictionary lookup)**:
+    Слово «bank» значит разное в «river bank» (берег) и «bank loan» (банк). Поэтому модели нельзя дать каждому слову один постоянный вектор. Каждому токену нужен новый вектор, который зависит от слов вокруг.
 
-    - каждый токен отправляет **запрос (query)**: *что я ищу?*
-    - каждый токен выставляет **ключ (key)**: *что во мне есть?*
-    - каждый токен предлагает **значение (value)**: *что я передам, если выберут меня.*
+    Self-attention строит этот вектор как **мягкий поиск**. Каждый токен создаёт три вектора:
 
-    Токен сравнивает свой query со всеми keys, превращает оценки совпадения в веса, которые в сумме дают 1, и берёт взвешенное среднее values. Все токены делают это одновременно — это пара матричных умножений.
+    - **запрос (query)**: *что я ищу?*
+    - **ключ (key)**: *что во мне есть?*
+    - **значение (value)**: *что я отдам, если меня выберут?*
 
-    Два свойства сделали этот блок стандартом. **Любой токен дотягивается до любого другого за один шаг** (RNN нужно O(n) шагов, поэтому она забывает дальние зависимости), и **все позиции считаются параллельно** на GPU. Цена — каждый токен сравнивается с каждым, поэтому стоимость **квадратична по длине последовательности**.
+    Токен сравнивает свой query с ключами всех токенов. Хорошие совпадения получают высокие оценки. Оценки превращаются в веса, которые в сумме дают 1. Новый вектор токена — это взвешенное среднее всех values.
+
+    Все токены делают это одновременно, несколькими умножениями матриц. Это даёт два больших плюса:
+
+    - **Любой токен достаёт до любого другого за один шаг.** RNN нужно много шагов, поэтому она забывает далёкое.
+    - **Всё считается параллельно** на GPU.
+
+    Цена: каждый токен сравнивается с каждым. Поэтому работа растёт как **квадрат длины текста**.
 
 h.see: { en: "See it", ru: "Посмотреть вживую" }
 
@@ -39,62 +54,70 @@ math.body:
     \qquad Q=XW_Q,\;K=XW_K,\;V=XW_V
     $$
 
+    In words: multiply queries by keys to get scores, divide by $\sqrt{d_k}$, add the mask, turn each row into weights with softmax, then mix the values with those weights.
+
     <div class="table-wrap">
 
     | Tensor | Shape | Meaning |
     |---|---|---|
     | $X$ | $n \times d_\text{model}$ | one row per token |
-    | $W_Q, W_K$ | $d_\text{model} \times d_k$ | learned projections; queries and keys must share $d_k$ to be dotted |
-    | $W_V$ | $d_\text{model} \times d_v$ | learned; usually $d_v = d_k$ |
+    | $W_Q, W_K$ | $d_\text{model} \times d_k$ | learned weights; queries and keys need the same size $d_k$ so we can multiply them |
+    | $W_V$ | $d_\text{model} \times d_v$ | learned weights; usually $d_v = d_k$ |
     | $QK^\top$ | $n \times n$ | score of query $i$ against key $j$ |
-    | $M$ | $n \times n$ | mask: $0$ where allowed, $-\infty$ where not (future tokens, padding) |
+    | $M$ | $n \times n$ | mask: $0$ = allowed, $-\infty$ = not allowed (future tokens, padding) |
     | output | $n \times d_v$ | row $i$ is $\sum_j a_{ij} v_j$ |
 
     </div>
 
-    - **Softmax is over keys** (the last axis): each *row* sums to 1.
-    - **Multi-head:** run $h$ heads in parallel, each with $d_k = d_\text{model}/h$, concatenate the outputs and mix them with $W_O$. The total cost is the same as one wide head, but you get $h$ different attention patterns. For example, one head tracks the previous token, another a syntactic dependency, another a copy source.
-    - **Self- vs cross-attention:** in self-attention Q, K and V all come from the same sequence. In cross-attention the queries come from one sequence (the decoder, or text tokens) and the keys and values from another (encoder output, image features, as in Stable Diffusion's text conditioning).
-    - **Attention has no notion of order.** Permute the input tokens and the outputs are permuted the same way (it is permutation-equivariant). Position information has to be injected separately: sinusoidal or learned embeddings, or RoPE / ALiBi inside the attention scores.
+    - **Softmax runs over the keys** (the last axis). Each *row* adds up to 1.
+    - **Multi-head:** split the work into $h$ smaller heads. Each head has size $d_k = d_\text{model}/h$ and its own weights. Join the head outputs and mix them with $W_O$. The cost is the same as one big head, but you get $h$ different attention patterns. For example, one head follows the previous word, another follows grammar links.
+    - **Self- vs cross-attention:** in self-attention, Q, K and V come from the same text. In cross-attention, queries come from one sequence and keys and values from another. Example: in Stable Diffusion, image features (queries) look at the text prompt (keys and values).
+    - **Attention does not know word order.** If you shuffle the input tokens, the outputs get shuffled the same way. So position information must be added: sinusoidal or learned position embeddings, or RoPE / ALiBi inside the attention scores.
   ru: |
     $$
     \mathrm{Attention}(Q,K,V)=\mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}+M\right)V,
     \qquad Q=XW_Q,\;K=XW_K,\;V=XW_V
     $$
 
+    Словами: умножаем queries на keys и получаем оценки, делим на $\sqrt{d_k}$, добавляем маску, превращаем каждую строку в веса через softmax и смешиваем values с этими весами.
+
     <div class="table-wrap">
 
-    | Тензор | Размерность (shape) | Смысл |
+    | Тензор | Размер (shape) | Смысл |
     |---|---|---|
     | $X$ | $n \times d_\text{model}$ | по строке на токен |
-    | $W_Q, W_K$ | $d_\text{model} \times d_k$ | обучаемые проекции; у queries и keys должен быть общий $d_k$, чтобы их можно было скалярно перемножить |
-    | $W_V$ | $d_\text{model} \times d_v$ | обучаемая; обычно $d_v = d_k$ |
+    | $W_Q, W_K$ | $d_\text{model} \times d_k$ | обучаемые веса; у queries и keys один размер $d_k$, иначе их не перемножить |
+    | $W_V$ | $d_\text{model} \times d_v$ | обучаемые веса; обычно $d_v = d_k$ |
     | $QK^\top$ | $n \times n$ | оценка query $i$ против key $j$ |
-    | $M$ | $n \times n$ | маска: $0$ где можно смотреть, $-\infty$ где нельзя (будущие токены, паддинг) |
+    | $M$ | $n \times n$ | маска: $0$ — можно, $-\infty$ — нельзя (будущие токены, паддинг) |
     | выход | $n \times d_v$ | строка $i$ — это $\sum_j a_{ij} v_j$ |
 
     </div>
 
-    - **Softmax берётся по ключам** (последняя ось): в сумме даёт 1 каждая *строка*.
-    - **Multi-head (многоголовое внимание):** $h$ голов работают параллельно, у каждой $d_k = d_\text{model}/h$; выходы конкатенируются и смешиваются матрицей $W_O$. Суммарная стоимость как у одной широкой головы, но получается $h$ разных паттернов внимания. Например, одна голова следит за предыдущим токеном, другая — за синтаксической связью, третья — за источником копирования.
-    - **Self- vs cross-attention:** в self-attention Q, K и V берутся из одной последовательности. В cross-attention queries приходят из одной последовательности (декодер или текстовые токены), а keys и values — из другой (выход энкодера, признаки изображения, как в текстовом кондиционировании Stable Diffusion).
-    - **Attention не знает о порядке.** Переставьте входные токены — выходы переставятся так же (attention эквивариантно к перестановкам, permutation-equivariant). Информацию о позиции нужно добавлять отдельно: синусоидальные или обучаемые эмбеддинги, либо RoPE / ALiBi внутри оценок внимания.
+    - **Softmax идёт по ключам** (последняя ось). В сумме 1 даёт каждая *строка*.
+    - **Multi-head:** работа делится на $h$ маленьких голов. У каждой размер $d_k = d_\text{model}/h$ и свои веса. Выходы голов склеиваются и смешиваются матрицей $W_O$. Стоимость как у одной большой головы, но паттернов внимания $h$ разных. Например, одна голова следит за предыдущим словом, другая — за грамматическими связями.
+    - **Self- и cross-attention:** в self-attention Q, K и V берутся из одного текста. В cross-attention queries берутся из одной последовательности, а keys и values — из другой. Пример: в Stable Diffusion признаки картинки (queries) смотрят на текст промпта (keys и values).
+    - **Attention не знает порядок слов.** Перемешайте входные токены — выходы перемешаются так же. Поэтому позицию нужно добавлять отдельно: синусоидальные или обучаемые позиционные эмбеддинги, либо RoPE / ALiBi внутри оценок внимания.
 
-math.sqrtdk.teaser: { en: "why √d_k: the variance argument, and what it does to gradients", ru: "зачем √d_k: аргумент через дисперсию и что происходит с градиентами" }
+math.sqrtdk.teaser: { en: "why divide by √d_k, and what happens to the gradients", ru: "зачем делить на √d_k и что происходит с градиентами" }
 math.sqrtdk.body:
   en: |
-    **Why $\sqrt{d_k}$, precisely.** Take the entries of $q$ and $k$ as independent with mean 0 and variance 1. Then $q\cdot k=\sum_{i=1}^{d_k} q_i k_i$ has mean 0 and **variance $d_k$**. With $d_k = 128$ the logits have a standard deviation of about 11, so softmax is nearly one-hot. Its Jacobian $\operatorname{diag}(p) - pp^\top$ is then close to zero, so almost no gradient reaches $W_Q$ and $W_K$. Dividing by $\sqrt{d_k}$ brings the logit variance back to 1.
+    **Why $\sqrt{d_k}$?** Take random $q$ and $k$ with values of mean 0 and variance 1. Their dot product $q\cdot k$ is a sum of $d_k$ such products, so its **variance is $d_k$**.
 
-    This argument only holds **at initialisation**. During training the norms of $q$ and $k$ can grow, and attention logits blow up. This is a known instability in large runs. Fixes include **QK-norm** (normalise $q$ and $k$ before the dot product; used in ViT-22B, OLMo 2 and Gemma 3) and **logit soft-capping** (Gemma 2).
+    Example: with $d_k = 128$, scores spread out with a standard deviation of about 11. Softmax of such large numbers gives almost all weight to one key (it becomes nearly one-hot). Then its gradient is close to zero, and $W_Q$ and $W_K$ stop learning. Dividing by $\sqrt{d_k}$ brings the spread back to about 1.
+
+    This is only true **at the start of training**. Later, $q$ and $k$ can grow and the scores can blow up again. Large training runs hit this problem. Two common fixes: **QK-norm** (normalise $q$ and $k$ before multiplying; used in ViT-22B, OLMo 2 and Gemma 3) and **logit soft-capping** (Gemma 2).
   ru: |
-    **Почему именно $\sqrt{d_k}$.** Пусть элементы $q$ и $k$ независимы, со средним 0 и дисперсией 1. Тогда у $q\cdot k=\sum_{i=1}^{d_k} q_i k_i$ среднее 0 и **дисперсия $d_k$**. При $d_k = 128$ стандартное отклонение логитов около 11, и softmax становится почти one-hot. Его якобиан $\operatorname{diag}(p) - pp^\top$ тогда близок к нулю, и до $W_Q$ и $W_K$ почти не доходит градиент. Деление на $\sqrt{d_k}$ возвращает дисперсию логитов к 1.
+    **Почему $\sqrt{d_k}$?** Возьмём случайные $q$ и $k$ со значениями со средним 0 и дисперсией 1. Скалярное произведение $q\cdot k$ — это сумма $d_k$ таких произведений, поэтому его **дисперсия равна $d_k$**.
 
-    Этот аргумент верен только **на инициализации**. В процессе обучения нормы $q$ и $k$ могут расти, и логиты внимания взрываются — известная нестабильность больших запусков. Лечится **QK-norm** (нормализация $q$ и $k$ перед скалярным произведением; используется в ViT-22B, OLMo 2 и Gemma 3) и **soft-capping логитов** (logit soft-capping, Gemma 2).
+    Пример: при $d_k = 128$ оценки разбросаны со стандартным отклонением около 11. Softmax от таких больших чисел отдаёт почти весь вес одному ключу (становится почти one-hot). Тогда его градиент почти ноль, и $W_Q$ и $W_K$ перестают учиться. Деление на $\sqrt{d_k}$ возвращает разброс примерно к 1.
+
+    Это верно только **в начале обучения**. Позже $q$ и $k$ могут расти, и оценки снова взрываются. Большие запуски обучения на этом спотыкаются. Два частых решения: **QK-norm** (нормализовать $q$ и $k$ перед умножением; есть в ViT-22B, OLMo 2 и Gemma 3) и **soft-capping логитов** (logit soft-capping, Gemma 2).
 
 h.code: { en: "Code", ru: "Код" }
 code.body:
   en: |
-    From scratch, single head, batched:
+    From scratch, one head, with a batch:
 
     ```python
     import math, torch
@@ -109,7 +132,7 @@ code.body:
         return s.softmax(dim=-1) @ v                           # softmax over keys
     ```
 
-    Multi-head is a reshape: `(B, n, d_model) → (B, n, h, d_k) → (B, h, n, d_k)`, attention per head, then reverse the reshape and apply `W_O`.
+    Multi-head is just a reshape: `(B, n, d_model) → (B, n, h, d_k) → (B, h, n, d_k)`. Run attention for each head, reshape back, and multiply by `W_O`.
   ru: |
     С нуля, одна голова, с батчем:
 
@@ -126,105 +149,119 @@ code.body:
         return s.softmax(dim=-1) @ v                           # softmax по ключам
     ```
 
-    Multi-head — это просто reshape: `(B, n, d_model) → (B, n, h, d_k) → (B, h, n, d_k)`, attention для каждой головы, потом обратный reshape и умножение на `W_O`.
+    Multi-head — это просто reshape: `(B, n, d_model) → (B, n, h, d_k) → (B, h, n, d_k)`. Считаем attention для каждой головы, возвращаем форму обратно и умножаем на `W_O`.
 
-code.prod.teaser: { en: "what production code actually does", ru: "что на самом деле делает продакшен-код" }
+code.prod.teaser: { en: "what real production code does", ru: "что делает настоящий продакшен-код" }
 code.prod.body:
   en: |
-    In practice you call `torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)`. It dispatches to a **FlashAttention** or memory-efficient kernel when shapes and dtypes allow. Things to know:
+    In practice you call `torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)`. PyTorch picks a fast kernel for you, such as **FlashAttention**, when the shapes and data types allow it. Four things to know:
 
-    - **Precision:** run in bf16/fp16, but softmax statistics are accumulated in fp32 inside the kernel. If you write your own attention under fp16, compute the softmax in fp32. Otherwise $QK^\top$ can overflow (fp16 max ≈ 65504) and give `inf − inf = NaN`.
-    - **Fully masked rows:** if a padding row masks *every* key with $-\infty$, softmax computes $0/0$ and returns NaN, which then spreads through the backward pass. Use a large finite negative (`torch.finfo(dtype).min`) or make sure every query can attend to at least itself.
-    - **Mask conventions differ:** in SDPA a boolean `attn_mask` uses **True = may attend**. In `nn.MultiheadAttention`, `key_padding_mask` uses **True = ignore**. Mixing them up is a silent bug: training still runs, just worse.
-    - **FlashAttention is exact**, not an approximation. It cuts memory *traffic*: it computes in tiles held in on-chip SRAM, uses an online softmax, and recomputes in the backward pass instead of storing the $n\times n$ matrix. The FLOPs stay $O(n^2 d)$.
+    - **Precision.** The model runs in bf16 or fp16, but the kernel keeps softmax sums in fp32. If you write your own attention in fp16, do the softmax in fp32. Otherwise $QK^\top$ can overflow (the fp16 maximum is about 65504) and you get `inf − inf = NaN`.
+    - **Rows with everything masked.** If a padding token masks *all* keys with $-\infty$, softmax computes $0/0$ = NaN. The NaN then spreads backwards through training. Use a large finite negative number (`torch.finfo(dtype).min`), or make sure each query can see at least itself.
+    - **Mask meanings differ.** In SDPA, a boolean `attn_mask` uses **True = may look**. In `nn.MultiheadAttention`, `key_padding_mask` uses **True = ignore**. Mixing them up is a silent bug: training still runs, just worse.
+    - **FlashAttention gives exact results.** It is not an approximation. It saves memory traffic: it works on small tiles in fast on-chip memory and never stores the full $n\times n$ matrix. The amount of computation stays $O(n^2 d)$.
   ru: |
-    На практике вызывают `torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)`. Он переключается на ядро **FlashAttention** или memory-efficient, если позволяют размерности и dtype. Что важно знать:
+    На практике вызывают `torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)`. PyTorch сам выбирает быстрое ядро, например **FlashAttention**, если позволяют размеры и типы данных. Четыре вещи, которые стоит знать:
 
-    - **Точность (precision):** считаем в bf16/fp16, но статистики softmax внутри ядра накапливаются в fp32. Если пишете свой attention под fp16, считайте softmax в fp32. Иначе $QK^\top$ может переполниться (максимум fp16 ≈ 65504) и дать `inf − inf = NaN`.
-    - **Полностью замаскированные строки:** если у строки паддинга *все* ключи замаскированы $-\infty$, softmax считает $0/0$ и возвращает NaN, который потом расползается по обратному проходу (backward). Используйте большое конечное отрицательное число (`torch.finfo(dtype).min`) или гарантируйте, что каждый query видит хотя бы себя.
-    - **Соглашения о масках различаются:** в SDPA булева `attn_mask` означает **True = можно смотреть**. В `nn.MultiheadAttention` у `key_padding_mask` **True = игнорировать**. Перепутать их — тихий баг: обучение идёт, просто хуже.
-    - **FlashAttention точный**, а не приближение. Он сокращает *трафик* памяти: считает по тайлам в on-chip SRAM, использует online softmax и пересчитывает значения в backward вместо хранения матрицы $n\times n$. FLOPs остаются $O(n^2 d)$.
+    - **Точность (precision).** Модель считает в bf16 или fp16, но ядро держит суммы softmax в fp32. Если пишете свой attention в fp16, считайте softmax в fp32. Иначе $QK^\top$ может переполниться (максимум fp16 — около 65504), и получится `inf − inf = NaN`.
+    - **Строки, где замаскировано всё.** Если у токена паддинга *все* ключи закрыты $-\infty$, softmax считает $0/0$ = NaN. Потом NaN расползается по обучению. Используйте большое конечное отрицательное число (`torch.finfo(dtype).min`) или следите, чтобы каждый query видел хотя бы себя.
+    - **Смысл маски бывает разный.** В SDPA у булевой `attn_mask` **True = можно смотреть**. В `nn.MultiheadAttention` у `key_padding_mask` **True = игнорировать**. Перепутать их — тихий баг: обучение идёт, но хуже.
+    - **FlashAttention считает точно.** Это не приближение. Он экономит обмен с памятью: работает маленькими блоками (тайлами) в быстрой памяти на чипе и никогда не хранит всю матрицу $n\times n$. Объём вычислений остаётся $O(n^2 d)$.
 
 h.variants: { en: "Sharing keys and values: MHA → GQA → MLA", ru: "Общие keys и values: MHA → GQA → MLA" }
 variants.teaser: { en: "MHA vs MQA vs GQA vs MLA, and what they do to the KV cache", ru: "MHA vs MQA vs GQA vs MLA и что они делают с KV cache" }
 variants.body:
   en: |
-    During generation every past token's K and V are cached, and the size of that cache limits batch size and context length. The variants differ in how many K/V heads they keep:
+    When a model generates text, it saves the K and V of all past tokens (the **KV cache**). The size of this cache limits how many users and how long a context one GPU can serve. The variants below differ in how many K/V heads they keep:
 
     <div class="table-wrap">
 
     | Variant | K/V heads | KV cache per token per layer | Quality | Used in |
     |---|---|---|---|---|
-    | MHA | $h$ | $2\,h\,d_k$ | baseline | GPT-2/3, original Transformer |
-    | MQA | 1 | $2\,d_k$ | measurable drop; can be unstable | PaLM, Falcon-7B |
+    | MHA | $h$ (one per query head) | $2\,h\,d_k$ | baseline | GPT-2/3, original Transformer |
+    | MQA | 1 shared by all | $2\,d_k$ | noticeably worse; training can be unstable | PaLM, Falcon-7B |
     | GQA | $g$ groups (e.g. 8) | $2\,g\,d_k$ | close to MHA | Llama 2-70B, Llama 3, Mistral |
-    | MLA | one low-rank latent | $d_c + d_\text{rope}$ (512 + 64 in DeepSeek-V2) | ≈ MHA, as reported | DeepSeek-V2/V3 |
+    | MLA | one small compressed vector | $d_c + d_\text{rope}$ (512 + 64 in DeepSeek-V2) | about MHA, as reported | DeepSeek-V2/V3 |
 
     </div>
 
-    **Worked number (8B-class, GQA):** 32 layers × 8 KV heads × 128 dims × 2 (K and V) × 2 bytes = **128 KiB per token**. So 8k tokens take 1 GiB per sequence. With full MHA (32 KV heads) the same model would need 4 GiB, and you could serve 4× fewer concurrent users on the same GPU.
+    **Example (8B-class model with GQA):** 32 layers × 8 KV heads × 128 numbers × 2 (K and V) × 2 bytes = **128 KiB per token**. So 8,000 tokens take 1 GiB for one conversation. With full MHA (32 KV heads) it would be 4 GiB. One GPU could then serve 4 times fewer users at once.
   ru: |
-    При генерации K и V всех прошлых токенов кэшируются, и размер этого кэша ограничивает размер батча и длину контекста. Варианты различаются тем, сколько K/V-голов они хранят:
+    Когда модель генерирует текст, она сохраняет K и V всех прошлых токенов (это **KV cache**). Размер этого кэша ограничивает, сколько пользователей и какой длины контекст выдержит одна GPU. Варианты ниже различаются тем, сколько K/V-голов они хранят:
 
     <div class="table-wrap">
 
     | Вариант | K/V-голов | KV cache на токен на слой | Качество | Где используется |
     |---|---|---|---|---|
-    | MHA | $h$ | $2\,h\,d_k$ | базовое | GPT-2/3, исходный Transformer |
-    | MQA | 1 | $2\,d_k$ | заметная просадка; бывает нестабильным | PaLM, Falcon-7B |
+    | MHA | $h$ (по одной на голову query) | $2\,h\,d_k$ | базовое | GPT-2/3, исходный Transformer |
+    | MQA | 1 общая на всех | $2\,d_k$ | заметно хуже; обучение бывает нестабильным | PaLM, Falcon-7B |
     | GQA | $g$ групп (например, 8) | $2\,g\,d_k$ | близко к MHA | Llama 2-70B, Llama 3, Mistral |
-    | MLA | один низкоранговый латент (low-rank latent) | $d_c + d_\text{rope}$ (512 + 64 в DeepSeek-V2) | ≈ MHA, по заявлениям авторов | DeepSeek-V2/V3 |
+    | MLA | один маленький сжатый вектор | $d_c + d_\text{rope}$ (512 + 64 в DeepSeek-V2) | примерно как MHA, по словам авторов | DeepSeek-V2/V3 |
 
     </div>
 
-    **Посчитаем (класс 8B, GQA):** 32 слоя × 8 KV-голов × 128 измерений × 2 (K и V) × 2 байта = **128 KiB на токен**. Значит, 8k токенов занимают 1 GiB на одну последовательность. С полным MHA (32 KV-головы) той же модели понадобилось бы 4 GiB, и на одной GPU можно было бы обслужить в 4 раза меньше одновременных пользователей.
+    **Пример (модель класса 8B с GQA):** 32 слоя × 8 KV-голов × 128 чисел × 2 (K и V) × 2 байта = **128 KiB на токен**. Значит, 8 000 токенов занимают 1 GiB на один диалог. С полным MHA (32 KV-головы) было бы 4 GiB. Тогда одна GPU обслужила бы в 4 раза меньше пользователей одновременно.
 
 h.cost: { en: "Cost", ru: "Стоимость" }
 cost.body:
   en: |
-    Per layer, the projections cost $O(n\,d^2)$ and the scores plus the weighted sum cost $O(n^2 d)$. A naive implementation stores the $n\times n$ weights per head for the backward pass ($O(n^2)$ memory), which is what FlashAttention removes. When decoding one token at a time with a KV cache, each new token costs $O(n\,d)$, but the step is **memory-bandwidth-bound**: you read the whole KV cache to produce a single token.
-  ru: |
-    На один слой проекции стоят $O(n\,d^2)$, а оценки плюс взвешенная сумма — $O(n^2 d)$. Наивная реализация хранит веса $n\times n$ для каждой головы ради обратного прохода (память $O(n^2)$) — именно это и убирает FlashAttention. При декодировании по одному токену с KV cache каждый новый токен стоит $O(n\,d)$, но шаг **упирается в пропускную способность памяти (memory-bandwidth-bound)**: чтобы выдать один токен, нужно прочитать весь KV cache.
-cost.calc.teaser: { en: "the numbers: params, FLOPs/token, and the crossover point", ru: "цифры: параметры, FLOPs на токен и точка перелома" }
+    Per layer, there are two kinds of work:
 
-longctx.teaser: { en: "long-context decisions: what you would actually change for 128k", ru: "решения про длинный контекст: что реально менять ради 128k" }
+    - the projections (making Q, K, V and the output): $O(n\,d^2)$;
+    - the scores and the weighted sum: $O(n^2 d)$.
+
+    A simple implementation also stores the $n\times n$ weights of every head for the backward pass. That is $O(n^2)$ memory, and FlashAttention removes it.
+
+    When the model generates one token at a time with a KV cache, each new token costs only $O(n\,d)$. But the GPU must read the whole KV cache to make one token. So this step is limited by how fast memory can be read (it is *memory-bandwidth-bound*), not by computation.
+  ru: |
+    На каждом слое есть два вида работы:
+
+    - проекции (получить Q, K, V и выход): $O(n\,d^2)$;
+    - оценки и взвешенная сумма: $O(n^2 d)$.
+
+    Простая реализация ещё и хранит веса $n\times n$ каждой головы для обратного прохода. Это память $O(n^2)$, и FlashAttention её убирает.
+
+    Когда модель генерирует по одному токену с KV cache, каждый новый токен стоит всего $O(n\,d)$. Но чтобы выдать один токен, GPU читает весь KV cache. Поэтому этот шаг упирается в скорость чтения памяти (*memory-bandwidth-bound*), а не в вычисления.
+cost.calc.teaser: { en: "the numbers: parameters, FLOPs per token, and when attention starts to dominate", ru: "цифры: параметры, FLOPs на токен и когда attention начинает доминировать" }
+
+longctx.teaser: { en: "long context: what you would actually change for 128k", ru: "длинный контекст: что реально менять ради 128k" }
 longctx.body:
   en: |
-    **"We need 128k context." How to reason about it:**
+    **"We need 128k context." How to think about it:**
 
-    1. **What do users actually need?** Retrieving a fact from a long document, or reasoning across all of it? Retrieval can often be served by **RAG** at a fraction of the cost. Measure that before paying for long context.
-    2. **Keep exact attention, make it cheaper:** FlashAttention-2/3, GQA or MLA to shrink the KV cache, a paged KV cache (vLLM) for serving, KV quantisation (fp8/int4), prefix caching for shared system prompts.
-    3. **Extend positions:** RoPE scaling (position interpolation, NTK-aware, YaRN), then continued pre-training on long documents. Evaluate on **RULER-style tasks**, not only needle-in-a-haystack, which saturates early. Also watch for **lost-in-the-middle**: models use the start and end of the context better than the middle.
-    4. **Change the attention pattern:** sliding-window layers interleaved with global ones (Mistral 7B, Gemma 2/3), sparse attention, or **hybrids** that replace most attention layers with linear-attention or SSM layers. These cut prefill cost and the KV cache a lot. The risk is weaker exact recall and copying from far back, so test those cases specifically.
-    5. **Budget:** prefill grows with $n^2$ in the attention part, and decode grows with the bytes of KV cache read per token × concurrency. Put latency and $/request next to the quality numbers for each option.
+    1. **What do users really need?** To find one fact in a long document, or to reason over the whole document? Finding facts often works with **RAG** for a small part of the cost. Test that first.
+    2. **Keep exact attention, but make it cheaper:** FlashAttention-2/3; GQA or MLA for a smaller KV cache; a paged KV cache (vLLM) for serving; KV cache in fp8 or int4; prefix caching for system prompts that many requests share.
+    3. **Teach the model longer positions:** scale RoPE (position interpolation, NTK-aware, YaRN), then continue training on long documents. Test on **RULER-style tasks**, not only needle-in-a-haystack, which becomes too easy quickly. Also check **lost-in-the-middle**: models use the start and the end of the context better than the middle.
+    4. **Change which tokens attend to which:** sliding-window layers mixed with global layers (Mistral 7B, Gemma 2/3), sparse attention, or **hybrids** that replace most attention layers with linear-attention or SSM layers. These make long prompts and the KV cache much cheaper. The risk: the model gets worse at recalling and copying exact text from far back. Test that directly.
+    5. **Budget:** prompt processing (prefill) grows with $n^2$ in the attention part. Generation (decode) grows with the KV cache read per token × the number of users at once. Put latency and $/request next to the quality numbers for each option.
 
-    A defensible default for most product teams is option 2 + 3 on a GQA model, with RAG for anything beyond the window. Switch to a hybrid architecture only if you train your own base model and have evals for long-range recall.
+    A safe default for most product teams: options 2 + 3 on a GQA model, and RAG for anything longer. Move to a hybrid architecture only if you train your own base model and have tests for long-range recall.
   ru: |
-    **«Нам нужен контекст 128k». Как рассуждать:**
+    **«Нам нужен контекст 128k». Как об этом думать:**
 
-    1. **Что на самом деле нужно пользователям?** Найти факт в длинном документе или рассуждать по всему документу сразу? Поиск часто закрывается **RAG** за долю стоимости. Измерьте это, прежде чем платить за длинный контекст.
-    2. **Оставить точный attention, но удешевить:** FlashAttention-2/3, GQA или MLA, чтобы уменьшить KV cache, paged KV cache (vLLM) для сервинга, квантизация KV (fp8/int4), prefix caching для общих системных промптов.
-    3. **Расширить позиции:** масштабирование RoPE (position interpolation, NTK-aware, YaRN), затем дообучение (continued pre-training) на длинных документах. Оценивайте на **задачах в стиле RULER**, а не только на needle-in-a-haystack, который рано насыщается. Следите и за **lost-in-the-middle**: модели лучше используют начало и конец контекста, чем середину.
-    4. **Изменить паттерн внимания:** слои со скользящим окном (sliding window) вперемешку с глобальными (Mistral 7B, Gemma 2/3), разреженное внимание (sparse attention) или **гибриды**, где большинство слоёв attention заменены на linear attention или SSM. Они сильно режут стоимость prefill и KV cache. Риск — хуже точное вспоминание и копирование издалека (exact recall, copying), поэтому проверяйте именно эти случаи.
-    5. **Бюджет:** prefill растёт как $n^2$ в части attention, а decode — как объём KV cache, читаемый на токен, × число одновременных запросов (concurrency). Ставьте latency и $/запрос рядом с метриками качества для каждого варианта.
+    1. **Что на самом деле нужно пользователям?** Найти один факт в длинном документе или рассуждать по всему документу? Поиск фактов часто решает **RAG** за малую часть стоимости. Проверьте это первым.
+    2. **Оставить точный attention, но удешевить:** FlashAttention-2/3; GQA или MLA для меньшего KV cache; paged KV cache (vLLM) для сервинга; KV cache в fp8 или int4; prefix caching для системных промптов, общих для многих запросов.
+    3. **Научить модель длинным позициям:** масштабировать RoPE (position interpolation, NTK-aware, YaRN), потом дообучить на длинных документах. Проверять на **задачах в стиле RULER**, а не только на needle-in-a-haystack — он быстро становится слишком лёгким. И проверить **lost-in-the-middle**: модели лучше используют начало и конец контекста, чем середину.
+    4. **Изменить, какие токены на какие смотрят:** слои со скользящим окном (sliding window) вперемешку с глобальными (Mistral 7B, Gemma 2/3), разреженное внимание (sparse attention) или **гибриды**, где большинство слоёв attention заменены на linear attention или SSM. Они сильно удешевляют длинные промпты и KV cache. Риск: модель хуже вспоминает и копирует точный текст издалека. Это нужно проверять напрямую.
+    5. **Бюджет:** обработка промпта (prefill) растёт как $n^2$ в части attention. Генерация (decode) растёт как объём KV cache, читаемый на токен, × число одновременных пользователей. Ставьте latency и $/запрос рядом с метриками качества для каждого варианта.
 
-    Обоснованный выбор по умолчанию для большинства продуктовых команд — варианты 2 + 3 на модели с GQA, а всё, что не влезает в окно, — через RAG. Переходить на гибридную архитектуру стоит, только если вы обучаете свою базовую модель и у вас есть evals на дальнее вспоминание.
+    Надёжный выбор для большинства продуктовых команд: варианты 2 + 3 на модели с GQA, а всё длиннее — через RAG. Переходить на гибридную архитектуру стоит, только если вы обучаете свою базовую модель и у вас есть тесты на дальнее вспоминание.
 
 h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
 traps.list:
   en: |
-    - "Attention is O(n) because it is parallel." Parallel does not mean cheap: the compute is O(n²·d).
-    - Applying the mask *after* softmax and not renormalising, so rows no longer sum to 1. The mask goes into the logits as −∞, before the softmax.
-    - Softmax over the wrong axis. It runs over **keys** (the last dimension of QKᵀ).
-    - "Multi-head attention costs h times more." With d_k = d/h it costs the same as one head of width d.
-    - "FlashAttention approximates attention." It is exact. It saves memory and memory traffic, not FLOPs.
-    - "The KV cache stores Q too." Queries are needed only for the current token. Caching them is useless.
-    - Forgetting that attention ignores word order without positional information.
+    - "Attention is O(n) because it runs in parallel." Parallel is not the same as cheap. The work is O(n²·d).
+    - Masking *after* softmax without renormalising. Then rows no longer add up to 1. Put the mask into the scores as −∞, before softmax.
+    - Softmax over the wrong axis. It runs over the **keys** (the last dimension of QKᵀ).
+    - "Multi-head attention costs h times more." With d_k = d/h, it costs the same as one head of size d.
+    - "FlashAttention is an approximation." It is exact. It saves memory and memory traffic, not computation.
+    - "The KV cache also stores Q." Queries are only needed for the current token, so caching them is useless.
+    - Forgetting that attention does not know word order without position information.
   ru: |
-    - «Attention — это O(n), он же параллельный». Параллельно не значит дёшево: вычисления O(n²·d).
-    - Маска *после* softmax без перенормировки — строки перестают давать в сумме 1. Маска добавляется в логиты как −∞ до softmax.
+    - «Attention — это O(n), он же параллельный». Параллельно — не значит дёшево. Работа O(n²·d).
+    - Маска *после* softmax без перенормировки. Тогда строки перестают давать в сумме 1. Маску добавляют в оценки как −∞ до softmax.
     - Softmax не по той оси. Он идёт по **ключам** (последняя размерность QKᵀ).
-    - «Multi-head attention в h раз дороже». При d_k = d/h стоимость та же, что у одной головы ширины d.
-    - «FlashAttention приближённо считает attention». Он точный. Экономит память и трафик памяти, а не FLOPs.
+    - «Multi-head attention в h раз дороже». При d_k = d/h он стоит столько же, сколько одна голова размера d.
+    - «FlashAttention — это приближение». Он точный. Он экономит память и обмен с памятью, а не вычисления.
     - «В KV cache хранится и Q». Queries нужны только для текущего токена, кэшировать их бессмысленно.
-    - Забыть, что без позиционной информации attention не видит порядок слов.
+    - Забыть, что без информации о позиции attention не знает порядок слов.
