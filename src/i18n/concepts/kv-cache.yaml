@@ -1,0 +1,444 @@
+# Text of the KV-cache concept page. Page structure: src/content/concepts/llm/kv-cache.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "KV cache", ru: "KV cache" }
+summary:
+  en: "Why LLMs keep the keys and values of past tokens in GPU memory, how big that memory gets, and how serving systems keep it under control."
+  ru: "Зачем LLM хранит keys и values прошлых токенов в памяти GPU, сколько места это занимает и как системы инференса держат эту память под контролем."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A language model writes text **one token at a time**. To choose the next token, the newest token attends to every earlier token. For that it needs the **key (K)** and **value (V)** vectors of all earlier tokens, in every layer.
+
+    In a decoder model, a token only sees tokens before it. So once K and V of a token are computed, they never change. The model can compute them once and keep them in GPU memory. This store is the **KV cache**.
+
+    Think of reading a long book. You keep notes as you go. You do not reread the book from page 1 every time you turn a page.
+
+    - **Without a cache**, step 1,000 recomputes K and V for 999 old tokens, again and again.
+    - **With a cache**, step 1,000 computes K and V for one new token and reads the rest from memory.
+
+    Generation has two phases:
+
+    - **Prefill.** The model reads the whole prompt in one forward pass. It fills the cache for all prompt tokens at once. This is a lot of parallel maths. Its speed sets the *time to first token* (TTFT).
+    - **Decode.** The model makes one token per forward pass. Each step adds one entry to the cache and reads the whole cache. This is little maths but a lot of memory reading. Its speed sets the *time per output token*.
+
+    The price is **memory**. The cache grows by one entry per token, in every layer, for every sequence in the batch. In LLM serving, the KV cache, not the weights, often decides how many users fit on one GPU.
+  ru: |
+    Языковая модель пишет текст **по одному токену**. Чтобы выбрать следующий токен, самый новый токен делает attention ко всем предыдущим. Для этого ему нужны векторы **ключей (key, K)** и **значений (value, V)** всех предыдущих токенов, в каждом слое.
+
+    В декодере токен видит только токены до себя. Поэтому K и V токена, один раз посчитанные, больше не меняются. Их можно посчитать один раз и держать в памяти GPU. Это хранилище и есть **KV cache**.
+
+    Представьте, что вы читаете длинную книгу. Вы делаете заметки по ходу чтения. Вы не перечитываете книгу с первой страницы каждый раз, когда переворачиваете лист.
+
+    - **Без кэша** шаг 1 000 заново считает K и V для 999 старых токенов, и так на каждом шаге.
+    - **С кэшем** шаг 1 000 считает K и V для одного нового токена, а остальное читает из памяти.
+
+    У генерации две фазы:
+
+    - **Prefill.** Модель читает весь промпт за один прямой проход (forward pass). Она заполняет кэш сразу для всех токенов промпта. Здесь много параллельной математики. От скорости prefill зависит *время до первого токена* (time to first token, TTFT).
+    - **Decode.** Модель выдаёт один токен за один проход. Каждый шаг добавляет в кэш одну запись и читает весь кэш. Математики мало, а чтения из памяти много. От скорости decode зависит *время на каждый следующий токен* (time per output token).
+
+    Цена — **память**. Кэш растёт на одну запись на каждый токен, в каждом слое, для каждой последовательности в batch. При сервинге LLM именно KV cache, а не веса, часто решает, сколько пользователей влезет на одну GPU.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "How big is the cache", ru: "Сколько места занимает кэш" }
+math.body:
+  en: |
+    For each token, each layer stores one key and one value per **KV head**. So the size per token is:
+
+    $$
+    \mathrm{KV}_\text{token} = 2 \times n_\text{layers} \times n_\text{kv} \times d_\text{head} \times b
+    $$
+
+    In words: 2 (one K and one V), times the number of layers, times the number of KV heads ($n_\text{kv}$), times the length of each head's vector, times $b$, the size of one number in bytes (2 for bf16).
+
+    <div class="table-wrap">
+
+    | Tensor (one layer) | Shape | Meaning |
+    |---|---|---|
+    | K cache | $B \times n_\text{kv} \times T \times d_\text{head}$ | keys of all $T$ past tokens, for each of $B$ sequences |
+    | V cache | $B \times n_\text{kv} \times T \times d_\text{head}$ | values, same shape |
+    | new $q$ at decode | $B \times n_\text{q} \times 1 \times d_\text{head}$ | newest token only; $n_\text{q}$ = number of query heads; never cached |
+    | new $k, v$ at decode | $B \times n_\text{kv} \times 1 \times d_\text{head}$ | newest token only; appended to the cache |
+
+    </div>
+
+    **Worked example: an 8B-class model** with the Llama 3 8B shape: 32 layers, 8 KV heads, head dim 128, bf16.
+
+    - Per token: 2 × 32 × 8 × 128 × 2 bytes = 131,072 bytes = **128 KiB**.
+    - One sequence of 8,192 tokens: 128 KiB × 8,192 = **1 GiB**.
+    - 32 sequences of 8k at once: 32 × 1 GiB = **32 GiB**. The weights are 8 × 10⁹ × 2 bytes = 16 GB, about 15 GiB. So the cache is already twice the size of the model.
+
+    **The total grows linearly with both context and batch:**
+
+    $$
+    \mathrm{KV}_\text{total} = \mathrm{KV}_\text{token} \times n_\text{ctx} \times B
+    $$
+
+    Here $n_\text{ctx}$ is the context length and $B$ is the number of sequences in the batch. Double the context, and the cache doubles. Double the number of users, and it doubles again. A 70B-class model (80 layers, 8 KV heads, head dim 128) needs 2 × 80 × 8 × 128 × 2 = 327,680 bytes = **320 KiB per token**, so 2.5 GiB per 8k sequence.
+
+    Only **K and V** are cached. The query is needed only for the token being processed now, so caching it would be useless.
+  ru: |
+    Для каждого токена каждый слой хранит один ключ и одно значение на каждую **KV-голову**. Поэтому размер на токен такой:
+
+    $$
+    \mathrm{KV}_\text{token} = 2 \times n_\text{layers} \times n_\text{kv} \times d_\text{head} \times b
+    $$
+
+    Словами: 2 (один K и один V), умножить на число слоёв, на число KV-голов ($n_\text{kv}$), на длину вектора одной головы и на $b$ — размер одного числа в байтах (2 для bf16).
+
+    <div class="table-wrap">
+
+    | Тензор (один слой) | Размерность (shape) | Смысл |
+    |---|---|---|
+    | K cache | $B \times n_\text{kv} \times T \times d_\text{head}$ | ключи всех $T$ прошлых токенов для каждой из $B$ последовательностей |
+    | V cache | $B \times n_\text{kv} \times T \times d_\text{head}$ | значения, такая же размерность |
+    | новый $q$ на шаге decode | $B \times n_\text{q} \times 1 \times d_\text{head}$ | только самый новый токен; $n_\text{q}$ — число query-голов; не кэшируется |
+    | новые $k, v$ на шаге decode | $B \times n_\text{kv} \times 1 \times d_\text{head}$ | только самый новый токен; дописываются в кэш |
+
+    </div>
+
+    **Посчитаем для модели класса 8B** с формой как у Llama 3 8B: 32 слоя, 8 KV-голов, размер головы 128, bf16.
+
+    - На токен: 2 × 32 × 8 × 128 × 2 байта = 131 072 байта = **128 KiB**.
+    - Одна последовательность из 8 192 токенов: 128 KiB × 8 192 = **1 GiB**.
+    - 32 последовательности по 8k одновременно: 32 × 1 GiB = **32 GiB**. Веса занимают 8 × 10⁹ × 2 байта = 16 GB, это около 15 GiB. Значит, кэш уже вдвое больше самой модели.
+
+    **Общий объём растёт линейно и от контекста, и от batch:**
+
+    $$
+    \mathrm{KV}_\text{total} = \mathrm{KV}_\text{token} \times n_\text{ctx} \times B
+    $$
+
+    Здесь $n_\text{ctx}$ — длина контекста, а $B$ — число последовательностей в batch. Удвоили контекст — кэш удвоился. Удвоили число пользователей — удвоился ещё раз. Модели класса 70B (80 слоёв, 8 KV-голов, размер головы 128) нужно 2 × 80 × 8 × 128 × 2 = 327 680 байт = **320 KiB на токен**, то есть 2,5 GiB на последовательность длиной 8k.
+
+    Кэшируются только **K и V**. Query нужен только для токена, который обрабатывается сейчас, поэтому кэшировать его бессмысленно.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    One attention layer with a cache, from scratch. At prefill, `x_new` is the whole prompt. At decode, it is one token.
+
+    ```python
+    import math, torch
+
+    def attend_with_cache(x_new, Wq, Wk, Wv, cache):
+        # x_new: (t, d_model). t = prompt length at prefill, t = 1 at decode
+        q, k, v = x_new @ Wq, x_new @ Wk, x_new @ Wv    # only the NEW tokens
+        n_past = cache["k"].size(0)
+        # (real models apply RoPE to q and k here, at positions n_past … n_past + t − 1)
+        cache["k"] = torch.cat([cache["k"], k])          # (n_past + t, d_k)
+        cache["v"] = torch.cat([cache["v"], v])
+        s = q @ cache["k"].T / math.sqrt(q.size(-1))     # (t, n_past + t)
+        # causal mask with an offset: new token i sits at position n_past + i
+        t, n = s.shape
+        future = torch.arange(n)[None, :] > (n_past + torch.arange(t))[:, None]
+        s = s.masked_fill(future, float("-inf"))
+        return s.softmax(dim=-1) @ cache["v"]
+
+    cache = {"k": torch.empty(0, d_k), "v": torch.empty(0, d_k)}
+    out = attend_with_cache(prompt_emb, Wq, Wk, Wv, cache)        # prefill
+    for _ in range(max_new_tokens):
+        out = attend_with_cache(embed(next_tok), Wq, Wk, Wv, cache)  # decode
+    ```
+
+    Three things to notice:
+
+    - The projections run only on the new tokens. That is the whole saving.
+    - The mask needs the offset `n_past`. At decode with `t = 1` every key is in the past, so nothing is masked.
+    - `torch.cat` copies the whole cache on every step. Real engines allocate memory up front or in blocks (pages). In Hugging Face Transformers the cache is passed as `past_key_values`.
+  ru: |
+    Один слой attention с кэшем, с нуля. На prefill `x_new` — весь промпт. На decode — один токен.
+
+    ```python
+    import math, torch
+
+    def attend_with_cache(x_new, Wq, Wk, Wv, cache):
+        # x_new: (t, d_model). t = длина промпта на prefill, t = 1 на decode
+        q, k, v = x_new @ Wq, x_new @ Wk, x_new @ Wv    # только для НОВЫХ токенов
+        n_past = cache["k"].size(0)
+        # (в реальных моделях здесь RoPE для q и k, на позициях n_past … n_past + t − 1)
+        cache["k"] = torch.cat([cache["k"], k])          # (n_past + t, d_k)
+        cache["v"] = torch.cat([cache["v"], v])
+        s = q @ cache["k"].T / math.sqrt(q.size(-1))     # (t, n_past + t)
+        # каузальная маска со сдвигом: новый токен i стоит на позиции n_past + i
+        t, n = s.shape
+        future = torch.arange(n)[None, :] > (n_past + torch.arange(t))[:, None]
+        s = s.masked_fill(future, float("-inf"))
+        return s.softmax(dim=-1) @ cache["v"]
+
+    cache = {"k": torch.empty(0, d_k), "v": torch.empty(0, d_k)}
+    out = attend_with_cache(prompt_emb, Wq, Wk, Wv, cache)        # prefill
+    for _ in range(max_new_tokens):
+        out = attend_with_cache(embed(next_tok), Wq, Wk, Wv, cache)  # decode
+    ```
+
+    На что обратить внимание:
+
+    - Проекции считаются только для новых токенов. В этом и вся экономия.
+    - Маске нужен сдвиг `n_past`. На decode при `t = 1` все ключи в прошлом, и маскировать нечего.
+    - `torch.cat` копирует весь кэш на каждом шаге. Реальные движки выделяют память заранее или блоками (страницами, pages). В Hugging Face Transformers кэш передаётся как `past_key_values`.
+
+bugs.teaser: { en: "bugs that only appear with a cache, and the one test that catches them", ru: "баги, которые появляются только с кэшем, и тест, который их ловит" }
+bugs.body:
+  en: |
+    A cache bug rarely crashes. The model just writes worse text. These are the usual causes:
+
+    - **Wrong position at decode.** The new token sits at position `n_past`, not 0. If RoPE uses position 0 on every step, the first new token is fine and then the text turns into nonsense or repeats.
+    - **RoPE applied twice or never.** Most implementations (Llama-style) store K *after* the rotation. If one code path rotates before caching and another rotates again on read, positions are wrong.
+    - **Batches with padding.** With left padding, each sequence has its own length. Position ids must come from the attention mask (for example, a cumulative sum), and padded slots must stay masked during decode.
+    - **Off-by-one after prefill.** The first generated token is added twice, or skipped. The cache length and the position counter drift apart.
+    - **Cache reused across requests.** A slot is not cleared, so request B attends to request A's tokens. This gives wrong answers and leaks one user's data to another. With prefix caching, the cache key must cover every token from the start and anything else that changes K and V, such as the LoRA adapter or image inputs.
+    - **Static cache overflow.** A cache allocated for `max_len` gets written past its end.
+
+    **The test that catches most of these:** run the same prompt with the cache and with full recomputation (no cache). Compare the logits at every step. They should match up to numerical noise (bf16 gives small differences). Also test batch size 1 against a padded batch.
+  ru: |
+    Баг в кэше редко роняет программу. Модель просто пишет хуже. Обычные причины:
+
+    - **Не та позиция на decode.** Новый токен стоит на позиции `n_past`, а не 0. Если RoPE на каждом шаге берёт позицию 0, первый новый токен ещё нормальный, а дальше текст превращается в бессмыслицу или повторы.
+    - **RoPE применили дважды или ни разу.** Большинство реализаций (как в Llama) хранят K *после* поворота. Если одна ветка кода поворачивает перед записью в кэш, а другая — ещё раз при чтении, позиции ломаются.
+    - **Batch с паддингом.** При паддинге слева у каждой последовательности своя длина. Номера позиций (position ids) нужно брать из маски внимания (например, через накопленную сумму), а слоты паддинга должны оставаться замаскированными и на decode.
+    - **Ошибка на единицу (off-by-one) после prefill.** Первый сгенерированный токен добавили дважды или пропустили. Длина кэша и счётчик позиций расходятся.
+    - **Кэш переиспользован между запросами.** Слот не очистили, и запрос B делает attention к токенам запроса A. Это неверные ответы и утечка данных одного пользователя другому. При prefix caching ключ кэша должен включать все токены с самого начала и всё остальное, что меняет K и V: например, LoRA-адаптер или входные картинки.
+    - **Переполнение статического кэша.** В кэш, выделенный под `max_len`, пишут дальше его конца.
+
+    **Тест, который ловит почти всё это:** прогоните один и тот же промпт с кэшем и с полным пересчётом (без кэша). Сравните логиты на каждом шаге. Они должны совпасть с точностью до численного шума (в bf16 будут небольшие расхождения). Ещё сравните batch из одной последовательности с batch с паддингом.
+
+h.speed: { en: "Why decode is slow: memory, not maths", ru: "Почему decode медленный: память, а не вычисления" }
+speed.intro:
+  en: |
+    Each decode step does little maths but reads a lot of memory: all the weights and the whole cache. So decode speed depends mostly on how fast the GPU can read memory. Prefill is the opposite: it does a lot of maths per byte read.
+  ru: |
+    Каждый шаг decode делает мало вычислений, но много читает из памяти: все веса и весь кэш. Поэтому скорость decode зависит в основном от того, как быстро GPU читает память. С prefill наоборот: на каждый прочитанный байт там много вычислений.
+speed.teaser: { en: "arithmetic intensity, with numbers: why batching helps the weights but not the cache", ru: "arithmetic intensity в цифрах: почему batching помогает с весами, но не с кэшем" }
+speed.body:
+  en: |
+    This explains why serving engines batch requests, and why a smaller cache gives more tokens per second.
+
+    **Arithmetic intensity** is the number of operations a step does per byte it reads from memory. A GPU has a balance point. An H100 SXM does roughly 1,000 TFLOP/s in bf16 and reads roughly 3.35 TB/s from its memory (HBM). So it needs about 1,000 / 3.35 ≈ 300 FLOPs per byte to keep its compute units busy. Below that, the step waits on memory: it is *memory-bandwidth-bound*.
+
+    **Decode, batch 1, 8B model.** Each weight (2 bytes) is used for one multiply-add (2 FLOPs). That is about **1 FLOP per byte**, roughly 300× below the balance point. So the time per token is at least the time to read the weights: 16 GB / 3.35 TB/s ≈ 4.8 ms, or at most about 210 tokens per second.
+
+    **Prefill of 2,000 tokens.** Each weight is read once and used for all 2,000 tokens. That is about 2,000 FLOPs per byte, so prefill is limited by compute.
+
+    **Batching decode.** With 32 sequences in a batch, one read of the weights serves all 32. The weight part now does about 32 FLOPs per byte. But **each sequence has its own cache**. A cached key is used only by that sequence's queries. With GQA it is shared by the few query heads of one group (4 in Llama 3 8B: 32 query heads / 8 KV heads). So reading the cache stays at a few FLOPs per byte, whatever the batch size.
+
+    **Example: 8B, 32 sequences, 8k context each.**
+
+    - Bytes read per step: weights 16 GB + cache 32 GiB (≈ 34.4 GB) ≈ 50 GB.
+    - Time per step: 50 GB / 3.35 TB/s ≈ 15 ms.
+    - Throughput: 32 tokens / 15 ms ≈ 2,100 tokens/s in total, about 67 tokens/s per user.
+    - Two thirds of the bytes are the cache. With an fp8 cache: 16 + 17.2 ≈ 33 GB → about 10 ms per step → about 3,200 tokens/s.
+
+    These are upper bounds. Real kernels do not reach peak bandwidth, and the engine also spends time on prefill and scheduling. But the shape is right: at long context, decode speed is set by **bytes of KV cache read per step**.
+  ru: |
+    Это объясняет, почему движки инференса собирают запросы в batch и почему меньший кэш даёт больше токенов в секунду.
+
+    **Arithmetic intensity** — это сколько операций шаг делает на каждый байт, прочитанный из памяти. У GPU есть точка баланса. H100 SXM делает примерно 1 000 TFLOP/s в bf16 и читает примерно 3,35 TB/s из своей памяти (HBM). Значит, ей нужно около 1 000 / 3,35 ≈ 300 FLOPs на байт, чтобы вычислительные блоки не простаивали. Если меньше, шаг ждёт память: он *упирается в пропускную способность памяти (memory-bandwidth-bound)*.
+
+    **Decode, batch 1, модель 8B.** Каждый вес (2 байта) участвует в одном умножении-сложении (2 FLOPs). Это около **1 FLOP на байт**, примерно в 300 раз ниже точки баланса. Поэтому время на токен не меньше времени чтения весов: 16 GB / 3,35 TB/s ≈ 4,8 мс, то есть максимум около 210 токенов в секунду.
+
+    **Prefill на 2 000 токенов.** Каждый вес читается один раз и используется для всех 2 000 токенов. Это около 2 000 FLOPs на байт, поэтому prefill упирается в вычисления.
+
+    **Batching на decode.** Если в batch 32 последовательности, одно чтение весов обслуживает все 32. Для весов это уже около 32 FLOPs на байт. Но **у каждой последовательности свой кэш**. Ключ из кэша используют только queries этой же последовательности. С GQA его делят несколько query-голов одной группы (4 в Llama 3 8B: 32 query-головы / 8 KV-голов). Поэтому чтение кэша остаётся на уровне нескольких FLOPs на байт при любом размере batch.
+
+    **Пример: 8B, 32 последовательности по 8k.**
+
+    - Байт за шаг: веса 16 GB + кэш 32 GiB (≈ 34,4 GB) ≈ 50 GB.
+    - Время шага: 50 GB / 3,35 TB/s ≈ 15 мс.
+    - Пропускная способность: 32 токена / 15 мс ≈ 2 100 токенов/с на всех, около 67 токенов/с на пользователя.
+    - Две трети байт — это кэш. С кэшем в fp8: 16 + 17,2 ≈ 33 GB → около 10 мс на шаг → около 3 200 токенов/с.
+
+    Это верхние оценки. Реальные ядра (kernels) не достигают пиковой пропускной способности, и движок ещё тратит время на prefill и планирование. Но картина верная: на длинном контексте скорость decode определяется **числом байт KV cache, прочитанных за шаг**.
+
+h.shrink: { en: "Making the cache smaller and cheaper", ru: "Как сделать кэш меньше и дешевле" }
+shrink.teaser: { en: "GQA/MLA, paging, prefix caching, quantisation, eviction, offloading", ru: "GQA/MLA, paging, prefix caching, квантизация, вытеснение, offloading" }
+shrink.body:
+  en: |
+    The cache limits batch size and context length. Every byte you save means more users or a longer context on the same GPU.
+
+    **1. Fewer KV heads: MQA, GQA, MLA.** This is a model architecture choice, explained on the [self-attention page](../self-attention/#variants). For the 8B shape, full MHA (32 KV heads) needs 512 KiB per token. GQA with 8 KV heads needs 128 KiB, 4× less. MLA (DeepSeek-V2/V3) stores one compressed vector per token per layer instead of separate K and V per head. You cannot switch this on at serving time: you pick a model that was trained with it.
+
+    **2. Paged KV cache (PagedAttention, vLLM).** Older engines reserved one contiguous block per request, sized for the maximum length. If the limit is 8k and the answer is 500 tokens, most of the block is wasted. Gaps between blocks waste more (this is *fragmentation*). The vLLM paper reported that earlier systems wasted a large share of KV memory this way. Paging fixes it like virtual memory in an operating system:
+
+    - The cache is split into small fixed blocks, for example 16 tokens each.
+    - A block table maps each sequence's positions to physical blocks anywhere in memory.
+    - Blocks are allocated only when needed, so waste is at most part of the last block.
+    - Sequences can share blocks (copy-on-write), which helps parallel sampling and shared prompts.
+
+    The cost: the attention kernel must read keys from scattered blocks, so it needs a special kernel.
+
+    **3. Prefix caching.** Many requests start the same way: a system prompt, few-shot examples, earlier turns of a chat, the same document. Identical prefixes give identical K and V, so the engine reuses them and skips that part of prefill. vLLM hashes each block together with all tokens before it. SGLang keeps a radix tree of prefixes (RadixAttention). This lowers TTFT and saves compute. It works only for an **exact token match from the very first token**. A timestamp at the top of the system prompt breaks reuse for everything after it. Put the stable parts first and the changing parts last.
+
+    **4. Quantised KV cache.** Store K and V in fp8 (2× smaller than bf16) or int4 (4× smaller).
+
+    - fp8 usually costs little quality and is widely supported.
+    - int4 needs more care. Keys often have a few channels with very large values (outliers). That is why some methods, such as KIVI, quantise keys per channel and values per token.
+    - The quality loss tends to grow with context length. Check long-context retrieval and long reasoning tasks, not only short benchmarks.
+    - Decoding the numbers back costs some maths. Decode is memory-bound, so this usually still gives a net speed-up.
+
+    **5. Eviction, sliding window, attention sinks.** Keep only part of the cache.
+
+    - A *sliding window* keeps the last W tokens, so memory stays fixed. Models trained with it (Mistral 7B, local layers in Gemma 2/3) handle it well.
+    - Cutting the window into a model trained with full attention breaks it once the first tokens are dropped. The StreamingLLM paper showed why: models put large attention weight on the first few tokens (*attention sinks*). Keeping about 4 first tokens plus the recent window makes long streaming generation stable again.
+    - Score-based eviction (for example H2O, SnapKV) keeps the tokens that got the most attention. The risk: a token that looks unimportant now may be needed later, such as a fact for a question at the end.
+
+    **6. Offloading.** Move cold cache blocks to CPU memory (or even SSD) and copy them back when needed. PCIe is about 100× slower than HBM (roughly 32 GB/s for PCIe 4.0 ×16 vs about 3 TB/s). This works well for idle chats: you avoid redoing the prefill when the user comes back. It works badly for blocks you read on every decode step.
+  ru: |
+    Кэш ограничивает размер batch и длину контекста. Каждый сэкономленный байт — это больше пользователей или длиннее контекст на той же GPU.
+
+    **1. Меньше KV-голов: MQA, GQA, MLA.** Это выбор архитектуры модели, он разобран на [странице про self-attention](../self-attention/#variants). Для формы 8B полный MHA (32 KV-головы) требует 512 KiB на токен. GQA с 8 KV-головами — 128 KiB, в 4 раза меньше. MLA (DeepSeek-V2/V3) хранит на токен и слой один сжатый вектор вместо отдельных K и V для каждой головы. Включить это на этапе сервинга нельзя: нужно выбрать модель, которую так обучили.
+
+    **2. Paged KV cache (PagedAttention, vLLM).** Старые движки резервировали на запрос один непрерывный кусок памяти под максимальную длину. Если лимит 8k, а ответ — 500 токенов, большая часть куска пропадает зря. Ещё больше теряется на дырах между кусками (это *фрагментация*, fragmentation). В статье про vLLM показали, что прежние системы так теряли большую долю памяти под KV. Paging решает это как виртуальная память в операционной системе:
+
+    - Кэш делится на маленькие блоки фиксированного размера, например по 16 токенов.
+    - Таблица блоков (block table) связывает позиции каждой последовательности с физическими блоками в любом месте памяти.
+    - Блоки выделяются только по мере надобности, поэтому теряется максимум часть последнего блока.
+    - Последовательности могут делить блоки (copy-on-write). Это помогает при параллельном сэмплировании и общих промптах.
+
+    Цена: ядро attention читает ключи из разбросанных блоков, поэтому нужно специальное ядро.
+
+    **3. Prefix caching.** Многие запросы начинаются одинаково: системный промпт, few-shot примеры, прошлые реплики чата, один и тот же документ. У одинаковых префиксов одинаковые K и V, поэтому движок берёт их повторно и пропускает эту часть prefill. vLLM считает хэш каждого блока вместе со всеми токенами перед ним. SGLang хранит префиксы в radix-дереве (RadixAttention). Это снижает TTFT и экономит вычисления. Работает только при **точном совпадении токенов с самого первого**. Метка времени в начале системного промпта ломает переиспользование всего, что идёт после неё. Ставьте неизменные части в начало, а меняющиеся — в конец.
+
+    **4. Квантизованный KV cache.** Храним K и V в fp8 (в 2 раза меньше, чем bf16) или int4 (в 4 раза меньше).
+
+    - fp8 обычно мало влияет на качество и широко поддерживается.
+    - С int4 нужно аккуратнее. У ключей часто есть несколько каналов с очень большими значениями (выбросы, outliers). Поэтому некоторые методы, например KIVI, квантизуют ключи по каналам, а значения — по токенам.
+    - Потеря качества обычно растёт с длиной контекста. Проверяйте поиск в длинном контексте и длинные рассуждения, а не только короткие бенчмарки.
+    - Распаковка чисел обратно стоит немного вычислений. Decode упирается в память, поэтому в итоге обычно всё равно быстрее.
+
+    **5. Вытеснение (eviction), скользящее окно, attention sinks.** Храним только часть кэша.
+
+    - *Скользящее окно* (sliding window) хранит последние W токенов, и память не растёт. Модели, обученные с окном (Mistral 7B, локальные слои в Gemma 2/3), с этим справляются.
+    - Если обрезать окно у модели, обученной с полным attention, она ломается, как только выпадают первые токены. Статья StreamingLLM объяснила почему: модели дают большой вес внимания первым нескольким токенам (*attention sinks*). Если хранить около 4 первых токенов плюс свежее окно, длинная потоковая генерация снова стабильна.
+    - Вытеснение по оценкам (например, H2O, SnapKV) оставляет токены, которые получили больше всего внимания. Риск: токен, который сейчас кажется неважным, может понадобиться позже — например, факт для вопроса в самом конце.
+
+    **6. Offloading.** Переносим холодные блоки кэша в память CPU (или даже на SSD) и копируем обратно, когда они нужны. PCIe примерно в 100 раз медленнее HBM (около 32 GB/s у PCIe 4.0 ×16 против примерно 3 TB/s). Это хорошо работает для чатов, где пользователь молчит: не нужно заново делать prefill, когда он вернётся. И плохо работает для блоков, которые читаются на каждом шаге decode.
+
+h.plan: { en: "Capacity planning and cost", ru: "Планирование мощностей и стоимость" }
+plan.teaser: { en: "how many users fit on one 80 GB GPU, and what that does to the price per token", ru: "сколько пользователей влезет на одну GPU на 80 GB и как это влияет на цену токена" }
+plan.body:
+  en: |
+    GPU memory decides how many users one GPU serves at once. That number decides the cost per token.
+
+    **The recipe:** memory = weights + KV cache + overhead. Here the overhead (CUDA context, activations, buffers) is a rough 10% of the GPU. On an 80 GB GPU (about 80 GiB) that leaves **72 GiB** for weights and cache. Context is 8k tokens per user.
+
+    **8B-class model, bf16 weights (≈ 15 GiB)**
+
+    - Cache budget: 72 − 15 = 57 GiB.
+    - bf16 cache, 1 GiB per user → **57 users**.
+    - Same model at 32k context: 4 GiB per user → 14 users.
+    - fp8 cache at 8k: 0.5 GiB per user → 114 users.
+
+    **70B-class model**
+
+    - bf16 weights: 70 × 10⁹ × 2 = 140 GB ≈ 130 GiB. **It does not fit on one GPU.**
+    - fp8 weights (≈ 65 GiB): 72 − 65 = 7 GiB for the cache. At 2.5 GiB per user that is **2 users** (5 with an fp8 cache). Not a real serving setup.
+    - int4 weights (≈ 33 GiB): 72 − 33 = 39 GiB → 15 users with a bf16 cache, **31 users** with fp8.
+    - 4 GPUs with tensor parallelism, bf16 weights: 4 × 72 − 130 = 158 GiB for the cache → **63 users**. Each GPU holds a quarter of the weights and 2 of the 8 KV heads.
+
+    So for the 70B model, one GPU with int4 weights serves 31 users, and four GPUs in bf16 serve 63. The single GPU is about 2× cheaper per user. The price is the quality risk of int4 weights, which you must measure.
+
+    **From memory to money.** Cost per token = GPU price per hour ÷ tokens per hour. Take the 8B example from the decode section: 32 users at 8k, about 2,100 tokens/s at best. That is 2,100 × 3,600 ≈ 7.6 million tokens per hour. At a made-up price of \$2 per GPU-hour, that is about \$0.26 per million output tokens. With an fp8 cache, about 3,200 tokens/s gives about \$0.17. Real throughput is lower, so real cost is higher. What matters is the direction: when the cache limits concurrency or speed, **cache bytes per token turn directly into dollars per token**.
+  ru: |
+    Память GPU решает, сколько пользователей одна GPU обслуживает одновременно. А это число решает, сколько стоит токен.
+
+    **Рецепт:** память = веса + KV cache + накладные расходы. Накладные расходы (CUDA context, активации, буферы) здесь грубо берём как 10% от GPU. На GPU с 80 GB (около 80 GiB) остаётся **72 GiB** на веса и кэш. Контекст — 8k токенов на пользователя.
+
+    **Модель класса 8B, веса в bf16 (≈ 15 GiB)**
+
+    - Бюджет на кэш: 72 − 15 = 57 GiB.
+    - Кэш в bf16, 1 GiB на пользователя → **57 пользователей**.
+    - Та же модель с контекстом 32k: 4 GiB на пользователя → 14 пользователей.
+    - Кэш в fp8 при 8k: 0,5 GiB на пользователя → 114 пользователей.
+
+    **Модель класса 70B**
+
+    - Веса в bf16: 70 × 10⁹ × 2 = 140 GB ≈ 130 GiB. **На одну GPU не влезает.**
+    - Веса в fp8 (≈ 65 GiB): 72 − 65 = 7 GiB на кэш. По 2,5 GiB на пользователя — это **2 пользователя** (5 с кэшем в fp8). Для реального сервинга не годится.
+    - Веса в int4 (≈ 33 GiB): 72 − 33 = 39 GiB → 15 пользователей с кэшем в bf16, **31 пользователь** с fp8.
+    - 4 GPU с тензорным параллелизмом (tensor parallelism), веса в bf16: 4 × 72 − 130 = 158 GiB на кэш → **63 пользователя**. Каждая GPU держит четверть весов и 2 из 8 KV-голов.
+
+    Итого для 70B: одна GPU с весами в int4 обслуживает 31 пользователя, а четыре GPU в bf16 — 63. Одна GPU примерно в 2 раза дешевле в пересчёте на пользователя. Цена — риск по качеству из-за весов в int4, и его надо измерить.
+
+    **От памяти к деньгам.** Цена токена = цена GPU в час ÷ токенов в час. Возьмём пример 8B из раздела про decode: 32 пользователя по 8k, в лучшем случае около 2 100 токенов/с. Это 2 100 × 3 600 ≈ 7,6 миллиона токенов в час. При условной цене \$2 за GPU-час получается около \$0,26 за миллион выходных токенов. С кэшем в fp8 — около 3 200 токенов/с, то есть около \$0,17. Реальная пропускная способность ниже, значит, реальная цена выше. Важно направление: когда кэш ограничивает число одновременных запросов или скорость, **байты кэша на токен напрямую превращаются в доллары за токен**.
+
+levers.teaser: { en: "choosing among the levers, and how to prove a change did not hurt quality", ru: "как выбирать между рычагами и как доказать, что изменение не испортило качество" }
+levers.body:
+  en: |
+    You will be asked to choose, not to list. Compare what each lever saves with what it risks.
+
+    <div class="table-wrap">
+
+    | Lever | Saves | Risk / cost | When |
+    |---|---|---|---|
+    | Paged KV cache | memory lost to over-reserving | none for quality; default in vLLM, SGLang, TensorRT-LLM | always |
+    | Prefix caching | prefill compute and TTFT | none for quality; gains depend on the hit rate | shared system prompts, chats, agents |
+    | fp8 KV cache | 2× cache memory and bandwidth | small quality risk | first quantisation step |
+    | int4 KV cache | 4× | larger risk, grows with context | only with long-context evals |
+    | GQA / MLA model | 4–8× or more vs MHA | needs a model trained that way | when choosing or training the model |
+    | Shorter context, summaries, RAG | linear in tokens kept | missing information; RAG adds retrieval errors and latency | when users rarely need the full history |
+    | Sliding window / eviction | fixed memory | long-range recall | streaming, very long sessions |
+    | More GPUs | everything | money | when the above is not enough |
+
+    </div>
+
+    A sensible order: first the free levers (paging, prefix caching), then fp8 KV, then the context policy (how much history you keep, RAG). Architecture changes come last, because they mean a different model.
+
+    **How to know a change did not hurt quality:**
+
+    1. **Baseline:** the same model with a bf16 cache and no eviction, on the same prompts.
+    2. **Cheap signal first:** compare next-token distributions (KL divergence) and the share of identical greedy outputs. This finds big breaks fast.
+    3. **Task metrics where the loss shows:** long-context retrieval at several lengths and depths (needle and RULER-style tasks), multi-turn chat, code, and long reasoning. Errors add up over long outputs.
+    4. **Slice by context length.** Damage often appears only above some length. Report results per bucket, not one average.
+    5. **Measure the gain too:** throughput, TTFT and time per output token at your target p95 latency. A change that saves memory but does not raise served users is not worth the risk.
+    6. **Online:** shadow traffic or an A/B test with guardrail metrics, and a quick way to roll back.
+  ru: |
+    На интервью попросят выбрать, а не перечислить. Сравните, что даёт каждый рычаг и чем вы рискуете.
+
+    <div class="table-wrap">
+
+    | Рычаг | Что экономит | Риск / цена | Когда |
+    |---|---|---|---|
+    | Paged KV cache | память, потерянную на резервирование | качество не страдает; по умолчанию в vLLM, SGLang, TensorRT-LLM | всегда |
+    | Prefix caching | вычисления на prefill и TTFT | качество не страдает; выигрыш зависит от доли попаданий (hit rate) | общие системные промпты, чаты, агенты |
+    | KV cache в fp8 | в 2 раза меньше памяти и чтения | небольшой риск по качеству | первый шаг квантизации |
+    | KV cache в int4 | в 4 раза | риск больше и растёт с контекстом | только с evals на длинный контекст |
+    | Модель с GQA / MLA | в 4–8 раз и больше по сравнению с MHA | нужна модель, обученная так | при выборе или обучении модели |
+    | Короче контекст, саммари, RAG | линейно по числу оставленных токенов | потерянная информация; RAG добавляет ошибки поиска и задержку | когда полная история нужна редко |
+    | Sliding window / вытеснение | фиксированная память | вспоминание далёкого контекста | потоковые задачи, очень длинные сессии |
+    | Больше GPU | всё | деньги | когда остального не хватает |
+
+    </div>
+
+    Разумный порядок: сначала бесплатные рычаги (paging, prefix caching), потом KV в fp8, потом политика контекста (сколько истории храним, RAG). Изменения архитектуры — в последнюю очередь, потому что это уже другая модель.
+
+    **Как убедиться, что изменение не испортило качество:**
+
+    1. **Базовая линия (baseline):** та же модель с кэшем в bf16 и без вытеснения, на тех же промптах.
+    2. **Сначала дешёвый сигнал:** сравните распределения следующего токена (KL-дивергенция) и долю одинаковых жадных (greedy) ответов. Так быстро находятся крупные поломки.
+    3. **Метрики на задачах, где потеря видна:** поиск в длинном контексте на разных длинах и глубинах (needle и задачи в стиле RULER), многоходовой чат, код и длинные рассуждения. На длинных ответах ошибки накапливаются.
+    4. **Разбивка по длине контекста.** Поломка часто появляется только после какой-то длины. Показывайте результат по корзинам, а не одно среднее.
+    5. **Измерьте и выигрыш:** пропускную способность, TTFT и время на выходной токен при целевой p95 latency. Если изменение экономит память, но не увеличивает число обслуживаемых пользователей, риск того не стоит.
+    6. **Онлайн:** теневой трафик (shadow traffic) или A/B-тест с защитными метриками (guardrails) и быстрый откат.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "The KV cache stores Q too." Only K and V are cached. The query is needed only for the current token.
+    - "With a cache each step costs O(1)." Each decode step still reads the whole cache, so the cost per step grows with context length.
+    - "At serving time the weights take most of the memory." With many users and long context the cache is often bigger: 32 users × 8k on an 8B model is 32 GiB of cache against 15 GiB of weights.
+    - "A bigger batch also speeds up attention over the cache." Batching shares the reads of the weights. Each sequence's cache is still read separately.
+    - "Prefill and decode have the same bottleneck." Prefill is limited by compute, decode by memory reads. They are measured differently too: TTFT vs time per output token.
+    - "A 4-bit KV cache is free memory." Quality can drop, and the drop usually grows with context length. Measure it on long-context tasks.
+    - "Prefix caching reuses any repeated text." It needs an identical token prefix from the first token. The same paragraph in the middle of two prompts has different K and V.
+  ru: |
+    - «В KV cache хранится и Q». Кэшируются только K и V. Query нужен только для текущего токена.
+    - «С кэшем каждый шаг стоит O(1)». Каждый шаг decode всё равно читает весь кэш, поэтому стоимость шага растёт с длиной контекста.
+    - «При сервинге больше всего памяти занимают веса». При многих пользователях и длинном контексте кэш часто больше: 32 пользователя × 8k на модели 8B — это 32 GiB кэша против 15 GiB весов.
+    - «Больший batch ускоряет и attention по кэшу». Batching делит между запросами чтение весов. Кэш каждой последовательности всё равно читается отдельно.
+    - «У prefill и decode одно и то же узкое место». Prefill упирается в вычисления, decode — в чтение памяти. И меряют их по-разному: TTFT против времени на выходной токен.
+    - «4-битный KV cache — это бесплатная память». Качество может упасть, и обычно падение растёт с длиной контекста. Меряйте на задачах с длинным контекстом.
+    - «Prefix caching переиспользует любой повторяющийся текст». Нужен одинаковый префикс токенов с самого первого токена. У одного и того же абзаца в середине двух разных промптов разные K и V.
