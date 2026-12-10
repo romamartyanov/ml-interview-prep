@@ -17,6 +17,8 @@ export const VIZ = [
   "GradientFlow",
   "IouPlayground",
   "NmsStepper",
+  "LoraMatrices",
+  "LowRankSvd",
 ] as const;
 
 export type Block =
