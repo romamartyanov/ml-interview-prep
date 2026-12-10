@@ -181,11 +181,11 @@ variants.body:
     | MHA | $h$ (one per query head) | $2\,h\,d_k$ | baseline | GPT-2/3, original Transformer |
     | MQA | 1 shared by all | $2\,d_k$ | noticeably worse; training can be unstable | PaLM, Falcon-7B |
     | GQA | $g$ groups (e.g. 8) | $2\,g\,d_k$ | close to MHA | Llama 2-70B, Llama 3, Mistral |
-    | MLA | one small compressed vector | $d_c + d_\text{rope}$ (512 + 64 in DeepSeek-V2) | about MHA, as reported | DeepSeek-V2/V3 |
+    | MLA | one small compressed vector | $d_c + d_\text{rope}$ (512 + 64 in DeepSeek-V2) | as good as MHA or better, as reported | DeepSeek-V2/V3 |
 
     </div>
 
-    **Example (8B-class model with GQA):** 32 layers × 8 KV heads × 128 numbers × 2 (K and V) × 2 bytes = **128 KiB per token**. So 8,000 tokens take 1 GiB for one conversation. With full MHA (32 KV heads) it would be 4 GiB. One GPU could then serve 4 times fewer users at once.
+    **Example (8B-class model with GQA):** 32 layers × 8 KV heads × 128 numbers × 2 (K and V) × 2 bytes = **128 KiB per token**. So 8,192 tokens (8k) take 1 GiB for one conversation. With full MHA (32 KV heads) it would be 4 GiB. One GPU could then serve 4 times fewer users at once.
   ru: |
     Когда модель генерирует текст, она сохраняет K и V всех прошлых токенов (это **KV cache**). Размер этого кэша ограничивает, сколько пользователей и какой длины контекст выдержит одна GPU. Варианты ниже различаются тем, сколько K/V-голов они хранят:
 
@@ -196,11 +196,11 @@ variants.body:
     | MHA | $h$ (по одной на голову query) | $2\,h\,d_k$ | базовое | GPT-2/3, исходный Transformer |
     | MQA | 1 общая на всех | $2\,d_k$ | заметно хуже; обучение бывает нестабильным | PaLM, Falcon-7B |
     | GQA | $g$ групп (например, 8) | $2\,g\,d_k$ | близко к MHA | Llama 2-70B, Llama 3, Mistral |
-    | MLA | один маленький сжатый вектор | $d_c + d_\text{rope}$ (512 + 64 в DeepSeek-V2) | примерно как MHA, по словам авторов | DeepSeek-V2/V3 |
+    | MLA | один маленький сжатый вектор | $d_c + d_\text{rope}$ (512 + 64 в DeepSeek-V2) | как у MHA или лучше, по словам авторов | DeepSeek-V2/V3 |
 
     </div>
 
-    **Пример (модель класса 8B с GQA):** 32 слоя × 8 KV-голов × 128 чисел × 2 (K и V) × 2 байта = **128 KiB на токен**. Значит, 8 000 токенов занимают 1 GiB на один диалог. С полным MHA (32 KV-головы) было бы 4 GiB. Тогда одна GPU обслужила бы в 4 раза меньше пользователей одновременно.
+    **Пример (модель класса 8B с GQA):** 32 слоя × 8 KV-голов × 128 чисел × 2 (K и V) × 2 байта = **128 KiB на токен**. Значит, 8 192 токена (8k) занимают 1 GiB на один диалог. С полным MHA (32 KV-головы) было бы 4 GiB. Тогда одна GPU обслужила бы в 4 раза меньше пользователей одновременно.
 
 h.cost: { en: "Cost", ru: "Стоимость" }
 cost.body:
@@ -232,7 +232,7 @@ longctx.body:
     1. **What do users really need?** To find one fact in a long document, or to reason over the whole document? Finding facts often works with **RAG** for a small part of the cost. Test that first.
     2. **Keep exact attention, but make it cheaper:** FlashAttention-2/3; GQA or MLA for a smaller KV cache; a paged KV cache (vLLM) for serving; KV cache in fp8 or int4; prefix caching for system prompts that many requests share.
     3. **Teach the model longer positions:** scale RoPE (position interpolation, NTK-aware, YaRN), then continue training on long documents. Test on **RULER-style tasks**, not only needle-in-a-haystack, which becomes too easy quickly. Also check **lost-in-the-middle**: models use the start and the end of the context better than the middle.
-    4. **Change which tokens attend to which:** sliding-window layers mixed with global layers (Mistral 7B, Gemma 2/3), sparse attention, or **hybrids** that replace most attention layers with linear-attention or SSM layers. These make long prompts and the KV cache much cheaper. The risk: the model gets worse at recalling and copying exact text from far back. Test that directly.
+    4. **Change which tokens attend to which:** sliding-window attention in every layer (Mistral 7B) or sliding-window layers mixed with global layers (Gemma 2/3), sparse attention, or **hybrids** that replace most attention layers with linear-attention or SSM layers. These make long prompts and the KV cache much cheaper. The risk: the model gets worse at recalling and copying exact text from far back. Test that directly.
     5. **Budget:** prompt processing (prefill) grows with $n^2$ in the attention part. Generation (decode) grows with the KV cache read per token × the number of users at once. Put latency and $/request next to the quality numbers for each option.
 
     A safe default for most product teams: options 2 + 3 on a GQA model, and RAG for anything longer. Move to a hybrid architecture only if you train your own base model and have tests for long-range recall.
@@ -242,7 +242,7 @@ longctx.body:
     1. **Что на самом деле нужно пользователям?** Найти один факт в длинном документе или рассуждать по всему документу? Поиск фактов часто решает **RAG** за малую часть стоимости. Проверьте это первым.
     2. **Оставить точный attention, но удешевить:** FlashAttention-2/3; GQA или MLA для меньшего KV cache; paged KV cache (vLLM) для сервинга; KV cache в fp8 или int4; prefix caching для системных промптов, общих для многих запросов.
     3. **Научить модель длинным позициям:** масштабировать RoPE (position interpolation, NTK-aware, YaRN), потом дообучить на длинных документах. Проверять на **задачах в стиле RULER**, а не только на needle-in-a-haystack — он быстро становится слишком лёгким. И проверить **lost-in-the-middle**: модели лучше используют начало и конец контекста, чем середину.
-    4. **Изменить, какие токены на какие смотрят:** слои со скользящим окном (sliding window) вперемешку с глобальными (Mistral 7B, Gemma 2/3), разреженное внимание (sparse attention) или **гибриды**, где большинство слоёв attention заменены на linear attention или SSM. Они сильно удешевляют длинные промпты и KV cache. Риск: модель хуже вспоминает и копирует точный текст издалека. Это нужно проверять напрямую.
+    4. **Изменить, какие токены на какие смотрят:** скользящее окно (sliding window) во всех слоях (Mistral 7B) или слои со скользящим окном вперемешку с глобальными (Gemma 2/3), разреженное внимание (sparse attention) или **гибриды**, где большинство слоёв attention заменены на linear attention или SSM. Они сильно удешевляют длинные промпты и KV cache. Риск: модель хуже вспоминает и копирует точный текст издалека. Это нужно проверять напрямую.
     5. **Бюджет:** обработка промпта (prefill) растёт как $n^2$ в части attention. Генерация (decode) растёт как объём KV cache, читаемый на токен, × число одновременных пользователей. Ставьте latency и $/запрос рядом с метриками качества для каждого варианта.
 
     Надёжный выбор для большинства продуктовых команд: варианты 2 + 3 на модели с GQA, а всё длиннее — через RAG. Переходить на гибридную архитектуру стоит, только если вы обучаете свою базовую модель и у вас есть тесты на дальнее вспоминание.
