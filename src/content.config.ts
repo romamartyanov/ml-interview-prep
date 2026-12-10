@@ -15,6 +15,8 @@ export const VIZ = [
   "KVMemoryCalc",
   "BackpropGraph",
   "GradientFlow",
+  "IouPlayground",
+  "NmsStepper",
 ] as const;
 
 export type Block =

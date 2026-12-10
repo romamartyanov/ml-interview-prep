@@ -1,0 +1,538 @@
+# Text of the IoU and NMS concept page. Page structure: src/content/concepts/cv/iou-nms.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "IoU and NMS", ru: "IoU и NMS" }
+summary:
+  en: "How a detector measures box overlap (IoU) and removes duplicate boxes (NMS). Also: box formats, IoU-based losses, IoU thresholds in mAP, and detectors that need no NMS."
+  ru: "Как детектор измеряет перекрытие боксов (IoU) и убирает дубли (NMS). А ещё: форматы боксов, лоссы на основе IoU, пороги IoU в mAP и детекторы, которым NMS не нужен."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    An object detector outputs boxes. Each box has a class and a **score**: how confident the model is. Two questions come up all the time.
+
+    - **How much do two boxes overlap?** The answer is **IoU** (Intersection over Union): the area the boxes share, divided by the area they cover together. It goes from 0 (no overlap) to 1 (the same box).
+    - **Which boxes describe the same object?** A detector looks at many places in the image at once. Many of those places see the same cat, so the cat gets 5–20 boxes. **NMS** (Non-Maximum Suppression) keeps the best box and removes the rest.
+
+    An everyday example. You ask a room "where is the exit?" and ten people point at the same door. You keep the most confident answer and drop the others that point at that door. But if two doors stand side by side, you must keep both answers. NMS uses IoU to tell "the same door" from "a different door".
+
+    IoU shows up in three parts of a detector, which is why interviewers like it:
+
+    1. **Training:** to decide which prediction is matched to which true box, and as a loss (GIoU, CIoU).
+    2. **Inference:** inside NMS.
+    3. **Evaluation:** a prediction counts as correct only if its IoU with the true box is high enough (mAP@0.5, COCO mAP).
+  ru: |
+    Детектор объектов выдаёт боксы (bounding boxes). У каждого бокса есть класс и **score** — насколько модель уверена. Постоянно возникают два вопроса.
+
+    - **Насколько два бокса перекрываются?** Ответ — **IoU** (Intersection over Union): общая площадь боксов, делённая на площадь, которую они покрывают вместе. Значение от 0 (не пересекаются) до 1 (один и тот же бокс).
+    - **Какие боксы описывают один и тот же объект?** Детектор смотрит сразу на много мест картинки. Многие из них видят одного и того же кота, и у кота получается 5–20 боксов. **NMS** (Non-Maximum Suppression, подавление немаксимумов) оставляет лучший бокс и убирает остальные.
+
+    Пример из жизни. Вы спрашиваете людей в комнате: «Где выход?» Десять человек показывают на одну дверь. Вы оставляете самый уверенный ответ, а остальные, которые указывают на ту же дверь, отбрасываете. Но если рядом две двери, нужно оставить оба ответа. NMS с помощью IoU отличает «ту же дверь» от «другой двери».
+
+    IoU встречается в трёх частях детектора, поэтому его любят на собеседованиях:
+
+    1. **Обучение:** чтобы решить, какое предсказание сопоставить с каким истинным боксом, и как функция потерь (GIoU, CIoU).
+    2. **Инференс:** внутри NMS.
+    3. **Оценка качества:** предсказание считается верным, только если его IoU с истинным боксом достаточно высок (mAP@0.5, COCO mAP).
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.iou:
+  en: "Move the boxes and watch the numbers. Notice how fast IoU falls when one box slides off the other."
+  ru: "Двигайте боксы и следите за числами. Обратите внимание, как быстро падает IoU, когда один бокс съезжает с другого."
+see.nms:
+  en: "Now NMS on a small scene. Step through it once with the defaults. Then change the threshold and the mode, and watch the counters at the bottom."
+  ru: "Теперь NMS на маленькой сцене. Пройдите его один раз по шагам с настройками по умолчанию. Потом меняйте порог и режим и следите за счётчиками внизу."
+
+h.formats: { en: "Box formats and the bugs they cause", ru: "Форматы боксов и баги из-за них" }
+formats.body:
+  en: |
+    Three box formats are common. Here is the same box, from x = 10 to 50 and from y = 20 to 80, in each of them:
+
+    <div class="table-wrap">
+
+    | Format | The four numbers | Our box | Where you see it |
+    |---|---|---|---|
+    | xyxy | top-left corner, bottom-right corner | 10, 20, 50, 80 | Pascal VOC XML, torchvision ops |
+    | xywh | top-left corner, width, height | 10, 20, 40, 60 | COCO JSON annotations |
+    | cxcywh | centre, width, height | 30, 50, 40, 60 | YOLO label files, DETR outputs |
+
+    </div>
+
+    The conversions are simple: $x_2 = x_1 + w$ and $c_x = x_1 + w/2$. YOLO label files also divide by the image size, so every number is between 0 and 1. In a 100 × 100 image our box becomes `0.30 0.50 0.40 0.60`.
+
+    Bugs that cost days:
+
+    - **Wrong format.** You pass xywh boxes to a function that expects xyxy. Now "x2" is really the width, and many boxes come out tiny or flipped. IoU is near 0 almost everywhere, so mAP is near 0. Check: draw the boxes from the raw label file with your own code.
+    - **Normalised vs pixels.** You compare YOLO boxes (0…1) with pixel boxes. They almost never overlap, so IoU is 0.
+    - **Resize and padding.** The model sees a resized image, often with padding added to keep the aspect ratio (*letterbox*). Undo the padding and the scale before you compare with the true boxes.
+    - **The +1 rule.** Old code, such as the Pascal VOC evaluation scripts and the first Detectron, treats coordinates as pixel indices, so width $= x_2 - x_1 + 1$. Modern libraries (torchvision, detectron2) use width $= x_2 - x_1$. Mixing them hurts small boxes most: a 10 × 10 box becomes 11 × 11 = 121 instead of 100, which is 21% more area.
+  ru: |
+    Распространены три формата боксов. Вот один и тот же бокс, от x = 10 до 50 и от y = 20 до 80, в каждом из них:
+
+    <div class="table-wrap">
+
+    | Формат | Четыре числа | Наш бокс | Где встречается |
+    |---|---|---|---|
+    | xyxy | левый верхний угол, правый нижний угол | 10, 20, 50, 80 | Pascal VOC XML, операции torchvision |
+    | xywh | левый верхний угол, ширина, высота | 10, 20, 40, 60 | аннотации COCO JSON |
+    | cxcywh | центр, ширина, высота | 30, 50, 40, 60 | файлы разметки YOLO, выходы DETR |
+
+    </div>
+
+    Перевод между форматами простой: $x_2 = x_1 + w$ и $c_x = x_1 + w/2$. В файлах разметки YOLO числа ещё и делятся на размер картинки, поэтому все они от 0 до 1. На картинке 100 × 100 наш бокс станет `0.30 0.50 0.40 0.60`.
+
+    Баги, на которые уходят дни:
+
+    - **Не тот формат.** Вы передаёте боксы xywh в функцию, которая ждёт xyxy. Теперь «x2» — это на самом деле ширина, и многие боксы получаются крошечными или перевёрнутыми. IoU почти везде около 0, значит и mAP около 0. Проверка: нарисуйте боксы из исходного файла разметки своим кодом.
+    - **Нормированные координаты и пиксели.** Вы сравниваете боксы YOLO (0…1) с боксами в пикселях. Они почти никогда не пересекаются, и IoU равен 0.
+    - **Ресайз и паддинг.** Модель видит уменьшенную картинку, часто с полями, чтобы сохранить пропорции (*letterbox*). Уберите поля и верните масштаб до сравнения с истинными боксами.
+    - **Правило +1.** Старый код, например скрипты оценки Pascal VOC и первый Detectron, считает координаты номерами пикселей, поэтому ширина $= x_2 - x_1 + 1$. Современные библиотеки (torchvision, detectron2) считают ширину как $x_2 - x_1$. Если смешать, сильнее всего страдают маленькие боксы: бокс 10 × 10 превращается в 11 × 11 = 121 вместо 100, это на 21% больше площади.
+
+h.math: { en: "The math: IoU", ru: "Математика: IoU" }
+math.body:
+  en: |
+    $$
+    \mathrm{IoU}(A,B)=\frac{|A\cap B|}{|A\cup B|}=\frac{|A\cap B|}{|A|+|B|-|A\cap B|}
+    $$
+
+    In words: the shared area divided by the total covered area. The union subtracts the intersection once, because it is counted in both $|A|$ and $|B|$.
+
+    **Worked example.** $A = (0, 0, 4, 4)$ and $B = (2, 2, 6, 6)$ in xyxy.
+
+    - Overlap corners: left $= \max(0, 2) = 2$, top $= \max(0, 2) = 2$, right $= \min(4, 6) = 4$, bottom $= \min(4, 6) = 4$.
+    - Intersection $= (4-2) \times (4-2) = 4$.
+    - Each box has area $4 \times 4 = 16$. Union $= 16 + 16 - 4 = 28$.
+    - IoU $= 4 / 28 \approx 0.14$.
+
+    The boxes are the same size and are shifted by half a side in each direction. Yet IoU is only 0.14.
+
+    <div class="table-wrap">
+
+    | Array | Shape | Meaning |
+    |---|---|---|
+    | `a`, `b` | `(N, 4)`, `(M, 4)` | two sets of xyxy boxes |
+    | top-left, bottom-right of each overlap | `(N, M, 2)` | element-wise max of the top-left corners, min of the bottom-right ones |
+    | intersection, union | `(N, M)` | areas for every pair |
+    | IoU | `(N, M)` | intersection / union |
+
+    </div>
+
+    Key points:
+
+    - **Clip at 0.** For boxes that do not overlap, right − left is negative. Use $\max(0, \cdot)$ for the width and the height. Otherwise two negative numbers multiply into a positive "overlap".
+    - **Guard the division.** Two zero-area boxes have a union of 0. Return 0, not NaN.
+    - **IoU does not depend on scale.** Double both boxes and the gap between them, and IoU stays the same.
+    - **But it is harsh on small objects.** Shift a 10 × 10 box by 1 pixel: intersection $9 \times 10 = 90$, union $100 + 100 - 90 = 110$, IoU $= 0.82$. Shift a 100 × 100 box by 1 pixel: $9900 / 10100 = 0.98$. The same pixel error costs a small box far more. This is one reason why scores on small objects are lower under strict thresholds.
+  ru: |
+    $$
+    \mathrm{IoU}(A,B)=\frac{|A\cap B|}{|A\cup B|}=\frac{|A\cap B|}{|A|+|B|-|A\cap B|}
+    $$
+
+    Словами: общая площадь, делённая на всю покрытую площадь. В объединении пересечение вычитается один раз, потому что оно посчитано и в $|A|$, и в $|B|$.
+
+    **Посчитаем.** $A = (0, 0, 4, 4)$ и $B = (2, 2, 6, 6)$ в формате xyxy.
+
+    - Углы пересечения: левый край $= \max(0, 2) = 2$, верхний $= \max(0, 2) = 2$, правый $= \min(4, 6) = 4$, нижний $= \min(4, 6) = 4$.
+    - Пересечение $= (4-2) \times (4-2) = 4$.
+    - Площадь каждого бокса $4 \times 4 = 16$. Объединение $= 16 + 16 - 4 = 28$.
+    - IoU $= 4 / 28 \approx 0.14$.
+
+    Боксы одного размера и сдвинуты на половину стороны по каждой оси. А IoU всего 0.14.
+
+    <div class="table-wrap">
+
+    | Массив | Размерность (shape) | Смысл |
+    |---|---|---|
+    | `a`, `b` | `(N, 4)`, `(M, 4)` | два набора боксов xyxy |
+    | левый верхний и правый нижний угол каждого пересечения | `(N, M, 2)` | поэлементный max левых верхних углов, min правых нижних |
+    | пересечение, объединение | `(N, M)` | площади для каждой пары |
+    | IoU | `(N, M)` | пересечение / объединение |
+
+    </div>
+
+    Главное:
+
+    - **Обрезайте нулём.** Если боксы не пересекаются, «правый край − левый край» отрицателен. Берите $\max(0, \cdot)$ для ширины и высоты. Иначе два отрицательных числа перемножатся в положительное «пересечение».
+    - **Защитите деление.** У двух боксов нулевой площади объединение равно 0. Верните 0, а не NaN.
+    - **IoU не зависит от масштаба.** Увеличьте вдвое оба бокса и расстояние между ними — IoU не изменится.
+    - **Но он суров к маленьким объектам.** Сдвиньте бокс 10 × 10 на 1 пиксель: пересечение $9 \times 10 = 90$, объединение $100 + 100 - 90 = 110$, IoU $= 0.82$. Сдвиньте бокс 100 × 100 на 1 пиксель: $9900 / 10100 = 0.98$. Одна и та же ошибка в пиксель стоит маленькому боксу намного дороже. Это одна из причин, почему на маленьких объектах метрики при строгих порогах ниже.
+
+h.nms: { en: "Greedy NMS", ru: "Жадный NMS" }
+nms.body:
+  en: |
+    **Why there are so many boxes.** A detector predicts a box at every cell of a grid, often at several scales. Take YOLOv8 with a 640 × 640 input. It predicts on three grids, with cells of 8, 16 and 32 pixels: $80^2 + 40^2 + 20^2 = 6400 + 1600 + 400 = 8400$ candidate boxes. Neighbouring cells see the same object, so each object gets several high-score boxes. Training makes this worse on purpose: several predictions are trained as positives for one object (this is called *one-to-many assignment*). It gives more training signal.
+
+    **The algorithm:**
+
+    1. Drop boxes with a score below a confidence threshold. This is a cheap first filter.
+    2. Sort the rest by score, from high to low.
+    3. Take the top box and keep it.
+    4. Compute the IoU of that box with every box still waiting. Remove those with IoU > threshold.
+    5. Repeat from step 3 until no boxes are waiting.
+
+    It is called *greedy* because it always trusts the highest score and never changes a decision.
+
+    **The IoU threshold is a trade-off.** Common defaults are between about 0.45 and 0.7.
+
+    - **Too low** (say 0.3): different objects that stand close, like people in a queue or cars in a car park, overlap by more than 0.3. They remove each other, and you lose real objects (lower recall).
+    - **Too high** (say 0.8): duplicates of one object often overlap by only 0.6–0.8, so they survive. You get two boxes on one object, and one of them is a false positive (lower precision).
+
+    **Per class or class-agnostic?**
+
+    - **Per class** (the usual default): a box can only remove boxes of the same class. A person on a bicycle keeps both boxes, even though they overlap a lot.
+    - **Class-agnostic:** all boxes compete, whatever the class. Use it when the model often gives one object two labels (car 0.8 and truck 0.7 on the same vehicle) and you want one answer. The price: overlapping objects of different classes can remove each other.
+  ru: |
+    **Откуда так много боксов.** Детектор предсказывает бокс в каждой клетке сетки, часто на нескольких масштабах. Возьмём YOLOv8 со входом 640 × 640. Он предсказывает на трёх сетках с клетками 8, 16 и 32 пикселя: $80^2 + 40^2 + 20^2 = 6400 + 1600 + 400 = 8400$ боксов-кандидатов. Соседние клетки видят один и тот же объект, поэтому у каждого объекта несколько боксов с высоким score. Обучение специально усиливает это: несколько предсказаний учатся как позитивы для одного объекта (это называется *one-to-many assignment*). Так модель получает больше сигнала при обучении.
+
+    **Алгоритм:**
+
+    1. Выбросить боксы со score ниже порога уверенности (confidence threshold). Это дешёвый первый фильтр.
+    2. Отсортировать остальные по score, от большего к меньшему.
+    3. Взять верхний бокс и оставить его.
+    4. Посчитать IoU этого бокса с каждым оставшимся. Убрать те, у которых IoU > порога.
+    5. Повторять с шага 3, пока боксы не кончатся.
+
+    Алгоритм называют *жадным* (greedy), потому что он всегда верит самому высокому score и никогда не пересматривает решение.
+
+    **Порог IoU — это компромисс (trade-off).** Типичные значения по умолчанию — примерно от 0.45 до 0.7.
+
+    - **Слишком низкий** (скажем, 0.3): разные объекты рядом, например люди в очереди или машины на парковке, перекрываются больше чем на 0.3. Они удаляют друг друга, и вы теряете настоящие объекты (падает recall).
+    - **Слишком высокий** (скажем, 0.8): дубли одного объекта часто перекрываются всего на 0.6–0.8, поэтому выживают. На одном объекте два бокса, и один из них — ложное срабатывание (false positive, падает precision).
+
+    **По классам или без учёта класса?**
+
+    - **По классам** (обычно по умолчанию): бокс может удалить только боксы своего класса. Человек на велосипеде сохраняет оба бокса, хотя они сильно перекрываются.
+    - **Без учёта класса (class-agnostic):** все боксы конкурируют, класс не важен. Подходит, когда модель часто даёт одному объекту две метки (car 0.8 и truck 0.7 на одной машине), а нужен один ответ. Цена: перекрывающиеся объекты разных классов могут удалить друг друга.
+
+nms.prod.teaser: { en: "library calls, the batched trick, cost and GPU kernels", ru: "библиотечные вызовы, batched-трюк, стоимость и GPU-ядра" }
+nms.prod.body:
+  en: |
+    NMS sits in the latency path of every detector that uses it. Its bugs look like model bugs.
+
+    - **Library calls.** `torchvision.ops.nms(boxes, scores, iou_threshold)` takes xyxy boxes, removes boxes with IoU > threshold, and returns kept indices sorted by score, highest first. `torchvision.ops.batched_nms(boxes, scores, idxs, iou_threshold)` does the same per class.
+    - **The batched (offset) trick.** Add class_id × (largest coordinate + 1) to every coordinate. Boxes of different classes now sit in separate regions and can never overlap. One NMS call then handles all classes at once, instead of a Python loop over classes. The trick assumes coordinates are not negative, so clip boxes to the image first (or use the full coordinate range as the step).
+    - **Cost.** Sorting is $O(N \log N)$. The IoU checks are up to $N^2/2$ in the worst case: when few boxes get removed, as in crowds or with a high threshold. Usually each kept box removes many others, so the real cost is much lower. Numbers: 8,400 unfiltered boxes give $8400 \times 8399 / 2 \approx 35$ million pairs. After a confidence filter that leaves 300 boxes, it is $300 \times 299 / 2 \approx 45{,}000$ pairs.
+    - **On the GPU.** Kernels compute the pairwise IoU in parallel, in blocks, and store the result as a bitmask (one bit per pair: "overlaps more than the threshold"). The final keep/remove pass is still sequential. Whether box *j* is removed depends on whether box *i* was kept. So NMS never parallelises perfectly. This is one reason people build NMS-free detectors.
+  ru: |
+    NMS стоит на пути latency у каждого детектора, который его использует. А его баги выглядят как баги модели.
+
+    - **Библиотечные вызовы.** `torchvision.ops.nms(boxes, scores, iou_threshold)` принимает боксы xyxy, удаляет боксы с IoU > порога и возвращает индексы оставленных боксов, от большего score к меньшему. `torchvision.ops.batched_nms(boxes, scores, idxs, iou_threshold)` делает то же внутри каждого класса.
+    - **Batched-трюк со сдвигом (offset).** Прибавьте к каждой координате class_id × (наибольшая координата + 1). Теперь боксы разных классов лежат в разных областях и не могут пересечься. Один вызов NMS обрабатывает все классы сразу, без цикла по классам на Python. Трюк предполагает, что координаты неотрицательные, поэтому сначала обрежьте боксы по границам картинки (или берите шаг по всему диапазону координат).
+    - **Стоимость.** Сортировка — $O(N \log N)$. Проверок IoU в худшем случае до $N^2/2$: когда удаляется мало боксов, например в толпе или при высоком пороге. Обычно каждый оставленный бокс убирает много других, и реальная стоимость намного ниже. В цифрах: 8400 боксов без фильтра дают $8400 \times 8399 / 2 \approx 35$ млн пар. После фильтра по уверенности, который оставил 300 боксов, — $300 \times 299 / 2 \approx 45\,000$ пар.
+    - **На GPU.** Ядра считают попарные IoU параллельно, блоками, и сохраняют результат как битовую маску (bitmask): один бит на пару, «перекрываются сильнее порога». Финальный проход «оставить / удалить» всё равно последовательный. Удалят ли бокс *j*, зависит от того, оставили ли бокс *i*. Поэтому NMS никогда не параллелится идеально. Это одна из причин, зачем делают детекторы без NMS.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    From scratch in numpy, boxes in xyxy:
+
+    ```python
+    import numpy as np
+
+    def iou_matrix(a, b):                                  # a: (N, 4), b: (M, 4)
+        lt = np.maximum(a[:, None, :2], b[None, :, :2])    # (N, M, 2) top-left of the overlap
+        rb = np.minimum(a[:, None, 2:], b[None, :, 2:])    # (N, M, 2) bottom-right
+        wh = np.clip(rb - lt, 0, None)                     # no overlap -> 0, not negative
+        inter = wh[..., 0] * wh[..., 1]
+        area = lambda x: (x[:, 2] - x[:, 0]) * (x[:, 3] - x[:, 1])
+        union = area(a)[:, None] + area(b)[None, :] - inter
+        return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+
+    def nms(boxes, scores, thr=0.5):
+        order = np.argsort(-scores, kind="stable")         # highest score first
+        keep = []
+        while order.size:
+            i, rest = order[0], order[1:]
+            keep.append(i)
+            ious = iou_matrix(boxes[i:i + 1], boxes[rest])[0]
+            order = rest[ious <= thr]                      # remove IoU > thr
+        return np.array(keep, dtype=np.int64)
+    ```
+
+    In PyTorch, use the library: `torchvision.ops.box_iou(a, b)`, `torchvision.ops.nms(boxes, scores, 0.5)`, `torchvision.ops.batched_nms(boxes, scores, labels, 0.5)`, and `torchvision.ops.box_convert(boxes, "cxcywh", "xyxy")` to change formats.
+  ru: |
+    С нуля на numpy, боксы в xyxy:
+
+    ```python
+    import numpy as np
+
+    def iou_matrix(a, b):                                  # a: (N, 4), b: (M, 4)
+        lt = np.maximum(a[:, None, :2], b[None, :, :2])    # (N, M, 2) левый верхний угол пересечения
+        rb = np.minimum(a[:, None, 2:], b[None, :, 2:])    # (N, M, 2) правый нижний угол
+        wh = np.clip(rb - lt, 0, None)                     # нет пересечения -> 0, а не минус
+        inter = wh[..., 0] * wh[..., 1]
+        area = lambda x: (x[:, 2] - x[:, 0]) * (x[:, 3] - x[:, 1])
+        union = area(a)[:, None] + area(b)[None, :] - inter
+        return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+
+    def nms(boxes, scores, thr=0.5):
+        order = np.argsort(-scores, kind="stable")         # сначала самый высокий score
+        keep = []
+        while order.size:
+            i, rest = order[0], order[1:]
+            keep.append(i)
+            ious = iou_matrix(boxes[i:i + 1], boxes[rest])[0]
+            order = rest[ious <= thr]                      # удаляем IoU > thr
+        return np.array(keep, dtype=np.int64)
+    ```
+
+    В PyTorch берите библиотеку: `torchvision.ops.box_iou(a, b)`, `torchvision.ops.nms(boxes, scores, 0.5)`, `torchvision.ops.batched_nms(boxes, scores, labels, 0.5)` и `torchvision.ops.box_convert(boxes, "cxcywh", "xyxy")` для смены формата.
+
+h.losses: { en: "IoU as a loss: GIoU, DIoU, CIoU", ru: "IoU как функция потерь: GIoU, DIoU, CIoU" }
+losses.intro:
+  en: |
+    A detector also needs a loss for box positions (*box regression*). The old way is an L1 or smooth-L1 loss on the four coordinates. But the metric is IoU, and L1 on raw coordinates ignores box size: a 5-pixel error costs the same on a 20-pixel box and on a 500-pixel box. IoU, on the other hand, drops a lot for the small box. So modern detectors add a loss built on IoU.
+  ru: |
+    Детектору нужна ещё функция потерь для положения боксов (*регрессия боксов*, box regression). Старый способ — L1 или smooth-L1 по четырём координатам. Но метрика — это IoU, а L1 по сырым координатам не учитывает размер бокса: ошибка в 5 пикселей стоит одинаково для бокса в 20 пикселей и в 500 пикселей. А IoU у маленького бокса при этом сильно падает. Поэтому современные детекторы добавляют лосс на основе IoU.
+losses.teaser: { en: "what each IoU loss fixes, with formulas", ru: "что исправляет каждый IoU-лосс, с формулами" }
+losses.body:
+  en: |
+    These losses change how fast boxes converge and how tight they get. Interviewers ask what problem each one fixes.
+
+    **IoU loss $= 1 - \mathrm{IoU}$.** It matches the metric and does not depend on scale. The problem: when the boxes do not overlap, IoU is 0 at any distance. The gradient is 0, so the model gets no hint which way to move the box.
+
+    **GIoU** (Generalized IoU, Rezatofighi et al., CVPR 2019):
+
+    $$
+    \mathrm{GIoU} = \mathrm{IoU} - \frac{|C| - |A \cup B|}{|C|}
+    $$
+
+    Here $C$ is the smallest box that holds both boxes. In words: subtract the share of $C$ that neither box covers. GIoU goes from −1 to 1. Far-apart boxes get a negative value, so the loss $1 - \mathrm{GIoU}$ still pulls them together. Weak spot: when one box is inside the other, $C$ is the outer box and GIoU equals IoU. Then there is no signal about where the inner box sits. In practice it also tends to grow the predicted box first, which makes training slower.
+
+    **DIoU** (Distance-IoU, Zheng et al., AAAI 2020):
+
+    $$
+    \mathrm{DIoU} = \mathrm{IoU} - \frac{\rho^2(b, b^{gt})}{c^2}
+    $$
+
+    $\rho$ is the distance between the two box centres, and $c$ is the diagonal of $C$. In words: also punish the distance between centres, measured relative to the size of $C$. It pulls the centres together directly. It converges faster and still works when one box contains the other.
+
+    **CIoU** (Complete-IoU, same paper) subtracts one more term, $\alpha v$:
+
+    $$
+    \mathrm{CIoU} = \mathrm{DIoU} - \alpha v, \qquad
+    v = \frac{4}{\pi^2}\left(\arctan\frac{w^{gt}}{h^{gt}} - \arctan\frac{w}{h}\right)^2, \qquad
+    \alpha = \frac{v}{(1 - \mathrm{IoU}) + v}
+    $$
+
+    $v$ measures how different the two aspect ratios are, and $\alpha$ weights it. So CIoU looks at three things: overlap, centre distance and shape. YOLOv4 trained with CIoU loss, and many later YOLO versions use it too.
+
+    In practice an IoU loss is usually combined with another box loss. DETR uses L1 + GIoU. **DIoU-NMS** uses DIoU instead of IoU inside NMS: two boxes whose centres are far apart are less likely to be the same object, so they are less likely to remove each other. YOLOv4 used it.
+  ru: |
+    От выбора лосса зависит, как быстро сходятся боксы и насколько они точные. На собеседовании спрашивают, какую проблему решает каждый вариант.
+
+    **IoU-лосс $= 1 - \mathrm{IoU}$.** Совпадает с метрикой и не зависит от масштаба. Проблема: если боксы не пересекаются, IoU равен 0 на любом расстоянии. Градиент равен 0, и модель не знает, куда двигать бокс.
+
+    **GIoU** (Generalized IoU, Rezatofighi et al., CVPR 2019):
+
+    $$
+    \mathrm{GIoU} = \mathrm{IoU} - \frac{|C| - |A \cup B|}{|C|}
+    $$
+
+    Здесь $C$ — наименьший бокс, в который помещаются оба. Словами: вычитаем долю $C$, которую не покрывает ни один бокс. GIoU — от −1 до 1. У далёких друг от друга боксов значение отрицательное, поэтому лосс $1 - \mathrm{GIoU}$ всё равно тянет их друг к другу. Слабое место: если один бокс внутри другого, $C$ совпадает с внешним боксом, и GIoU равен IoU. Тогда нет сигнала о том, где стоит внутренний бокс. На практике он ещё и сначала раздувает предсказанный бокс, поэтому обучение медленнее.
+
+    **DIoU** (Distance-IoU, Zheng et al., AAAI 2020):
+
+    $$
+    \mathrm{DIoU} = \mathrm{IoU} - \frac{\rho^2(b, b^{gt})}{c^2}
+    $$
+
+    $\rho$ — расстояние между центрами боксов, $c$ — диагональ $C$. Словами: штрафуем ещё и расстояние между центрами относительно размера $C$. Лосс напрямую стягивает центры. Сходится быстрее и работает, когда один бокс внутри другого.
+
+    **CIoU** (Complete-IoU, та же статья) вычитает ещё один член, $\alpha v$:
+
+    $$
+    \mathrm{CIoU} = \mathrm{DIoU} - \alpha v, \qquad
+    v = \frac{4}{\pi^2}\left(\arctan\frac{w^{gt}}{h^{gt}} - \arctan\frac{w}{h}\right)^2, \qquad
+    \alpha = \frac{v}{(1 - \mathrm{IoU}) + v}
+    $$
+
+    $v$ измеряет, насколько различаются пропорции (aspect ratio) боксов, а $\alpha$ задаёт его вес. Итого CIoU смотрит на три вещи: перекрытие, расстояние между центрами и форму. YOLOv4 обучался с CIoU-лоссом, и многие следующие версии YOLO тоже его используют.
+
+    На практике IoU-лосс обычно сочетают с другим лоссом для боксов. DETR использует L1 + GIoU. **DIoU-NMS** использует DIoU вместо IoU внутри NMS: боксы с далёкими центрами реже оказываются одним объектом, поэтому реже удаляют друг друга. Его использовал YOLOv4.
+
+h.soft: { en: "Soft-NMS, crowds and two thresholds", ru: "Soft-NMS, толпы и два порога" }
+soft.teaser: { en: "Soft-NMS, crowded scenes, confidence threshold vs NMS threshold", ru: "Soft-NMS, плотные сцены, порог уверенности против порога NMS" }
+soft.body:
+  en: |
+    Greedy NMS makes one hard cut. In crowds it removes real objects, and Soft-NMS is the classic fix.
+
+    - **The idea** (Bodla et al., ICCV 2017): do not delete an overlapping box, lower its score instead. Linear version: $s \leftarrow s \cdot (1 - \mathrm{IoU})$ when IoU > threshold. Gaussian version: $s \leftarrow s \cdot e^{-\mathrm{IoU}^2/\sigma}$ for every overlapping box. The next pick uses the new scores. At the end, drop boxes below a score threshold.
+    - **Why it helps.** A real neighbour, such as a second person with IoU 0.4, keeps most of its score: $0.88 \times (1 - 0.4) \approx 0.53$. A duplicate with IoU 0.9 drops to almost nothing: $0.88 \times 0.1 \approx 0.09$. Try it in the stepper above at threshold 0.2.
+    - **Gain and cost.** The paper reports roughly +1 to +2 AP on COCO for the detectors of that time, with no retraining. The cost: every box goes through the loop, and you need one more threshold. The worst case is still $O(N^2)$.
+    - **Crowds and occlusion.** In a queue, boxes of different people can overlap with IoU above 0.5. Then any IoU threshold trades lost people against duplicates. Options: Soft-NMS; a higher IoU threshold plus a higher confidence threshold; detecting the visible part (for example heads), which overlaps less; or an NMS-free detector. Datasets such as CrowdHuman test exactly this case.
+
+    **Confidence threshold vs NMS threshold.** Two knobs act on the same output.
+
+    - The confidence threshold runs first. It removes low-score boxes, so NMS gets fewer candidates and runs faster.
+    - A duplicate that survives NMS usually has a lower score than the box it copies. Raising the confidence threshold often hides it. So "duplicates" can be fixed with either knob. Tune both together on validation data, with a small grid search on your target metric.
+    - **For mAP, evaluate with a very low confidence threshold** (such as 0.001). AP adds up the whole precision–recall curve. A cut at 0.5 throws away the low-score end of the curve and lowers mAP. Pick the product operating point (for example, precision ≥ 0.9) as a separate step.
+  ru: |
+    Жадный NMS делает один жёсткий срез. В толпе он удаляет настоящие объекты, и классическое решение — Soft-NMS.
+
+    - **Идея** (Bodla et al., ICCV 2017): не удалять перекрывающийся бокс, а снижать его score. Линейный вариант: $s \leftarrow s \cdot (1 - \mathrm{IoU})$, если IoU > порога. Гауссов вариант: $s \leftarrow s \cdot e^{-\mathrm{IoU}^2/\sigma}$ для каждого перекрывающегося бокса. Следующий выбор идёт уже по новым score. В конце выбрасываем боксы со score ниже порога.
+    - **Почему помогает.** Настоящий сосед, например второй человек с IoU 0.4, сохраняет большую часть score: $0.88 \times (1 - 0.4) \approx 0.53$. Дубль с IoU 0.9 падает почти до нуля: $0.88 \times 0.1 \approx 0.09$. Попробуйте в визуализации выше на пороге 0.2.
+    - **Выигрыш и цена.** Авторы сообщают примерно +1…+2 AP на COCO для детекторов того времени, без переобучения. Цена: каждый бокс проходит через цикл, и нужен ещё один порог. Худший случай по-прежнему $O(N^2)$.
+    - **Толпа и перекрытия (occlusion).** В очереди боксы разных людей могут перекрываться с IoU выше 0.5. Тогда любой порог IoU — это выбор между потерянными людьми и дублями. Варианты: Soft-NMS; выше порог IoU плюс выше порог уверенности; детектировать видимую часть (например, головы), она перекрывается меньше; или детектор без NMS. Датасеты вроде CrowdHuman проверяют именно этот случай.
+
+    **Порог уверенности против порога NMS.** Две ручки действуют на один и тот же выход.
+
+    - Порог уверенности работает первым. Он убирает боксы с низким score, поэтому NMS получает меньше кандидатов и работает быстрее.
+    - Дубль, переживший NMS, обычно имеет score ниже, чем бокс, который он повторяет. Повышение порога уверенности часто его скрывает. Значит, «дубли» можно чинить любой из двух ручек. Настраивайте их вместе на валидации, небольшим перебором по сетке (grid search) под целевую метрику.
+    - **Для mAP оценивайте с очень низким порогом уверенности** (например, 0.001). AP складывает всю кривую precision–recall. Срез на 0.5 выбрасывает её хвост с низкими score и занижает mAP. Рабочую точку для продукта (например, precision ≥ 0.9) выбирайте отдельным шагом.
+
+h.debug: { en: "Debugging duplicate and missing boxes", ru: "Отладка дублей и пропусков" }
+debug.teaser: { en: "a checklist for “two boxes on one car” and “it misses people in crowds”", ru: "чек-лист для «два бокса на одной машине» и «пропускает людей в толпе»" }
+debug.body:
+  en: |
+    "The model shows two boxes on one car" is a common production ticket. Most causes are not in the model weights.
+
+    **Duplicate boxes on one object.** Check in this order:
+
+    1. **Two labels on one object** (car 0.8 and truck 0.7). Per-class NMS cannot merge them. Check: count overlapping pairs with IoU > 0.7 and different classes. Fix: class-agnostic NMS, or merge classes that the model confuses.
+    2. **Wrong box format going into NMS** (xywh or cxcywh passed as xyxy). IoU is wrong, so true duplicates do not overlap "enough". Check: assert that x2 > x1 and y2 > y1 before NMS, and draw the boxes.
+    3. **The IoU threshold is too high** for this model. Check: for each kept box, find the IoU with its nearest kept neighbour of the same class. A bump at 0.5–0.7 means duplicates.
+    4. **Merged outputs without a final NMS.** Test-time augmentation (flips, scales), several models, or tiles of a large image each run their own NMS, but nobody runs it on the merged set. Fix: run NMS (or box fusion) after merging.
+    5. **Video:** a box that jumps between two positions from frame to frame is often a tracking problem, not NMS.
+
+    **Missing objects:**
+
+    1. **Crowds:** real neighbours overlap more than the threshold. Check: look at misses that sit next to a detected object of the same class. Fix: a higher threshold, or Soft-NMS.
+    2. **Too few candidates:** a top-k filter before NMS, or the cap on detections per image (often 100 or 300), is too small for crowded images. COCO evaluation also counts only the top 100 boxes per image.
+    3. **The confidence threshold is too high for rare classes.** Their scores are often lower. Use per-class thresholds.
+    4. **Class-agnostic NMS** removes a different-class object (the rider removes the bicycle).
+    5. **Coordinate bugs after resize or padding.** The box is visible on the image but sits a few pixels off, so it fails the IoU match in evaluation and counts as a miss.
+  ru: |
+    «Модель рисует два бокса на одной машине» — частый тикет из продакшена. Чаще всего причина не в весах модели.
+
+    **Дубли на одном объекте.** Проверяйте в таком порядке:
+
+    1. **Две метки на одном объекте** (car 0.8 и truck 0.7). NMS по классам не может их слить. Проверка: посчитайте пары с IoU > 0.7 и разными классами. Исправление: NMS без учёта класса или объединить классы, которые модель путает.
+    2. **В NMS приходит не тот формат** (xywh или cxcywh вместо xyxy). IoU считается неверно, и настоящие дубли перекрываются «недостаточно». Проверка: assert, что x2 > x1 и y2 > y1 перед NMS, и нарисуйте боксы.
+    3. **Порог IoU слишком высокий** для этой модели. Проверка: для каждого оставленного бокса найдите IoU с ближайшим оставленным соседом того же класса. Горб на 0.5–0.7 означает дубли.
+    4. **Выходы слили без финального NMS.** Аугментации на инференсе (test-time augmentation: отражения, масштабы), несколько моделей или тайлы большой картинки — у каждого источника свой NMS, но на объединённом наборе его никто не запускает. Исправление: NMS (или слияние боксов, box fusion) после объединения.
+    5. **Видео:** бокс, который прыгает между двумя положениями от кадра к кадру, — часто проблема трекинга, а не NMS.
+
+    **Пропущенные объекты:**
+
+    1. **Толпа:** настоящие соседи перекрываются сильнее порога. Проверка: посмотрите на пропуски рядом с найденным объектом того же класса. Исправление: выше порог или Soft-NMS.
+    2. **Слишком мало кандидатов:** top-k фильтр перед NMS или лимит детекций на картинку (часто 100 или 300) мал для плотных сцен. Оценка COCO тоже учитывает только 100 лучших боксов на картинку.
+    3. **Порог уверенности слишком высок для редких классов.** У них score часто ниже. Используйте пороги по классам.
+    4. **NMS без учёта класса** удаляет объект другого класса (велосипедист удаляет велосипед).
+    5. **Баги координат после ресайза или паддинга.** Бокс на картинке виден, но сдвинут на несколько пикселей. Он не проходит сопоставление по IoU в оценке и считается пропуском.
+
+h.eval: { en: "IoU thresholds in evaluation (mAP)", ru: "Пороги IoU в оценке качества (mAP)" }
+eval.body:
+  en: |
+    To compute mAP, each prediction is marked as correct (a *true positive*, TP) or wrong (a *false positive*, FP). For one class:
+
+    1. Sort all predictions of the class by score, from high to low.
+    2. For each prediction, find the true box of the same class with the highest IoU that is not matched yet.
+    3. If that IoU clears the IoU threshold, the prediction is a TP, and that true box is now taken. Otherwise it is an FP. A second box on an already matched object is an FP. **This is why duplicates hurt mAP.**
+    4. Walk down the list. At each step compute precision (the share of predictions so far that are correct) and recall (the share of true objects found so far). The area under this precision–recall curve is the AP for the class. **mAP** is the mean AP over classes.
+
+    Two standard settings:
+
+    - **Pascal VOC:** one IoU threshold, 0.5. Written as mAP@0.5 or AP50.
+    - **COCO:** AP averaged over 10 IoU thresholds: 0.50, 0.55, …, 0.95. Written as mAP@[0.5:0.95] or just "AP". A prediction with IoU 0.6 passes only 3 of the 10 thresholds (0.50, 0.55, 0.60). So COCO AP rewards tight boxes. COCO also reports AP50, AP75, and AP for small (area under 32² pixels), medium (32² to 96²) and large (over 96²) objects.
+  ru: |
+    Чтобы посчитать mAP, каждое предсказание помечают как верное (*true positive*, TP) или неверное (*false positive*, FP). Для одного класса:
+
+    1. Отсортировать все предсказания класса по score, от большего к меньшему.
+    2. Для каждого предсказания найти ещё не занятый истинный бокс того же класса с наибольшим IoU.
+    3. Если этот IoU проходит порог, предсказание — TP, и истинный бокс теперь занят. Иначе — FP. Второй бокс на уже найденном объекте — это FP. **Поэтому дубли снижают mAP.**
+    4. Идём вниз по списку. На каждом шаге считаем precision (доля верных среди предсказаний до этого места) и recall (доля найденных истинных объектов). Площадь под кривой precision–recall — это AP для класса. **mAP** — среднее AP по классам.
+
+    Два стандартных варианта:
+
+    - **Pascal VOC:** один порог IoU, 0.5. Пишут mAP@0.5 или AP50.
+    - **COCO:** AP усредняется по 10 порогам IoU: 0.50, 0.55, …, 0.95. Пишут mAP@[0.5:0.95] или просто «AP». Предсказание с IoU 0.6 проходит только 3 порога из 10 (0.50, 0.55, 0.60). Поэтому COCO AP награждает точные боксы. COCO также показывает AP50, AP75 и AP для маленьких (площадь меньше 32² пикселей), средних (от 32² до 96²) и больших (больше 96²) объектов.
+
+eval.lead.teaser: { en: "an evaluation plan for a production detector, and per-class thresholds", ru: "план оценки детектора для продакшена и пороги по классам" }
+eval.lead.body:
+  en: |
+    mAP helps you pick a model. It does not tell you whether the product works. A Lead designs the evaluation that does.
+
+    1. **Start from the product decision.** Counting people needs recall at IoU 0.5. A robot arm that grasps objects needs tight boxes, so watch AP75. A safety alert needs high recall for one class at a fixed number of false alarms per hour. Write the goal as a number: "recall ≥ 95% for *person* at precision ≥ 90%".
+    2. **Slices.** Report per class and per slice: object size (COCO small / medium / large), crowd density, occlusion, lighting, camera, site. An average can hide the fact that small objects at night fail.
+    3. **An operating point per class.** On the validation precision–recall curve of each class, pick the confidence threshold that meets the precision goal (or gives the best F1). Rare classes have few examples, so their threshold is noisy. Report a confidence interval, or fall back to a shared threshold. Re-check thresholds after every retrain, because score distributions shift.
+    4. **NMS settings are part of the model.** Tune the IoU threshold and the per-class / class-agnostic choice on validation, together with the confidence thresholds. Crowded classes may need a higher IoU threshold. Version these settings with the model weights.
+    5. **Latency on the target device, end to end:** pre-processing, model, NMS, post-processing. Report p95 and p99, and test on the most crowded frames, because NMS time grows with the number of boxes.
+    6. **Online.** Start in shadow mode: run next to the old model and compare outputs. Then do an A/B test or a staged rollout. Send a sample of outputs to human review every week, and add every production failure to a regression set.
+    7. **Labels.** Check how consistent the annotations are. If annotators draw box edges a few pixels differently, this alone limits AP75 on small objects.
+  ru: |
+    mAP помогает выбрать модель. Но он не говорит, работает ли продукт. Lead проектирует оценку, которая это показывает.
+
+    1. **Начните с продуктового решения.** Для подсчёта людей нужен recall при IoU 0.5. Роборуке, которая берёт предметы, нужны точные боксы — смотрите на AP75. Тревоге безопасности нужен высокий recall по одному классу при фиксированном числе ложных тревог в час. Запишите цель числом: «recall ≥ 95% для *person* при precision ≥ 90%».
+    2. **Срезы (slices).** Показывайте метрики по классам и по срезам: размер объекта (COCO small / medium / large), плотность толпы, перекрытия, освещение, камера, площадка. Среднее может скрыть, что маленькие объекты ночью не находятся.
+    3. **Рабочая точка для каждого класса.** По кривой precision–recall класса на валидации выберите порог уверенности, который даёт нужную precision (или лучший F1). У редких классов мало примеров, и их порог шумный. Указывайте доверительный интервал или берите общий порог. Перепроверяйте пороги после каждого переобучения: распределение score сдвигается.
+    4. **Настройки NMS — часть модели.** Подбирайте порог IoU и выбор «по классам / без учёта класса» на валидации вместе с порогами уверенности. Классам, которые встречаются толпой, может понадобиться порог IoU повыше. Версионируйте эти настройки вместе с весами модели.
+    5. **Latency на целевом устройстве, целиком:** препроцессинг, модель, NMS, постпроцессинг. Показывайте p95 и p99 и проверяйте на самых плотных кадрах: время NMS растёт с числом боксов.
+    6. **Онлайн.** Сначала shadow mode: новая модель работает рядом со старой, сравниваем выходы. Потом A/B-тест или постепенная выкатка. Каждую неделю отправляйте выборку выходов на ручную проверку и добавляйте каждую ошибку из продакшена в регрессионный набор.
+    7. **Разметка.** Проверьте, насколько согласована разметка. Если разметчики проводят края боксов по-разному на несколько пикселей, одно это ограничивает AP75 на маленьких объектах.
+
+h.nmsfree: { en: "Beyond NMS: end-to-end detectors and edge budgets", ru: "Без NMS: end-to-end детекторы и бюджет на edge" }
+nmsfree.teaser: { en: "how DETR and later detectors avoid NMS, and when to switch", ru: "как DETR и более новые детекторы обходятся без NMS и когда на них переходить" }
+nmsfree.body:
+  en: |
+    NMS is a hand-tuned, sequential step outside the network. End-to-end detectors remove it. A Lead should know what that buys and what it costs.
+
+    - **Why NMS is needed at all.** Training assigns several predictions to one object (one-to-many). The model is rewarded for producing duplicates, so something has to remove them afterwards.
+    - **DETR** (Carion et al., ECCV 2020) changes the training instead. It predicts a fixed set of 100 boxes, one per learned *object query*. During training, the **Hungarian algorithm** finds the best one-to-one matching between predictions and true objects. The matching cost combines the class probability with the L1 and GIoU box losses. Each object is matched to exactly one prediction, and all other predictions must say "no object". Now a duplicate is punished as an error, so the model learns not to produce duplicates, and there is nothing for NMS to do. Self-attention between the queries lets them "agree" who takes which object.
+    - **The price of the original DETR:** slow training (500 epochs on COCO in the paper) and weaker results on small objects. Later work, starting with Deformable DETR, fixed much of this. **RT-DETR** (Baidu, 2023) is a real-time DETR without NMS.
+    - **YOLOv10** (2024) brought NMS-free inference to the YOLO family. It trains two heads: a one-to-many head for rich training signal and a one-to-one head. At inference it uses only the one-to-one head, so no NMS is needed.
+    - **The decision.** NMS-free gives a fixed, simple post-processing step and one less threshold to tune. This helps deployment: export to ONNX or TensorRT, edge devices, steady latency. But check accuracy on your own data, crowded scenes and training cost. A well-tuned detector with NMS is still a valid and often cheaper choice.
+  ru: |
+    NMS — это настраиваемый вручную последовательный шаг вне сети. End-to-end детекторы его убирают. Lead должен понимать, что это даёт и чего стоит.
+
+    - **Зачем вообще нужен NMS.** При обучении одному объекту назначают несколько предсказаний (one-to-many). Модель поощряют за дубли, поэтому кто-то должен убрать их после.
+    - **DETR** (Carion et al., ECCV 2020) меняет само обучение. Он предсказывает фиксированный набор из 100 боксов, по одному на обучаемый *object query*. При обучении **венгерский алгоритм (Hungarian algorithm)** находит лучшее сопоставление один-к-одному между предсказаниями и истинными объектами. Стоимость сопоставления складывается из вероятности класса и лоссов L1 и GIoU для боксов. Каждому объекту достаётся ровно одно предсказание, а все остальные должны ответить «нет объекта». Теперь дубль наказывается как ошибка, модель учится их не выдавать, и NMS нечего делать. Self-attention между queries позволяет им «договориться», кто какой объект берёт.
+    - **Цена исходного DETR:** медленное обучение (500 эпох на COCO в статье) и слабее результаты на маленьких объектах. Следующие работы, начиная с Deformable DETR, во многом это исправили. **RT-DETR** (Baidu, 2023) — DETR реального времени без NMS.
+    - **YOLOv10** (2024) принёс инференс без NMS в семейство YOLO. Он обучает две головы: one-to-many для богатого сигнала при обучении и one-to-one. На инференсе используется только голова one-to-one, и NMS не нужен.
+    - **Решение.** Без NMS постпроцессинг фиксированный и простой, и на один порог меньше. Это помогает при деплое: экспорт в ONNX или TensorRT, edge-устройства, стабильная latency. Но проверьте качество на своих данных, плотные сцены и стоимость обучения. Хорошо настроенный детектор с NMS — по-прежнему нормальный и часто более дешёвый выбор.
+
+edge.teaser: { en: "the latency budget on an edge device: NMS cost and how to bound it", ru: "бюджет latency на edge-устройстве: стоимость NMS и как её ограничить" }
+edge.body:
+  en: |
+    On a phone or an embedded board, NMS can take a real share of the frame time. Worse, its time changes with the scene.
+
+    - **Numbers.** A 640 × 640 input with grids of 8, 16 and 32 pixels gives 8,400 candidates. If each box may carry any of the 80 COCO classes as a separate candidate (*multi-label*), that is up to $8400 \times 80 = 672{,}000$ candidates before filtering. The worst case of NMS is quadratic: 8,400 boxes give about 35 million pairs. At 30 FPS the whole frame has $1000 / 30 \approx 33$ ms.
+    - **Bound the cost:**
+      1. Filter by confidence first. It is cheap and linear.
+      2. Keep only the top k boxes by score before NMS (for example, k = 1,000). Now there are at most $1000 \times 999 / 2 \approx 500{,}000$ pairs.
+      3. Cap the output (max detections, often 100–300).
+      4. Run NMS where it is fast: inside the exported graph (ONNX has a `NonMaxSuppression` op, and TensorRT has NMS plugins), or on the CPU if the accelerator does not support it. Measure the cost of copying the boxes.
+      5. Measure on the worst frames (crowds), not on average. Report p99.
+    - **Or remove it.** With an NMS-free model, post-processing is a fixed top-k with constant time.
+    - **Decide with three numbers:** accuracy on your classes, p99 latency on the device, and the engineering cost of switching (export, quantisation support, retraining). Compare the current model with tuned top-k NMS against an NMS-free model.
+  ru: |
+    На телефоне или встраиваемой плате NMS может занимать заметную часть времени кадра. Хуже того, это время меняется от сцены к сцене.
+
+    - **Цифры.** Вход 640 × 640 с сетками 8, 16 и 32 пикселя даёт 8400 кандидатов. Если каждый бокс может нести любой из 80 классов COCO как отдельный кандидат (*multi-label*), это до $8400 \times 80 = 672\,000$ кандидатов до фильтрации. Худший случай NMS квадратичный: 8400 боксов — около 35 млн пар. При 30 FPS на весь кадр есть $1000 / 30 \approx 33$ мс.
+    - **Ограничьте стоимость:**
+      1. Сначала фильтр по уверенности. Он дешёвый и линейный.
+      2. Перед NMS оставьте только top-k боксов по score (например, k = 1000). Теперь пар не больше $1000 \times 999 / 2 \approx 500\,000$.
+      3. Ограничьте выход (max detections, часто 100–300).
+      4. Запускайте NMS там, где он быстрый: внутри экспортированного графа (в ONNX есть операция `NonMaxSuppression`, в TensorRT — NMS-плагины) или на CPU, если ускоритель его не поддерживает. Измерьте стоимость копирования боксов.
+      5. Меряйте на худших кадрах (толпа), а не в среднем. Показывайте p99.
+    - **Или уберите его.** У модели без NMS постпроцессинг — фиксированный top-k с постоянным временем.
+    - **Решайте по трём числам:** качество на ваших классах, p99 latency на устройстве и инженерная стоимость перехода (экспорт, поддержка квантизации, переобучение). Сравните текущую модель с настроенным top-k NMS и модель без NMS.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "IoU 0.5 means the boxes overlap by half." Two equal boxes shifted by a third of their width already give IoU 0.5: $(6-2)/(6+2) = 0.5$.
+    - Not clipping the overlap width and height at 0. Two disjoint boxes then get a positive "intersection" from two negative numbers.
+    - "NMS removes boxes with IoU below the threshold." It removes boxes whose IoU with a better kept box is *above* the threshold.
+    - "A higher NMS threshold means stricter NMS." A higher threshold removes *fewer* boxes, so more duplicates survive.
+    - Mixing xywh and xyxy, or normalised and pixel coordinates. Nothing crashes, but IoU and mAP quietly drop to near 0.
+    - "Per-class NMS removes all duplicates." It cannot merge one object predicted with two labels. Class-agnostic NMS can, but then different-class objects that overlap remove each other.
+    - Computing mAP with a high confidence threshold such as 0.5. It cuts the precision–recall curve and lowers mAP. Evaluate with about 0.001.
+  ru: |
+    - «IoU 0.5 значит, что боксы перекрываются наполовину». Два одинаковых бокса, сдвинутых всего на треть ширины, уже дают IoU 0.5: $(6-2)/(6+2) = 0.5$.
+    - Не обрезать ширину и высоту пересечения нулём. Тогда у двух непересекающихся боксов получается положительное «пересечение» из двух отрицательных чисел.
+    - «NMS удаляет боксы с IoU ниже порога». Он удаляет боксы, у которых IoU с лучшим оставленным боксом *выше* порога.
+    - «Чем выше порог NMS, тем строже NMS». Более высокий порог удаляет *меньше* боксов, и дублей остаётся больше.
+    - Смешать xywh и xyxy или нормированные координаты и пиксели. Ничего не падает, но IoU и mAP тихо проваливаются почти до 0.
+    - «NMS по классам убирает все дубли». Он не сольёт один объект с двумя метками. NMS без учёта класса сольёт, но тогда перекрывающиеся объекты разных классов удаляют друг друга.
+    - Считать mAP с высоким порогом уверенности, например 0.5. Это обрезает кривую precision–recall и занижает mAP. Оценивайте с порогом около 0.001.
