@@ -11,6 +11,8 @@ export const VIZ = [
   "AttentionStepper",
   "ScalingViz",
   "AttentionCostCalc",
+  "KVCacheStepper",
+  "KVMemoryCalc",
 ] as const;
 
 export type Block =
