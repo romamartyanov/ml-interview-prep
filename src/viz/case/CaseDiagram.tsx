@@ -1,8 +1,9 @@
 import { useReducedMotion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-// Architecture diagram for a system-design case. Nodes sit on a 100 × 60 grid (scaled ×10 here).
-// The stage being read (tracked by scrolling, or picked by clicking) highlights its nodes.
+// Architecture diagram for a system-design case. Nodes sit on a 100 × 64 grid (scaled ×10 here).
+// Overview mode (top of the page): stage buttons highlight a stage's parts and jump to its section.
+// Fixed mode (inside each stage section, rendered statically): only that stage's parts are highlighted.
 
 export interface Diagram {
   lanes: { id: string; y: number; h: number }[];
@@ -15,6 +16,8 @@ interface Props {
   /** node.<id> and lane.<id> labels ("\n" = line break) and stage.<id> titles */
   labels: Record<string, string>;
   t: Record<string, string>; // ui.yaml "case." strings
+  /** Render a small, non-interactive copy with this stage highlighted. */
+  fixed?: string;
 }
 
 const S = 10; // grid → SVG units
@@ -31,30 +34,10 @@ function clip(cx: number, cy: number, tx: number, ty: number, w: number, h: numb
   return [cx + dx * k, cy + dy * k];
 }
 
-export default function CaseDiagram({ diagram, stages, labels, t }: Props) {
+export default function CaseDiagram({ diagram, stages, labels, t, fixed }: Props) {
   const reduce = useReducedMotion();
-  const [active, setActive] = useState(stages[0].id);
+  const [active, setActive] = useState(fixed ?? stages[0].id);
 
-  // Follow the stage being read: the last section whose top has passed 45% of the screen height.
-  useEffect(() => {
-    // Cheap (7 rect reads), so it runs on every scroll event without throttling.
-    const update = () => {
-      const line = window.innerHeight * 0.45;
-      let current = stages[0].id;
-      for (const st of stages) {
-        const el = document.getElementById(`stage-${st.id}`);
-        if (el && el.getBoundingClientRect().top < line) current = st.id;
-      }
-      setActive(current);
-    };
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    update();
-    return () => {
-      window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-    };
-  }, [stages]);
 
   const lit = new Set(stages.find((s) => s.id === active)?.nodes ?? []);
   const byId = new Map(diagram.nodes.map((n) => [n.id, n]));
@@ -68,24 +51,25 @@ export default function CaseDiagram({ diagram, stages, labels, t }: Props) {
   };
   // Plain CSS transitions: motion cannot interpolate CSS-variable colours on SVG attributes.
   const tr = reduce ? "none" : "fill .3s, stroke .3s, opacity .3s";
+  const mid = fixed ?? "overview"; // unique marker ids per diagram on the page
 
   return (
-    <div className="viz card case-diagram">
-      <p className="viz-title" style={{ marginBottom: 6 }}>{t["diagram_title"]}</p>
-      <div className="controls" role="group" aria-label={t["stages_aria"]} style={{ margin: "4px 0 8px" }}>
+    <div className={fixed ? "case-mini" : "viz card case-diagram"}>
+      {!fixed && <p className="viz-title" style={{ marginBottom: 6 }}>{t["diagram_title"]}</p>}
+      {!fixed && <div className="controls" role="group" aria-label={t["stages_aria"]} style={{ margin: "4px 0 8px" }}>
         {stages.map((s, i) => (
           <button key={s.id} className="btn" onClick={() => go(s.id)} aria-pressed={active === s.id}
             style={active === s.id ? { background: "var(--accent)", color: "white", borderColor: "var(--accent)", padding: "3px 10px", fontSize: 13 } : { padding: "3px 10px", fontSize: 13 }}>
             {i + 1}. {labels[`stage.${s.id}`]}
           </button>
         ))}
-      </div>
-      <svg viewBox="0 0 1000 640" width="100%" role="img" aria-label={t["diagram_aria"]} style={{ display: "block", maxHeight: 360 }}>
+      </div>}
+      <svg viewBox="0 0 1000 640" width="100%" role="img" aria-label={t["diagram_aria"]} style={{ display: "block", maxHeight: fixed ? 230 : 360 }}>
         <defs>
-          <marker id="case-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <marker id={`case-arrow-${mid}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)" />
           </marker>
-          <marker id="case-arrow-lit" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <marker id={`case-arrow-lit-${mid}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)" />
           </marker>
         </defs>
@@ -103,7 +87,7 @@ export default function CaseDiagram({ diagram, stages, labels, t }: Props) {
           return (
             <line key={`${a}-${b}`} x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth={on ? 3 : 2}
               style={{ stroke: on ? "var(--accent)" : "var(--muted)", opacity: on ? 1 : 0.45, transition: tr }}
-              markerEnd={on ? "url(#case-arrow-lit)" : "url(#case-arrow)"} />
+              markerEnd={on ? `url(#case-arrow-lit-${mid})` : `url(#case-arrow-${mid})`} />
           );
         })}
         {diagram.nodes.map((n) => {
@@ -123,7 +107,7 @@ export default function CaseDiagram({ diagram, stages, labels, t }: Props) {
           );
         })}
       </svg>
-      <p className="viz-sub" style={{ margin: "6px 0 0" }}>{t["diagram_hint"]}</p>
+      {!fixed && <p className="viz-sub" style={{ margin: "6px 0 0" }}>{t["diagram_hint"]}</p>}
     </div>
   );
 }
