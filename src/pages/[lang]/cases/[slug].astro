@@ -1,0 +1,74 @@
+---
+import { getCollection } from "astro:content";
+import Base from "../../../layouts/Base.astro";
+import Level from "../../../components/Level.astro";
+import GoDeeper from "../../../components/GoDeeper.astro";
+import CaseDiagram from "../../../viz/case/CaseDiagram.tsx";
+import { bundle, hasKey, t as tt, tl, useT } from "../../../i18n";
+import { LOCALES, type Locale } from "../../../i18n/locales";
+import { md, mdInline } from "../../../lib/markdown";
+
+export async function getStaticPaths() {
+  const cases = await getCollection("cases");
+  return LOCALES.flatMap((lang) => cases.map((c) => ({ params: { lang, slug: c.id }, props: { entry: c } })));
+}
+const { entry } = Astro.props;
+const lang = Astro.params.lang as Locale;
+const { t } = useT(lang, "ui");
+const ns = `cases/${entry.id}`;
+const c = (k: string) => tt(lang, ns, k);
+const d = entry.data;
+const totalMin = d.stages.reduce((a, s) => a + s.min, 0);
+const stages = await Promise.all(d.stages.map(async (s, i) => ({
+  ...s, n: i + 1,
+  title: c(`stage.${s.id}.title`),
+  body: await md(c(`stage.${s.id}.body`)),
+  senior: hasKey(ns, `stage.${s.id}.senior`) ? await md(c(`stage.${s.id}.senior`)) : "",
+  lead: hasKey(ns, `stage.${s.id}.lead`) ? await md(c(`stage.${s.id}.lead`)) : "",
+  asks: hasKey(ns, `stage.${s.id}.asks`) ? await Promise.all(tl(lang, ns, `stage.${s.id}.asks`).map(mdInline)) : [],
+  flags: hasKey(ns, `stage.${s.id}.redflags`) ? await Promise.all(tl(lang, ns, `stage.${s.id}.redflags`).map(mdInline)) : [],
+})));
+// Diagram labels: node.*, lane.* from the case table, plus short stage titles for the chips.
+const labels: Record<string, string> = {};
+for (const [k, v] of Object.entries(bundle(lang, ns, "lane."))) labels[`lane.${k}`] = v;
+for (const [k, v] of Object.entries(bundle(lang, ns, "node."))) labels[`node.${k}`] = v;
+for (const s of stages) labels[`stage.${s.id}`] = s.title;
+const prompt = await md(c("prompt"));
+---
+<Base lang={lang} title={c("title")} description={c("summary")}>
+  <article class="prose" data-pagefind-body>
+    <p class="qa-count" style="margin:0 0 4px">{t("case.label")} · {t("case.total", { n: stages.length, min: totalMin })}</p>
+    <h1>{c("title")}</h1>
+    <p class="lede">{c("summary")}</p>
+    <div class="callout" set:html={prompt} />
+
+    <CaseDiagram client:load diagram={d.diagram} stages={d.stages.map((s) => ({ id: s.id, nodes: s.nodes }))} labels={labels} t={bundle(lang, "ui", "case.")} />
+
+    {stages.map((s) => (
+      <section id={`stage-${s.id}`} data-stage={s.id} class="case-stage">
+        <h2>{t("case.stage", { n: s.n })} · {s.title} <span class="badge type" style="vertical-align:4px">{t("case.minutes", { n: s.min })}</span></h2>
+        <h5 class="case-h">{t("case.cover")}</h5>
+        <Fragment set:html={s.body} />
+        {s.senior && <Level at="senior" teaser={t("case.senior_teaser")} lang={lang}><Fragment set:html={s.senior} /></Level>}
+        {s.lead && <Level at="lead" teaser={t("case.lead_teaser")} lang={lang}><Fragment set:html={s.lead} /></Level>}
+        {s.asks.length > 0 && (
+          <div class="callout"><strong>{t("case.asks")}</strong><ul style="margin:4px 0 0">{s.asks.map((a) => <li set:html={a} />)}</ul></div>
+        )}
+        {s.flags.length > 0 && (
+          <>
+            <h5 class="case-h">{t("case.redflags")}</h5>
+            <ul class="traps">{s.flags.map((f) => <li set:html={f} />)}</ul>
+          </>
+        )}
+      </section>
+    ))}
+
+    {d.vaultPicks.length > 0 && (
+      <>
+        <h2 id="go-deeper">{t("case.godeeper")}</h2>
+        <p class="qa-count">{t("concept.godeeper.note")}</p>
+        <GoDeeper titles={d.vaultPicks} concept={ns} lang={lang} />
+      </>
+    )}
+  </article>
+</Base>

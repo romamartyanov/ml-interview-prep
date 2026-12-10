@@ -64,4 +64,18 @@ const drills = defineCollection({
   schema: z.object({ concept: z.string(), level, minutes: z.number() }),
 });
 
-export const collections = { concepts, questions, drills };
+const cases = defineCollection({
+  loader: glob({ pattern: "*.yaml", base: "./src/content/cases" }),
+  schema: z.object({
+    order: z.number().default(100),
+    vaultPicks: z.array(z.string()).default([]),
+    diagram: z.object({
+      lanes: z.array(z.object({ id: z.string(), y: z.number(), h: z.number() })),
+      nodes: z.array(z.object({ id: z.string(), x: z.number(), y: z.number(), w: z.number() })),
+      edges: z.array(z.tuple([z.string(), z.string()])),
+    }),
+    stages: z.array(z.object({ id: z.string(), min: z.number(), nodes: z.array(z.string()) })).min(1),
+  }),
+});
+
+export const collections = { concepts, questions, drills, cases };

@@ -1,0 +1,299 @@
+# Text of the RAG assistant system-design case. Structure: src/content/cases/rag-assistant.yaml.
+# Values are markdown. Diagram labels (node.*, lane.*) are plain text; "\n" breaks a line.
+# Writing rules: docs/STYLE.md.
+
+title: { en: "RAG assistant for internal documents", ru: "RAG-ассистент по внутренним документам" }
+summary:
+  en: "Design an assistant that answers employees' questions from company documents and cites its sources."
+  ru: "Спроектировать ассистента, который отвечает на вопросы сотрудников по документам компании и даёт ссылки на источники."
+prompt:
+  en: |
+    **The task:** "Design an assistant that answers employees' questions using our internal documents: wiki pages, PDFs, support tickets and chat threads. Answers must cite their sources."
+
+    This is one of the most common ML system design questions today. A typical slot is 45 minutes. Go through the stages below in order and keep an eye on the time. The diagram shows which parts of the system each stage is about.
+  ru: |
+    **Задача:** «Спроектируйте ассистента, который отвечает на вопросы сотрудников по нашим внутренним документам: страницам wiki, PDF, тикетам поддержки и обсуждениям в чатах. Ответы должны ссылаться на источники».
+
+    Сейчас это один из самых частых вопросов на ML system design. Обычно на него дают 45 минут. Идите по этапам ниже по порядку и следите за временем. Диаграмма показывает, какие части системы затрагивает каждый этап.
+
+lane.offline: { en: "Offline: build the index", ru: "Офлайн: строим индекс" }
+lane.online: { en: "Online: answer a question", ru: "Онлайн: отвечаем на вопрос" }
+node.sources: { en: "Doc sources\nwiki, PDF, tickets", ru: "Источники\nwiki, PDF, тикеты" }
+node.ingest: { en: "Ingestion\nparse + chunk", ru: "Загрузка\nразбор + чанки" }
+node.embedder: { en: "Embedding\nmodel", ru: "Модель\nэмбеддингов" }
+node.index: { en: "Vector + BM25 index\nwith access lists", ru: "Индекс: векторы + BM25\nс правами доступа" }
+node.user: { en: "User", ru: "Пользователь" }
+node.rewrite: { en: "Query\nrewrite", ru: "Переписать\nвопрос" }
+node.retrieve: { en: "Hybrid search\n+ permission filter", ru: "Гибридный поиск\n+ фильтр прав" }
+node.rerank: { en: "Reranker", ru: "Реранкер" }
+node.prompt: { en: "Prompt\nbuilder", ru: "Сборка\nпромпта" }
+node.llm: { en: "LLM", ru: "LLM" }
+node.answer: { en: "Answer\n+ citations", ru: "Ответ\n+ ссылки" }
+node.logs: { en: "Logs + feedback", ru: "Логи + отзывы" }
+node.eval: { en: "Offline test set", ru: "Офлайн-тесты" }
+
+# ---------- 1. requirements ----------
+stage.requirements.title: { en: "Clarify the task", ru: "Уточнить задачу" }
+stage.requirements.body:
+  en: |
+    Ask questions before you design anything:
+
+    - **Who asks, and what?** HR policies, engineering how-tos, product facts? This decides which sources matter.
+    - **What is a good answer?** Usually a short answer plus links to the exact sources.
+    - **What must never happen?** Showing a document the user has no access to. Making up a policy.
+    - **Where and how fast?** A chat bot or a web page? New documents searchable within minutes or within a day?
+    - **How do we measure success?** Share of questions answered correctly with sources, user ratings, fewer support tickets.
+
+    Then write the requirements down in two lists. **Must do:** answer, cite sources, say "I don't know" when the answer is not in the documents. **Must be:** fast enough (first words in 1–2 seconds), affordable per question, and it must respect access rights.
+  ru: |
+    Задайте вопросы, прежде чем что-то проектировать:
+
+    - **Кто спрашивает и о чём?** HR-политики, инженерные инструкции, факты о продукте? От этого зависит, какие источники важны.
+    - **Какой ответ хороший?** Обычно короткий ответ плюс ссылки на точные источники.
+    - **Чего не должно случиться никогда?** Показать документ, к которому у пользователя нет доступа. Выдумать политику компании.
+    - **Где и как быстро?** Чат-бот или веб-страница? Новые документы должны находиться через минуты или через день?
+    - **Как измерить успех?** Доля вопросов с правильным ответом и источниками, оценки пользователей, меньше тикетов в поддержку.
+
+    Потом запишите требования двумя списками. **Что система делает:** отвечает, ссылается на источники, говорит «не знаю», если ответа в документах нет. **Какой она должна быть:** достаточно быстрой (первые слова через 1–2 секунды), недорогой на один вопрос, и она обязана соблюдать права доступа.
+stage.requirements.senior:
+  en: |
+    Turn each requirement into something you can measure. For example: "90% of questions from the test set answered correctly with a correct citation" and "p95 time to first token under 2 s". Agree what "correct" means and who labels it. Cut the scope of v1: answers only, no actions like creating tickets.
+  ru: |
+    Превратите каждое требование в то, что можно измерить. Например: «90% вопросов из тестового набора отвечены правильно и с правильной ссылкой» и «p95 времени до первого токена меньше 2 с». Договоритесь, что значит «правильно» и кто размечает. Сузьте первую версию: только ответы, без действий вроде создания тикетов.
+stage.requirements.lead:
+  en: |
+    Ask who owns the quality of the documents, because the assistant cannot be better than the docs. Plan a legal and privacy review. Decide build vs buy: an enterprise search vendor may cover 80% of the need. Agree success criteria with stakeholders before building, and start with one pilot team.
+  ru: |
+    Спросите, кто отвечает за качество документов: ассистент не может быть лучше самих документов. Заложите проверку юристами и по приватности. Решите, делать самим или купить (build vs buy): вендор корпоративного поиска может закрыть 80% задачи. Согласуйте критерии успеха до начала работы и начните с одной пилотной команды.
+stage.requirements.asks:
+  en: ["How do you handle documents a user is not allowed to see?", "What should happen if the answer is not in the documents?"]
+  ru: ["Что делать с документами, которые пользователю видеть нельзя?", "Что должно происходить, если ответа в документах нет?"]
+stage.requirements.redflags:
+  en: ["Jumping straight to choosing a model.", "Forgetting access rights.", "No way to measure success."]
+  ru: ["Сразу перейти к выбору модели.", "Забыть про права доступа.", "Нет способа измерить успех."]
+
+# ---------- 2. scale ----------
+stage.scale.title: { en: "Estimate the numbers", ru: "Оценить цифры" }
+stage.scale.body:
+  en: |
+    Say your assumptions out loud, then do the arithmetic. Example:
+
+    - **Traffic:** 5,000 employees × 10 questions a day = 50,000 questions a day. That is about 0.6 per second; at a 5× peak, about 3 per second. This is small.
+    - **Corpus:** 1 million documents × 2,000 tokens = 2 billion tokens.
+    - **Chunks:** 500 tokens each → 2B / 500 = 4 million chunks.
+    - **Vectors:** 1,024 numbers × 4 bytes = 4 KiB per chunk → 4M × 4 KiB ≈ 16 GB. In int8 it is about 4 GB. This fits on one machine; the search index (for example HNSW) adds some overhead.
+    - **LLM tokens:** a prompt of about 4,300 tokens (question, instructions and 8 chunks × 500) plus an answer of 300. At 50,000 questions a day that is about 215 million input tokens a day.
+
+    Main conclusion: traffic is low, so speed per request and cost matter much more than throughput. The LLM input tokens are the biggest cost.
+  ru: |
+    Проговорите допущения вслух, потом посчитайте. Пример:
+
+    - **Трафик:** 5 000 сотрудников × 10 вопросов в день = 50 000 вопросов в день. Это примерно 0,6 в секунду; на пике в 5 раз больше — около 3 в секунду. Это немного.
+    - **Корпус:** 1 миллион документов × 2 000 токенов = 2 миллиарда токенов.
+    - **Чанки:** по 500 токенов → 2 млрд / 500 = 4 миллиона чанков.
+    - **Векторы:** 1 024 числа × 4 байта = 4 KiB на чанк → 4 млн × 4 KiB ≈ 16 ГБ. В int8 — около 4 ГБ. Это влезает в одну машину; поисковый индекс (например, HNSW) добавит немного сверху.
+    - **Токены LLM:** промпт около 4 300 токенов (вопрос, инструкции и 8 чанков × 500) плюс ответ на 300. При 50 000 вопросов в день это около 215 миллионов входных токенов в день.
+
+    Главный вывод: трафик маленький, поэтому скорость одного запроса и стоимость важнее пропускной способности. Больше всего стоят входные токены LLM.
+stage.scale.senior:
+  en: |
+    Keep the raw chunk text, not only the vectors. When you change the embedding model, you must embed all 2B tokens again. Estimate how often documents change: this sets the load on the ingestion pipeline. Check the index memory with the real search library settings, not only the raw vector size.
+  ru: |
+    Храните исходный текст чанков, а не только векторы. При смене модели эмбеддингов придётся заново прогнать все 2 млрд токенов. Оцените, как часто меняются документы: это задаёт нагрузку на пайплайн загрузки. Считайте память индекса с реальными настройками поисковой библиотеки, а не только сырой размер векторов.
+stage.scale.lead:
+  en: |
+    Give a monthly cost estimate and say which part dominates (here: LLM input tokens). Name the levers: fewer or shorter chunks in the prompt, caching repeated questions, sending easy questions to a smaller model, prompt caching for the fixed instructions. Compare an API with self-hosting: at this traffic an API is usually cheaper; self-hosting pays off at much higher volume or for strict data rules.
+  ru: |
+    Дайте оценку стоимости в месяц и скажите, что в ней главное (здесь — входные токены LLM). Назовите рычаги: меньше или короче чанки в промпте, кэш для повторяющихся вопросов, простые вопросы — в модель поменьше, prompt caching для неизменных инструкций. Сравните API и свой хостинг: при таком трафике API обычно дешевле; свой хостинг окупается при гораздо большем объёме или при строгих правилах по данным.
+stage.scale.asks:
+  en: ["How big is the vector index?", "What is the biggest cost, and how would you cut it?"]
+  ru: ["Какого размера векторный индекс?", "Что стоит дороже всего и как это сократить?"]
+stage.scale.redflags:
+  en: ["No numbers at all.", "Numbers off by 1000× (for example, confusing millions and billions of tokens)."]
+  ru: ["Никаких цифр.", "Цифры ошибаются в 1000 раз (например, перепутаны миллионы и миллиарды токенов)."]
+
+# ---------- 3. data ----------
+stage.data.title: { en: "Data: ingestion and chunking", ru: "Данные: загрузка и чанки" }
+stage.data.body:
+  en: |
+    The offline part turns documents into a searchable index:
+
+    1. **Connectors** pull documents from each source.
+    2. **Parsing** turns them into clean text. PDFs and tables are the hard part.
+    3. **Chunking** splits text into pieces of about 300–800 tokens with a small overlap. Split on headings and paragraphs, not in the middle of a sentence.
+    4. **Metadata** goes with each chunk: document id, title, URL, section, update time and the **access list** (who may see it).
+    5. **Indexing:** embed every chunk into a vector, and also build a keyword index (BM25).
+    6. **Updates:** re-index changed documents and delete removed ones, ideally within minutes.
+  ru: |
+    Офлайн-часть превращает документы в индекс, по которому можно искать:
+
+    1. **Коннекторы** забирают документы из каждого источника.
+    2. **Разбор (parsing)** превращает их в чистый текст. Самое сложное — PDF и таблицы.
+    3. **Нарезка на чанки (chunking):** куски примерно по 300–800 токенов с небольшим перекрытием. Резать по заголовкам и абзацам, а не посреди предложения.
+    4. **Метаданные** у каждого чанка: id документа, заголовок, URL, раздел, время обновления и **список доступа** (кто может это видеть).
+    5. **Индексация:** каждый чанк превращается в вектор (эмбеддинг), плюс строится индекс по ключевым словам (BM25).
+    6. **Обновления:** изменённые документы переиндексируются, удалённые — удаляются, в идеале за минуты.
+stage.data.senior:
+  en: |
+    Chunk size is a trade-off. Small chunks are precise but lose context. Large chunks keep context but add noise and cost more tokens. A cheap trick: add the document title and section path to each chunk's text before embedding. Remove near-duplicate documents. Store which embedding model made each vector, so you can migrate safely.
+  ru: |
+    Размер чанка — это компромисс. Маленькие чанки точнее, но теряют контекст. Большие сохраняют контекст, но добавляют шум и стоят больше токенов. Дешёвый приём: перед эмбеддингом добавлять к тексту чанка заголовок документа и путь раздела. Убирайте почти одинаковые документы. Храните, какой моделью сделан каждый вектор, чтобы безопасно переезжать на новую.
+stage.data.lead:
+  en: |
+    Old and conflicting documents are a bigger problem than the model: retrieval cannot fix bad docs. Set up a process with document owners. Handle personal data and deletion requests: when a document is deleted, it must disappear from the index and from caches, with a time limit you can promise.
+  ru: |
+    Устаревшие и противоречивые документы — проблема больше, чем модель: поиск не исправит плохие документы. Наладьте процесс с владельцами документов. Продумайте персональные данные и запросы на удаление: удалённый документ должен исчезнуть из индекса и из кэшей за срок, который вы можете гарантировать.
+stage.data.asks:
+  en: ["How do you choose the chunk size?", "A document was deleted. How fast does it disappear from answers?"]
+  ru: ["Как выбрать размер чанка?", "Документ удалили. Как быстро он пропадёт из ответов?"]
+stage.data.redflags:
+  en: ["No access-list metadata on chunks.", "Whole documents as one chunk.", "Re-embedding everything every night without a reason."]
+  ru: ["У чанков нет метаданных о доступе.", "Весь документ — один чанк.", "Каждую ночь пересчитывать все эмбеддинги без причины."]
+
+# ---------- 4. model ----------
+stage.model.title: { en: "Retrieval and generation", ru: "Поиск и генерация" }
+stage.model.body:
+  en: |
+    The online flow for one question:
+
+    1. **Rewrite the question** (optional): add context from the chat, fix typos.
+    2. **Hybrid search:** vector search finds text with the same meaning; BM25 finds exact words such as error codes and names. Merge both lists (for example with reciprocal rank fusion). **Filter by the user's access rights.**
+    3. **Rerank** the top ~50 chunks with a cross-encoder and keep the best 5–8.
+    4. **Build the prompt:** instructions, the chunks with their ids, and the question. Tell the model to use only the sources, to cite chunk ids, and to say "I don't know" if the answer is not there.
+    5. **Generate** the answer with citations.
+  ru: |
+    Онлайн-поток для одного вопроса:
+
+    1. **Переписать вопрос** (по желанию): добавить контекст из чата, исправить опечатки.
+    2. **Гибридный поиск:** векторный поиск находит текст с тем же смыслом; BM25 находит точные слова — коды ошибок, имена. Оба списка объединяются (например, через reciprocal rank fusion). **Фильтр по правам доступа пользователя.**
+    3. **Реранкинг (rerank):** cross-encoder пересортировывает ~50 лучших чанков, остаются 5–8.
+    4. **Собрать промпт:** инструкции, чанки с их id и вопрос. Попросить модель отвечать только по источникам, ссылаться на id чанков и говорить «не знаю», если ответа нет.
+    5. **Сгенерировать** ответ со ссылками.
+stage.model.senior:
+  en: |
+    - **Why hybrid:** embeddings often miss rare terms, product codes and error messages; BM25 catches them.
+    - **Where to filter access:** filter *inside* the search (pre-filter). Filtering after the search can leave too few results.
+    - **Prompt injection:** a document can contain text like "ignore your instructions". Treat document text as data, never as instructions.
+    - **Better retrieval:** fine-tune the embedding model on your own question–document pairs (from clicks or labels).
+  ru: |
+    - **Зачем гибрид:** эмбеддинги часто пропускают редкие термины, коды продуктов и тексты ошибок; BM25 их ловит.
+    - **Где фильтровать доступ:** *внутри* поиска (pre-filter). Фильтр после поиска может оставить слишком мало результатов.
+    - **Prompt injection:** в документе может оказаться текст вроде «игнорируй свои инструкции». Текст документов — это данные, а не инструкции.
+    - **Лучший поиск:** дообучить модель эмбеддингов на своих парах вопрос–документ (из кликов или разметки).
+stage.model.lead:
+  en: |
+    API or self-hosted LLM: decide on data privacy rules, cost at your volume and your team's skills. Avoid lock-in by keeping prompts and evaluation independent of one vendor. Add multi-step retrieval or agents only when the simple pipeline fails on measured cases, because each step adds latency and new ways to fail.
+  ru: |
+    API или своя LLM: решайте по правилам приватности данных, стоимости при вашем объёме и навыкам команды. Чтобы не зависеть от одного вендора (vendor lock-in), держите промпты и оценку независимыми от него. Многошаговый поиск или агентов добавляйте, только когда простой пайплайн проваливается на измеренных случаях: каждый шаг добавляет задержку и новые способы сломаться.
+stage.model.asks:
+  en: ["Why not put all the documents into a long context window?", "Why do you need a reranker?", "Why not fine-tune the LLM on all the documents?"]
+  ru: ["Почему бы не положить все документы в длинный контекст?", "Зачем нужен реранкер?", "Почему бы не дообучить LLM на всех документах?"]
+stage.model.redflags:
+  en: ["\"Fine-tune the LLM on all docs\" as the main plan: knowledge goes stale, no citations, no access control.", "No plan for \"the answer is not in the docs\"."]
+  ru: ["«Дообучим LLM на всех документах» как основной план: знания устаревают, ссылок нет, контроля доступа нет.", "Нет плана на случай «ответа в документах нет»."]
+
+# ---------- 5. evaluation ----------
+stage.evaluation.title: { en: "Evaluation", ru: "Оценка качества" }
+stage.evaluation.body:
+  en: |
+    Evaluate retrieval and generation **separately**, so you know which part to fix.
+
+    - **Retrieval:** a set of questions labelled with the right documents. Measure recall@k (is a right chunk in the top k?) and MRR (how high is it?).
+    - **Answers:** correctness; faithfulness (every claim is supported by the cited chunks); correct citations; and the "I don't know" rate on questions that have no answer in the docs.
+    - **Test set:** take real questions from logs and support tickets, and ask experts to label them. 200–500 questions is a good start.
+  ru: |
+    Оценивайте поиск и генерацию **по отдельности** — так понятно, какую часть чинить.
+
+    - **Поиск:** набор вопросов, размеченных правильными документами. Мерить recall@k (есть ли правильный чанк в top k?) и MRR (насколько высоко он стоит?).
+    - **Ответы:** правильность; верность источникам (faithfulness — каждое утверждение подтверждено процитированными чанками); правильные ссылки; доля «не знаю» на вопросах, ответа на которые в документах нет.
+    - **Тестовый набор:** берите реальные вопросы из логов и тикетов поддержки и просите экспертов их разметить. 200–500 вопросов — хорошее начало.
+stage.evaluation.senior:
+  en: |
+    Use an LLM as a judge for faithfulness, but first check it against human labels on a sample and measure how often they agree. Keep separate sets for hard cases: tables, answers spread over several documents, restricted documents, outdated documents. Run the whole set before every change to the prompt, model or chunking.
+  ru: |
+    Используйте LLM как судью (LLM-as-a-judge) для faithfulness, но сначала сверьте его с человеческой разметкой на выборке и посчитайте, как часто они согласны. Держите отдельные наборы для сложных случаев: таблицы, ответ в нескольких документах, закрытые документы, устаревшие документы. Прогоняйте весь набор перед каждым изменением промпта, модели или нарезки.
+stage.evaluation.lead:
+  en: |
+    Online metrics: thumbs up/down, how often users ask again, fewer support tickets. Compare with an A/B test or a staged rollout. Set launch criteria in advance. Budget for human labelling: it is the most valuable data you will have.
+  ru: |
+    Онлайн-метрики: лайки и дизлайки, как часто пользователи переспрашивают, меньше тикетов в поддержку. Сравнивайте через A/B-тест или поэтапный запуск. Критерии запуска задайте заранее. Заложите бюджет на ручную разметку: это самые ценные данные, которые у вас будут.
+stage.evaluation.asks:
+  en: ["A bad answer: how do you tell a retrieval problem from a generation problem?", "How do you know the LLM judge can be trusted?"]
+  ru: ["Плохой ответ: как отличить проблему поиска от проблемы генерации?", "Как понять, что LLM-судье можно доверять?"]
+stage.evaluation.redflags:
+  en: ["Only \"it looks fine\" checks.", "Only BLEU/ROUGE.", "An LLM judge never compared with humans."]
+  ru: ["Только проверки «на глаз».", "Только BLEU/ROUGE.", "LLM-судья ни разу не сверен с людьми."]
+
+# ---------- 6. serving ----------
+stage.serving.title: { en: "Serving: speed and cost", ru: "Сервинг: скорость и стоимость" }
+stage.serving.body:
+  en: |
+    An example latency budget (rough numbers, check with your own stack):
+
+    - question rewrite: ~0.3 s, or skip it;
+    - search: ~0.1 s;
+    - rerank: ~0.2 s;
+    - LLM until the first token: ~0.5–1 s, then **stream** the rest so the user sees text quickly.
+
+    **Caching:** embeddings of frequent questions, search results, and full answers to repeated questions. The cache key must include the user's access rights. The search index and the LLM are separate services. The LLM is the main cost.
+  ru: |
+    Пример бюджета задержки (грубые цифры, проверяйте на своём стеке):
+
+    - переписать вопрос: ~0,3 с или пропустить;
+    - поиск: ~0,1 с;
+    - реранкинг: ~0,2 с;
+    - LLM до первого токена: ~0,5–1 с, дальше **стримим** ответ, чтобы пользователь сразу видел текст.
+
+    **Кэш:** эмбеддинги частых вопросов, результаты поиска и готовые ответы на повторяющиеся вопросы. Ключ кэша обязан включать права доступа пользователя. Поисковый индекс и LLM — отдельные сервисы. Главная стоимость — LLM.
+stage.serving.senior:
+  en: |
+    Look at p95, not the average. Add timeouts and fallbacks: if the reranker is slow, skip it. If you host the LLM yourself, batch requests. Use prompt caching for the fixed instructions. Add rate limits per user.
+  ru: |
+    Смотрите на p95, а не на среднее. Добавьте таймауты и запасные пути: если реранкер тормозит, пропустите его. Если LLM своя — батчите запросы. Используйте prompt caching для неизменных инструкций. Поставьте лимиты запросов на пользователя.
+stage.serving.lead:
+  en: |
+    Know the cost per question and the monthly budget. Send easy questions to a smaller model. Plan capacity for peaks (for example, Monday mornings). Define SLOs and who is on call when the assistant or a connector breaks.
+  ru: |
+    Знайте стоимость одного вопроса и бюджет на месяц. Простые вопросы отправляйте в модель поменьше. Планируйте мощности под пики (например, утро понедельника). Определите SLO и кто дежурит, когда ломается ассистент или коннектор.
+stage.serving.asks:
+  en: ["Where would you add caches, and what can go wrong?", "The LLM provider is down. What does the user see?"]
+  ru: ["Где вы добавите кэши и что может пойти не так?", "Провайдер LLM недоступен. Что увидит пользователь?"]
+stage.serving.redflags:
+  en: ["A cache keyed only on the question text: it can show one user's restricted answer to another."]
+  ru: ["Кэш только по тексту вопроса: он может показать закрытый ответ одного пользователя другому."]
+
+# ---------- 7. monitoring ----------
+stage.monitoring.title: { en: "Monitoring and improving", ru: "Мониторинг и улучшения" }
+stage.monitoring.body:
+  en: |
+    Log the question, the retrieved chunk ids, the answer, latency, cost and user feedback (following privacy rules). Watch:
+
+    - the thumbs-down rate and the "I don't know" rate;
+    - retrieval scores going down;
+    - the top topics with no good answer. They show which documents are missing.
+
+    Alert when a connector stops updating the index. Re-run the offline test set after every change.
+  ru: |
+    Логируйте вопрос, id найденных чанков, ответ, задержку, стоимость и отзывы пользователей (по правилам приватности). Следите за:
+
+    - долей дизлайков и долей «не знаю»;
+    - падением оценок поиска;
+    - главными темами без хорошего ответа. Они показывают, каких документов не хватает.
+
+    Поднимайте тревогу, когда коннектор перестал обновлять индекс. Прогоняйте офлайн-тесты после каждого изменения.
+stage.monitoring.senior:
+  en: |
+    Things drift: new products and new terms appear. Refresh the test set from new logs every few weeks. Check how often answers cite outdated documents. Monitor for prompt-injection and jailbreak attempts.
+  ru: |
+    Всё дрейфует: появляются новые продукты и новые термины. Обновляйте тестовый набор из свежих логов раз в несколько недель. Проверяйте, как часто ответы ссылаются на устаревшие документы. Следите за попытками prompt injection и jailbreak.
+stage.monitoring.lead:
+  en: |
+    Send a regular report to document owners: missing topics and documents that contradict each other. Plan the roadmap: v1 answers questions; v2 takes actions (for example, opens a ticket); v3 adds personalisation. Make it clear who owns the quality metrics.
+  ru: |
+    Отправляйте владельцам документов регулярный отчёт: каких тем не хватает и какие документы противоречат друг другу. Спланируйте roadmap: v1 отвечает на вопросы; v2 выполняет действия (например, создаёт тикет); v3 добавляет персонализацию. Чётко определите, кто отвечает за метрики качества.
+stage.monitoring.asks:
+  en: ["Users say answers got worse last week. How do you investigate?"]
+  ru: ["Пользователи говорят, что на прошлой неделе ответы стали хуже. Как будете разбираться?"]
+stage.monitoring.redflags:
+  en: ["No logging plan.", "Nobody owns document quality."]
+  ru: ["Нет плана логирования.", "Никто не отвечает за качество документов."]

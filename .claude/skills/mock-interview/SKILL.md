@@ -28,6 +28,10 @@ All text lives in localization tables (`src/i18n/**/*.yaml`, each key has `en` a
 
 Tell the user in two lines: the topic, the level, how many questions, and that they can say `stop` at any time. Then ask the first question.
 
+### System design cases
+
+If `topic` names a case in `src/content/cases/` (for example `rag-assistant`), run a **system design interview** instead of the question flow below. Read the case structure (`src/content/cases/<topic>.yaml`: stages with minutes) and its text (`src/i18n/cases/<topic>.yaml`: the prompt, and for each stage `body`, `senior`, `lead`, `asks`, `redflags`). Give the user only the task statement. Let them drive. Watch the time per stage. Use the stage's `asks` as probes, raise the bar with the `senior` / `lead` material for the chosen level, and note any `redflags` you see. In the debrief, grade each stage 1–4 against the same rubric. Log weak stages as `weak: [case:<topic>:<stage>]`.
+
 ## 2. Pick the questions
 
 - Start with **one warm-up** question one level below the target (at `mid`, use an easy `mid` question).
