@@ -1,0 +1,611 @@
+# Text of the backpropagation concept page. Page structure: src/content/concepts/core/backprop.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Backpropagation", ru: "Backpropagation (обратное распространение ошибки)" }
+summary:
+  en: "How a network finds out which way to move every weight: one forward pass that stores values, one backward pass that applies the chain rule. The engine under every training run."
+  ru: "Как сеть узнаёт, куда сдвинуть каждый вес: один прямой проход, который сохраняет значения, и один обратный, который применяет цепное правило. Двигатель любого обучения."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A neural network is a function with millions of knobs, the weights. The **loss** is one number: how wrong the network is on a batch. Training means turning each knob a little in the direction that lowers the loss. For that you need the **gradient**: for every weight, how much the loss changes when you nudge that weight.
+
+    Backpropagation (backprop) computes all these gradients in two passes:
+
+    - **Forward pass:** compute the output and the loss step by step, and **keep** every intermediate value.
+    - **Backward pass:** start at the loss and walk back through the same steps in reverse. At each step, apply the **chain rule**: multiply the gradient that came from above by the step's own local derivative.
+
+    Everyday example: a production line ships a box that is 100 g too heavy. You walk back along the line once. At each machine you ask: "how much does my output change if I change my setting?" You don't rebuild the whole line once per machine.
+
+    Why it matters: one backward pass gives the gradient for **every** weight at once. It costs about two forward passes, whether the model has a thousand weights or a billion.
+  ru: |
+    Нейросеть — это функция с миллионами ручек настройки, весов. **Лосс (loss)** — одно число: насколько сеть ошибается на батче. Обучение — это поворот каждой ручки чуть-чуть в ту сторону, где лосс меньше. Для этого нужен **градиент**: для каждого веса — насколько изменится лосс, если этот вес чуть сдвинуть.
+
+    Backpropagation (backprop, обратное распространение ошибки) считает все эти градиенты за два прохода:
+
+    - **Прямой проход (forward pass):** шаг за шагом считаем выход и лосс и **сохраняем** все промежуточные значения.
+    - **Обратный проход (backward pass):** начинаем с лосса и идём по тем же шагам в обратном порядке. На каждом шаге применяем **цепное правило (chain rule)**: градиент, пришедший сверху, умножаем на локальную производную этого шага.
+
+    Пример из жизни: конвейер выпустил коробку на 100 г тяжелее нормы. Вы один раз проходите по линии назад. У каждого станка спрашиваете: «насколько изменится мой выход, если поменять мою настройку?» Вам не нужно перезапускать всю линию отдельно для каждого станка.
+
+    Почему это важно: один обратный проход даёт градиент сразу для **всех** весов. Он стоит примерно как два прямых прохода — что для тысячи весов, что для миллиарда.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "The math", ru: "Математика" }
+math.body:
+  en: |
+    **Computational graph.** Write the computation as a graph. Nodes are simple operations (+, ×, tanh, matmul). Edges carry values. The leaves are the inputs and the weights. The last node is the scalar loss $L$.
+
+    **Chain rule.** Write $\bar a$ for $\partial L/\partial a$, "the gradient of $a$". If $L$ depends on $a$ only through $b$:
+
+    $$
+    \bar a = \bar b \cdot \frac{\partial b}{\partial a}
+    $$
+
+    In words: the gradient that arrived from above, times the local derivative of this node. Each node only needs to know its own local derivative. It doesn't need to know anything about the rest of the network.
+
+    **Local gradients to know by heart:**
+
+    <div class="table-wrap">
+
+    | Node | Forward | Backward: what each input gets |
+    |---|---|---|
+    | sum | $c = a + b$ | $\bar a \mathrel{+}= \bar c$, $\;\bar b \mathrel{+}= \bar c$ (copies the gradient) |
+    | product | $c = a \cdot b$ | $\bar a \mathrel{+}= b\,\bar c$, $\;\bar b \mathrel{+}= a\,\bar c$ (swaps the inputs) |
+    | tanh | $h = \tanh z$ | $\bar z \mathrel{+}= (1 - h^2)\,\bar h$ |
+    | sigmoid | $s = \sigma(z)$ | $\bar z \mathrel{+}= s(1 - s)\,\bar s$ |
+    | ReLU | $h = \max(0, z)$ | $\bar z \mathrel{+}= \bar h$ if $z > 0$, else nothing |
+    | matmul | $Y = XW$ | $\bar X = \bar Y W^\top$, $\;\bar W = X^\top \bar Y$ |
+
+    </div>
+
+    Notice that tanh and sigmoid compute their derivative from their **output**. That is why the forward pass stores it.
+
+    **Shapes for a linear layer.** Take a batch $X$ of shape $(B, d_\text{in})$, weights $W$ of shape $(d_\text{in}, d_\text{out})$, output $Y = XW$ of shape $(B, d_\text{out})$.
+
+    - $\bar W = X^\top \bar Y$: $(d_\text{in}, B) \cdot (B, d_\text{out}) = (d_\text{in}, d_\text{out})$. Same shape as $W$. The product sums over the batch.
+    - $\bar X = \bar Y W^\top$: $(B, d_\text{out}) \cdot (d_\text{out}, d_\text{in}) = (B, d_\text{in})$. Same shape as $X$.
+    - A bias $b$ of shape $(d_\text{out})$ is added to every row, so $\bar b$ is $\bar Y$ summed over the batch.
+
+    Rule of thumb: a gradient always has the same shape as its value. Usually there is only one way to multiply the pieces to get that shape.
+
+    **Fan-out: gradients add up.** If a value is used in two places, it gets one gradient from each use, and they add: $\bar x = \bar x_\text{use 1} + \bar x_\text{use 2}$. This is the chain rule for several paths. It happens all the time: a residual connection $x + f(x)$, a conv kernel used at every position, an embedding matrix shared between input and output. In code, always write `+=`, never `=`.
+
+    **Order.** A node may pass its gradient back only when it is complete, that is, after all its uses have reported. Visiting the nodes in reverse topological order guarantees this. (Topological order: every node comes after the nodes it was computed from.)
+
+    **Update.** With plain gradient descent (SGD), each weight moves against its gradient: $w \leftarrow w - \eta\,\bar w$. Here $\eta$ is the learning rate, a small positive number. Backprop gives $\bar w$; the optimizer decides how to use it.
+  ru: |
+    **Вычислительный граф (computational graph).** Запишем вычисление как граф. Узлы — простые операции (+, ×, tanh, matmul). По рёбрам идут значения. Листья — входы и веса. Последний узел — скалярный лосс $L$.
+
+    **Цепное правило (chain rule).** Обозначим $\bar a = \partial L/\partial a$ — «градиент $a$». Если $L$ зависит от $a$ только через $b$:
+
+    $$
+    \bar a = \bar b \cdot \frac{\partial b}{\partial a}
+    $$
+
+    Словами: градиент, пришедший сверху, умножить на локальную производную этого узла. Каждому узлу нужно знать только свою локальную производную. Об остальной сети он ничего знать не должен.
+
+    **Локальные градиенты, которые нужно знать наизусть:**
+
+    <div class="table-wrap">
+
+    | Узел | Прямой проход | Обратный проход: что получает каждый вход |
+    |---|---|---|
+    | сумма | $c = a + b$ | $\bar a \mathrel{+}= \bar c$, $\;\bar b \mathrel{+}= \bar c$ (копирует градиент) |
+    | произведение | $c = a \cdot b$ | $\bar a \mathrel{+}= b\,\bar c$, $\;\bar b \mathrel{+}= a\,\bar c$ (меняет входы местами) |
+    | tanh | $h = \tanh z$ | $\bar z \mathrel{+}= (1 - h^2)\,\bar h$ |
+    | sigmoid | $s = \sigma(z)$ | $\bar z \mathrel{+}= s(1 - s)\,\bar s$ |
+    | ReLU | $h = \max(0, z)$ | $\bar z \mathrel{+}= \bar h$, если $z > 0$, иначе ничего |
+    | matmul | $Y = XW$ | $\bar X = \bar Y W^\top$, $\;\bar W = X^\top \bar Y$ |
+
+    </div>
+
+    Заметьте: tanh и sigmoid считают свою производную через **выход**. Поэтому прямой проход его и сохраняет.
+
+    **Размерности (shapes) для линейного слоя.** Возьмём батч $X$ размера $(B, d_\text{in})$, веса $W$ размера $(d_\text{in}, d_\text{out})$, выход $Y = XW$ размера $(B, d_\text{out})$.
+
+    - $\bar W = X^\top \bar Y$: $(d_\text{in}, B) \cdot (B, d_\text{out}) = (d_\text{in}, d_\text{out})$. Та же форма, что у $W$. Произведение суммирует по батчу.
+    - $\bar X = \bar Y W^\top$: $(B, d_\text{out}) \cdot (d_\text{out}, d_\text{in}) = (B, d_\text{in})$. Та же форма, что у $X$.
+    - Bias $b$ размера $(d_\text{out})$ прибавляется к каждой строке, поэтому $\bar b$ — это $\bar Y$, просуммированный по батчу.
+
+    Простое правило: у градиента всегда та же форма, что и у значения. Обычно есть только один способ перемножить части, чтобы получить эту форму.
+
+    **Разветвление (fan-out): градиенты складываются.** Если значение используется в двух местах, оно получает градиент от каждого использования, и они складываются: $\bar x = \bar x_\text{исп. 1} + \bar x_\text{исп. 2}$. Это цепное правило для нескольких путей. Встречается постоянно: residual connection $x + f(x)$, ядро свёртки, применённое в каждой позиции, матрица эмбеддингов, общая для входа и выхода. В коде всегда пишите `+=`, а не `=`.
+
+    **Порядок.** Узел может передать градиент назад, только когда тот полностью собран — то есть когда отчитались все его использования. Обход узлов в обратном топологическом порядке это гарантирует. (Топологический порядок: каждый узел идёт после тех, из которых он посчитан.)
+
+    **Обновление.** В обычном градиентном спуске (SGD) каждый вес сдвигается против своего градиента: $w \leftarrow w - \eta\,\bar w$. Здесь $\eta$ — скорость обучения (learning rate), небольшое положительное число. Backprop даёт $\bar w$, а оптимизатор решает, как его использовать.
+
+h.example: { en: "A worked example you can do by hand", ru: "Пример, который можно посчитать вручную" }
+example.body:
+  en: |
+    **Part 1: fan-out.** Take $f = x \cdot y + x$ at $x = 2$, $y = 3$.
+
+    - Forward: $p = x \cdot y = 6$, then $f = p + x = 8$.
+    - Backward: start with $\bar f = 1$. The sum copies it: $\bar p = 1$, and $x$ gets its first part, $1$.
+    - The product swaps its inputs: $\bar y = x \cdot \bar p = 2$, and $x$ gets its second part, $y \cdot \bar p = 3$.
+    - Add the two parts: $\bar x = 1 + 3 = 4$.
+    - Check by algebra: $\partial f / \partial x = y + 1 = 4$. ✓ If you wrote `=` instead of `+=`, you would get 3 or 1.
+
+    **Part 2: one SGD step.** A one-weight model $\hat y = w \cdot x$ with loss $L = (\hat y - y)^2$. Take $x = 2$, target $y = 4$, start at $w = 1$, learning rate $\eta = 0.1$.
+
+    - Forward: $\hat y = 1 \cdot 2 = 2$. Error: $\hat y - y = -2$. Loss: $L = (-2)^2 = 4$.
+    - Backward: $\bar{\hat y} = 2(\hat y - y) = 2 \cdot (-2) = -4$. Then $\bar w = x \cdot \bar{\hat y} = 2 \cdot (-4) = -8$.
+    - Step: $w \leftarrow 1 - 0.1 \cdot (-8) = 1.8$.
+    - Check: the new prediction is $1.8 \cdot 2 = 3.6$, and the new loss is $(3.6 - 4)^2 = 0.16$. The loss fell from 4 to 0.16.
+
+    The gradient was negative: a larger $w$ means a smaller loss. So the step made $w$ larger.
+  ru: |
+    **Часть 1: разветвление.** Возьмём $f = x \cdot y + x$ при $x = 2$, $y = 3$.
+
+    - Прямой проход: $p = x \cdot y = 6$, затем $f = p + x = 8$.
+    - Обратный проход: начинаем с $\bar f = 1$. Сумма копирует его: $\bar p = 1$, а $x$ получает первую часть, $1$.
+    - Произведение меняет входы местами: $\bar y = x \cdot \bar p = 2$, а $x$ получает вторую часть, $y \cdot \bar p = 3$.
+    - Складываем части: $\bar x = 1 + 3 = 4$.
+    - Проверка алгеброй: $\partial f / \partial x = y + 1 = 4$. ✓ Если написать `=` вместо `+=`, получится 3 или 1.
+
+    **Часть 2: один шаг SGD.** Модель с одним весом $\hat y = w \cdot x$ и лосс $L = (\hat y - y)^2$. Пусть $x = 2$, цель $y = 4$, начальный $w = 1$, learning rate $\eta = 0.1$.
+
+    - Прямой проход: $\hat y = 1 \cdot 2 = 2$. Ошибка: $\hat y - y = -2$. Лосс: $L = (-2)^2 = 4$.
+    - Обратный проход: $\bar{\hat y} = 2(\hat y - y) = 2 \cdot (-2) = -4$. Затем $\bar w = x \cdot \bar{\hat y} = 2 \cdot (-4) = -8$.
+    - Шаг: $w \leftarrow 1 - 0.1 \cdot (-8) = 1.8$.
+    - Проверка: новое предсказание $1.8 \cdot 2 = 3.6$, новый лосс $(3.6 - 4)^2 = 0.16$. Лосс упал с 4 до 0.16.
+
+    Градиент был отрицательным: чем больше $w$, тем меньше лосс. Поэтому шаг увеличил $w$.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    The core of a scalar autograd engine, in the style of Karpathy's micrograd. Every operation creates a node that remembers its inputs and how to pass the gradient back:
+
+    ```python
+    import math
+
+    class Value:
+        def __init__(self, data, children=()):
+            self.data, self.grad = data, 0.0
+            self._prev, self._backward = children, lambda: None
+
+        def __add__(self, other):
+            out = Value(self.data + other.data, (self, other))
+            def _backward():
+                self.grad += out.grad              # sum: copy the gradient
+                other.grad += out.grad
+            out._backward = _backward
+            return out
+
+        def __mul__(self, other):
+            out = Value(self.data * other.data, (self, other))
+            def _backward():
+                self.grad += other.data * out.grad  # product: swap the inputs
+                other.grad += self.data * out.grad
+            out._backward = _backward
+            return out
+
+        def tanh(self):
+            t = math.tanh(self.data)
+            out = Value(t, (self,))
+            def _backward():
+                self.grad += (1 - t * t) * out.grad  # uses the stored output
+            out._backward = _backward
+            return out
+
+        def backward(self):
+            order, seen = [], set()
+            def visit(v):                            # topological sort
+                if v not in seen:
+                    seen.add(v)
+                    for c in v._prev:
+                        visit(c)
+                    order.append(v)
+            visit(self)
+            self.grad = 1.0                          # dL/dL = 1
+            for v in reversed(order):
+                v._backward()
+    ```
+
+    The same thing in PyTorch, and the standard training step:
+
+    ```python
+    x = torch.tensor(2.0, requires_grad=True)
+    y = torch.tensor(3.0, requires_grad=True)
+    f = x * y + x
+    f.backward()
+    print(x.grad, y.grad)        # tensor(4.) tensor(2.)  — the hand example above
+
+    for xb, yb in loader:
+        opt.zero_grad()          # .grad adds up, so clear it every step
+        loss = loss_fn(model(xb), yb)   # forward: builds the graph, stores activations
+        loss.backward()          # backward: fills p.grad for every parameter
+        opt.step()               # the optimizer uses the gradients
+    ```
+  ru: |
+    Ядро скалярного движка autograd в стиле micrograd Карпатого. Каждая операция создаёт узел, который помнит свои входы и то, как передать градиент назад:
+
+    ```python
+    import math
+
+    class Value:
+        def __init__(self, data, children=()):
+            self.data, self.grad = data, 0.0
+            self._prev, self._backward = children, lambda: None
+
+        def __add__(self, other):
+            out = Value(self.data + other.data, (self, other))
+            def _backward():
+                self.grad += out.grad              # сумма: копируем градиент
+                other.grad += out.grad
+            out._backward = _backward
+            return out
+
+        def __mul__(self, other):
+            out = Value(self.data * other.data, (self, other))
+            def _backward():
+                self.grad += other.data * out.grad  # произведение: меняем входы местами
+                other.grad += self.data * out.grad
+            out._backward = _backward
+            return out
+
+        def tanh(self):
+            t = math.tanh(self.data)
+            out = Value(t, (self,))
+            def _backward():
+                self.grad += (1 - t * t) * out.grad  # берём сохранённый выход
+            out._backward = _backward
+            return out
+
+        def backward(self):
+            order, seen = [], set()
+            def visit(v):                            # топологическая сортировка
+                if v not in seen:
+                    seen.add(v)
+                    for c in v._prev:
+                        visit(c)
+                    order.append(v)
+            visit(self)
+            self.grad = 1.0                          # dL/dL = 1
+            for v in reversed(order):
+                v._backward()
+    ```
+
+    То же самое в PyTorch и стандартный шаг обучения:
+
+    ```python
+    x = torch.tensor(2.0, requires_grad=True)
+    y = torch.tensor(3.0, requires_grad=True)
+    f = x * y + x
+    f.backward()
+    print(x.grad, y.grad)        # tensor(4.) tensor(2.)  — пример, посчитанный выше
+
+    for xb, yb in loader:
+        opt.zero_grad()          # .grad накапливается, поэтому обнуляем каждый шаг
+        loss = loss_fn(model(xb), yb)   # forward: строит граф, сохраняет активации
+        loss.backward()          # backward: заполняет p.grad для каждого параметра
+        opt.step()               # оптимизатор использует градиенты
+    ```
+
+autograd.teaser: { en: "PyTorch autograd: what it does under the hood, and the usual errors", ru: "PyTorch autograd: что происходит под капотом и типичные ошибки" }
+autograd.body:
+  en: |
+    Why it matters: most real gradient bugs come from autograd's rules, not from the maths.
+
+    - **Dynamic graph (define-by-run).** PyTorch records the graph while your forward code runs. Every iteration builds a new graph, so Python `if` statements and loops just work. Each op saves what its backward needs, for example the inputs of a matmul.
+    - **`.grad` adds up.** `backward()` adds into `.grad`, it does not overwrite it. Call `optimizer.zero_grad()` every step. Since PyTorch 2.0 it sets `.grad` to `None` by default, which also saves memory. Gradient accumulation relies on this adding on purpose.
+    - **Only leaves keep `.grad`.** Tensors you create with `requires_grad=True`, such as parameters, are leaves. Intermediate tensors don't keep `.grad` unless you call `.retain_grad()` on them.
+    - **`detach()`** returns the same data, cut off from the graph. Use it for targets that must not get gradients and for values you only log or store. Logging `total += loss` without `.item()` keeps every step's graph alive, and memory grows.
+    - **`torch.no_grad()`** turns recording off. Use it for evaluation and inference: nothing is saved for backward, so memory drops. `torch.inference_mode()` is a stricter, slightly faster version.
+    - **`retain_graph=True`.** After `backward()`, PyTorch frees the saved tensors. A second `backward()` through the same graph fails with *"Trying to backward through the graph a second time"*. Pass `retain_graph=True` only if you really need two backward passes. Often you can add the losses and call `backward()` once.
+    - **In-place ops.** Suppose an op saved a tensor for backward, and you then change that tensor in place (`x += 1`, `x.relu_()`). Backward fails with *"one of the variables needed for gradient computation has been modified by an inplace operation"*. PyTorch detects this with a version counter on each tensor. Fix: use the out-of-place version.
+    - **Custom ops.** Subclass `torch.autograd.Function` with `forward` and `backward`. Test it with `torch.autograd.gradcheck` on float64 inputs.
+  ru: |
+    Почему это важно: большинство реальных багов с градиентами возникают из-за правил autograd, а не из-за математики.
+
+    - **Динамический граф (define-by-run).** PyTorch записывает граф, пока выполняется ваш код прямого прохода. Каждая итерация строит новый граф, поэтому обычные `if` и циклы Python просто работают. Каждая операция сохраняет то, что нужно её backward, например входы matmul.
+    - **`.grad` накапливается.** `backward()` прибавляет к `.grad`, а не перезаписывает. Вызывайте `optimizer.zero_grad()` на каждом шаге. С PyTorch 2.0 он по умолчанию ставит `.grad = None`, что ещё и экономит память. Накопление градиентов (gradient accumulation) использует это сложение намеренно.
+    - **`.grad` хранят только листья.** Тензоры, которые вы создали с `requires_grad=True` (например, параметры), — это листья (leaves). Промежуточные тензоры не хранят `.grad`, если не вызвать у них `.retain_grad()`.
+    - **`detach()`** возвращает те же данные, отрезанные от графа. Используйте для целей (targets), которые не должны получать градиенты, и для значений, которые вы только логируете или храните. Если логировать `total += loss` без `.item()`, граф каждого шага остаётся в памяти, и память растёт.
+    - **`torch.no_grad()`** выключает запись графа. Используйте для валидации и инференса: для backward ничего не сохраняется, и памяти нужно меньше. `torch.inference_mode()` — более строгая и чуть более быстрая версия.
+    - **`retain_graph=True`.** После `backward()` PyTorch освобождает сохранённые тензоры. Второй `backward()` по тому же графу падает с ошибкой *«Trying to backward through the graph a second time»*. Ставьте `retain_graph=True`, только если правда нужны два обратных прохода. Часто можно сложить лоссы и вызвать `backward()` один раз.
+    - **Операции in-place.** Пусть операция сохранила тензор для backward, а вы потом изменили его на месте (`x += 1`, `x.relu_()`). Backward упадёт с ошибкой *«one of the variables needed for gradient computation has been modified by an inplace operation»*. PyTorch замечает это по счётчику версий у каждого тензора. Исправление: используйте версию без in-place.
+    - **Свои операции.** Наследуйтесь от `torch.autograd.Function` и напишите `forward` и `backward`. Проверяйте через `torch.autograd.gradcheck` на входах float64.
+
+h.cost: { en: "What backprop costs", ru: "Сколько стоит backprop" }
+cost.body:
+  en: |
+    - **Compute.** The backward pass of a matmul is two matmuls of the same size: one for $\bar X$, one for $\bar W$. So backward costs about 2× the forward FLOPs, and a training step about 3× the forward. A common estimate for transformers: training costs about 6 FLOPs per parameter per token (2 forward + 4 backward).
+    - **Memory.** Backward needs values from the forward pass: the inputs of matmuls, the outputs of tanh, the masks of ReLU. During training these **activations** stay in memory until backward uses them. At inference nothing is kept. This is why training needs much more memory than inference.
+  ru: |
+    - **Вычисления.** Обратный проход для matmul — это два matmul того же размера: один для $\bar X$, другой для $\bar W$. Поэтому backward стоит примерно 2× FLOPs прямого прохода, а весь шаг обучения — примерно 3×. Частая оценка для трансформеров: обучение стоит около 6 FLOPs на параметр на токен (2 на forward + 4 на backward).
+    - **Память.** Обратному проходу нужны значения из прямого: входы matmul, выходы tanh, маски ReLU. Во время обучения эти **активации (activations)** лежат в памяти, пока backward их не использует. На инференсе ничего не хранится. Поэтому обучению нужно гораздо больше памяти, чем инференсу.
+
+modes.teaser: { en: "reverse mode vs forward mode: why backprop goes backwards", ru: "reverse mode vs forward mode: почему backprop идёт назад" }
+modes.body:
+  en: |
+    Why it matters: this is the reason we can afford gradients for billions of weights.
+
+    There are two ways to apply the chain rule through a graph:
+
+    - **Forward mode** pushes derivatives forward together with the values. One pass gives the derivative of *every output* with respect to *one input*.
+    - **Reverse mode** (backprop) pulls derivatives back from the output. One pass gives the derivative of *one output* with respect to *every input*.
+
+    Training has millions or billions of inputs (the weights) and one output (the scalar loss). Reverse mode needs one backward pass. Forward mode would need one pass per weight: 7 billion passes per step for a 7B model.
+
+    One backward pass costs a small constant times the forward pass. For a matmul it is exactly two matmuls of the same size, so about 2× the forward FLOPs. In general autodiff theory this ratio is bounded by a small constant (the "cheap gradient principle").
+
+    The price of reverse mode is **memory**: it must keep the forward values until the backward pass reaches them. Forward mode keeps almost nothing. Forward mode wins when there are few inputs and many outputs. You also see it in Jacobian-vector products (`torch.func.jvp`) and in Hessian-vector products (forward-over-reverse).
+  ru: |
+    Почему это важно: именно поэтому мы можем позволить себе градиенты для миллиардов весов.
+
+    Есть два способа применить цепное правило по графу:
+
+    - **Forward mode (прямой режим)** проталкивает производные вперёд вместе со значениями. Один проход даёт производную *каждого выхода* по *одному входу*.
+    - **Reverse mode (обратный режим, это и есть backprop)** вытягивает производные назад от выхода. Один проход даёт производную *одного выхода* по *каждому входу*.
+
+    В обучении миллионы или миллиарды входов (весов) и один выход (скалярный лосс). Reverse mode нужен один обратный проход. Forward mode понадобился бы один проход на каждый вес: 7 миллиардов проходов на шаг для модели 7B.
+
+    Один обратный проход стоит небольшую константу, умноженную на прямой. Для matmul это ровно два matmul того же размера, то есть около 2× FLOPs прямого прохода. В общей теории автоматического дифференцирования это отношение ограничено небольшой константой (cheap gradient principle).
+
+    Цена reverse mode — **память**: нужно держать значения прямого прохода, пока до них не дойдёт обратный. Forward mode почти ничего не хранит. Он выигрывает, когда входов мало, а выходов много. Ещё он встречается в произведениях якобиана на вектор (Jacobian-vector product, `torch.func.jvp`) и гессиана на вектор (forward-over-reverse).
+
+memory.teaser: { en: "memory: what backward stores, and activation checkpointing", ru: "память: что хранит backward и activation checkpointing" }
+memory.body:
+  en: |
+    Why it matters: in large models, activations, not weights, often decide what batch size fits.
+
+    **What is stored.** Each layer keeps what its backward needs. A linear layer keeps its input $X$ (to compute $\bar W = X^\top \bar Y$). ReLU keeps a mask of where $z > 0$. tanh keeps its output. Memory grows with batch size × sequence length × width × number of layers.
+
+    **A rough example.** One tensor of shape batch 8 × 4,096 tokens × width 4,096 in bf16 takes 8 × 4,096 × 4,096 × 2 bytes = 256 MiB. A transformer layer stores many tensors like this. Say about 20 per layer (a rough number: the real count depends on the layer and on fused kernels). Then 32 layers keep 32 × 20 × 256 MiB = 160 GiB. Compare: the weights of an 8B model in bf16 take 8 × 10⁹ × 2 bytes = 16 GB.
+
+    **Activation checkpointing** (also called gradient checkpointing) trades compute for memory. Keep only some activations, for example the input of each transformer block. During backward, run that block's forward again to recreate the rest, then do its backward.
+
+    - **Saves:** instead of everything inside every layer, you keep one tensor per layer plus the inside of one layer at a time.
+    - **Costs:** one extra forward pass. If forward = 1 unit and backward = 2 units, a step goes from 3 to 4 units: about 33% more compute.
+    - **Classic result:** with checkpoints every √n layers, memory for n layers drops to O(√n), for one extra forward pass (Chen et al., 2016).
+    - **Selective checkpointing:** recompute only the ops that are big to store but cheap to compute, such as the attention scores and activation functions. Keep the matmul outputs. This gets much of the memory saving for a few percent of extra compute (Korthikanti et al., 2022, in Megatron-LM). FlashAttention does the same inside attention: it recomputes the attention matrix in backward instead of storing it.
+    - In PyTorch: `torch.utils.checkpoint.checkpoint(block, x, use_reentrant=False)`.
+  ru: |
+    Почему это важно: в больших моделях размер батча, который влезает в память, часто ограничивают активации, а не веса.
+
+    **Что хранится.** Каждый слой хранит то, что нужно его backward. Линейный слой хранит свой вход $X$ (чтобы посчитать $\bar W = X^\top \bar Y$). ReLU хранит маску, где $z > 0$. tanh хранит свой выход. Память растёт с размером батча × длиной последовательности × шириной × числом слоёв.
+
+    **Грубый пример.** Один тензор формы батч 8 × 4096 токенов × ширина 4096 в bf16 занимает 8 × 4096 × 4096 × 2 байта = 256 MiB. Слой трансформера хранит много таких тензоров. Допустим, около 20 на слой (грубая цифра: реальное число зависит от слоя и от fused kernels). Тогда 32 слоя держат 32 × 20 × 256 MiB = 160 GiB. Для сравнения: веса модели 8B в bf16 занимают 8 × 10⁹ × 2 байта = 16 GB.
+
+    **Activation checkpointing** (его ещё называют gradient checkpointing) меняет вычисления на память. Храним только часть активаций, например вход каждого блока трансформера. Во время backward заново запускаем forward этого блока, чтобы восстановить остальное, и делаем его backward.
+
+    - **Экономия:** вместо всего, что внутри каждого слоя, храним по одному тензору на слой плюс внутренности одного слоя за раз.
+    - **Цена:** один лишний прямой проход. Если forward = 1 единица, а backward = 2, шаг вырастает с 3 до 4 единиц: примерно +33% вычислений.
+    - **Классический результат:** с контрольными точками каждые √n слоёв память для n слоёв падает до O(√n) за один лишний прямой проход (Chen et al., 2016).
+    - **Выборочный checkpointing (selective):** пересчитываем только операции, которые дорого хранить, но дёшево считать, — например, оценки attention и функции активации. Выходы matmul храним. Так получаем большую часть экономии памяти за несколько процентов лишних вычислений (Korthikanti et al., 2022, в Megatron-LM). FlashAttention делает то же внутри attention: в backward пересчитывает матрицу внимания, а не хранит её.
+    - В PyTorch: `torch.utils.checkpoint.checkpoint(block, x, use_reentrant=False)`.
+
+h.stability: { en: "Vanishing and exploding gradients", ru: "Затухающие и взрывающиеся градиенты" }
+stability.body:
+  en: |
+    The backward pass multiplies local derivatives layer by layer. So the gradient at layer 1 is a product of roughly as many factors as there are layers.
+
+    - If a typical factor is 0.5, after 20 layers the gradient is 0.5²⁰ ≈ 10⁻⁶. It **vanishes**, and the early layers stop learning.
+    - If the factor is 2, after 20 layers it is 2²⁰ ≈ 10⁶. It **explodes**: updates are huge, and the loss jumps or turns into NaN.
+
+    Example: the sigmoid derivative is at most 0.25. Ten sigmoid layers can shrink the gradient by 0.25¹⁰ ≈ 10⁻⁶ from the activations alone.
+  ru: |
+    Обратный проход перемножает локальные производные слой за слоем. Поэтому градиент на первом слое — это произведение примерно стольких множителей, сколько в сети слоёв.
+
+    - Если типичный множитель 0.5, через 20 слоёв градиент равен 0.5²⁰ ≈ 10⁻⁶. Он **затухает (vanishing)**, и первые слои перестают учиться.
+    - Если множитель 2, через 20 слоёв получится 2²⁰ ≈ 10⁶. Градиент **взрывается (exploding)**: шаги обновления огромные, лосс скачет или превращается в NaN.
+
+    Пример: производная sigmoid не больше 0.25. Десять слоёв sigmoid могут уменьшить градиент в 0.25¹⁰ ≈ 10⁻⁶ раз только за счёт активаций.
+stability.teaser: { en: "play with depth, init and residuals; the standard fixes", ru: "поиграйте с init и residual; стандартные способы лечения" }
+stability.fixes:
+  en: |
+    Why it matters: "the loss is stuck" and "the loss is NaN" are the two most common training failures. These are their usual causes.
+
+    Fixes, roughly in the order you would reach for them:
+
+    - **Good initialisation.** Choose the weight scale so each layer keeps the signal size. Xavier/Glorot init (variance $2/(n_\text{in} + n_\text{out})$) for tanh. He/Kaiming init (variance $2/n_\text{in}$) for ReLU. Try init ×0.5 and ×2 in the chart: over 30 layers, a 2× error per layer becomes a factor of 10⁸–10⁹.
+    - **ReLU-family activations** (ReLU, GELU, SiLU) in hidden layers instead of sigmoid or tanh. Their slope is about 1 for positive inputs, so they don't shrink the gradient there.
+    - **Normalization** (BatchNorm, LayerNorm, RMSNorm) rescales activations in every layer, so the signal size can't drift far.
+    - **Residual connections.** The derivative of $h + f(h)$ is $1 + f'$, so the gradient always has a direct path back. Turn on residuals in the chart: the vanishing cases are fixed. With ReLU the gradient still grows, which is why real networks combine residuals with normalization.
+    - **Gradient clipping.** If the total gradient norm is above a threshold, scale the whole gradient down to that norm (`torch.nn.utils.clip_grad_norm_`). It limits the damage from rare spikes. It does not fix the cause. LLM training often clips at a norm of 1.0.
+    - **For RNNs:** gates (LSTM, GRU) give the gradient an additive path through time, similar to a residual connection.
+  ru: |
+    Почему это важно: «лосс не падает» и «лосс стал NaN» — две самые частые поломки обучения. Это их обычные причины.
+
+    Способы лечения, примерно в том порядке, в каком за них берутся:
+
+    - **Хорошая инициализация.** Подберите масштаб весов так, чтобы каждый слой сохранял размер сигнала. Xavier/Glorot init (дисперсия $2/(n_\text{in} + n_\text{out})$) для tanh. He/Kaiming init (дисперсия $2/n_\text{in}$) для ReLU. Попробуйте init ×0.5 и ×2 на графике: на 30 слоях ошибка в 2 раза на слой превращается в множитель 10⁸–10⁹.
+    - **Активации семейства ReLU** (ReLU, GELU, SiLU) в скрытых слоях вместо sigmoid или tanh. Их наклон около 1 для положительных входов, поэтому там они не уменьшают градиент.
+    - **Нормализация** (BatchNorm, LayerNorm, RMSNorm) перемасштабирует активации в каждом слое, и размер сигнала не может далеко уплыть.
+    - **Residual connections.** Производная $h + f(h)$ равна $1 + f'$, поэтому у градиента всегда есть прямой путь назад. Включите residual на графике: затухание исчезает. С ReLU градиент всё ещё растёт — поэтому в реальных сетях residual сочетают с нормализацией.
+    - **Gradient clipping.** Если общая норма градиента больше порога, весь градиент уменьшается до этой нормы (`torch.nn.utils.clip_grad_norm_`). Это ограничивает ущерб от редких всплесков, но не лечит причину. При обучении LLM часто ставят порог нормы 1.0.
+    - **Для RNN:** гейты (LSTM, GRU) дают градиенту аддитивный путь во времени, похожий на residual connection.
+
+h.debug: { en: "Checking and debugging gradients", ru: "Проверка и отладка градиентов" }
+debug.teaser: { en: "gradient checking, mixed precision and loss scaling, NaN and zero gradients", ru: "проверка градиентов, mixed precision и loss scaling, NaN и нулевые градиенты" }
+debug.body:
+  en: |
+    Why it matters: wrong gradients often don't crash. The model still trains, just worse. You need checks.
+
+    **Gradient checking with finite differences.** Nudge one parameter by a small $\varepsilon$ in both directions and compare with backprop:
+
+    $$
+    \frac{\partial L}{\partial w} \approx \frac{L(w + \varepsilon) - L(w - \varepsilon)}{2\varepsilon}
+    $$
+
+    - Use float64 and $\varepsilon$ around $10^{-6}$. In float32, rounding errors swamp the small difference.
+    - Compare with a relative error, $|a - b| / \max(|a|, |b|)$. In float64, about $10^{-6}$ or less is fine; $10^{-2}$ or more means a bug.
+    - Turn off randomness (dropout, augmentation). Avoid kinks, such as ReLU exactly at 0.
+    - Check a few random entries per tensor, not all of them: each check costs two forward passes.
+    - In PyTorch: `torch.autograd.gradcheck(fn, inputs)` with float64 inputs.
+
+    **Mixed precision and loss scaling.** Training in fp16 or bf16 halves activation memory and makes matmuls faster. But fp16 has a small range: the largest value is 65,504, and values below about $6 \cdot 10^{-8}$ become 0. Many gradients are that small, so they **underflow** to zero.
+
+    - **Loss scaling:** multiply the loss by a big factor $S$, for example $2^{16} = 65{,}536$, before backward. Every gradient is multiplied by $S$ too, and stays in range. Divide the gradients by $S$ before the optimizer step.
+    - **Dynamic loss scaling** (PyTorch `GradScaler`): if any gradient is inf or NaN, skip this step and halve $S$. After many steps without overflow (2,000 by default), double $S$.
+    - **bf16** has the same exponent range as fp32 (8 exponent bits), so it usually needs no loss scaling. It has fewer mantissa bits (7 vs 10 in fp16), so it is less precise.
+    - Keep an fp32 copy of the weights for the update. Do sums such as softmax and norms in fp32. Autocast does this for common ops.
+
+    **Debugging NaN or zero gradients:**
+
+    - **Log the gradient norm per layer** every N steps. `clip_grad_norm_` returns the total norm, so log that too. In a healthy run, layers are within a few orders of magnitude of each other. Zeros in the early layers mean vanishing or a cut graph. A spike right before a NaN means an explosion.
+    - **All gradients are `None` or zero?** The graph is cut. Look for `.detach()`, `.item()`, `.numpy()`, `torch.no_grad()`, or a non-differentiable op such as `argmax` or rounding on the path. Or the layer has `requires_grad=False`. If gradients exist but weights don't change, check that the parameters were passed to the optimizer.
+    - **Dead ReLUs:** a unit whose input is always negative gets zero gradient forever. Check the share of zeros in each activation.
+    - **Find the first NaN:** `torch.autograd.set_detect_anomaly(True)` names the op whose backward produced the NaN. It is slow, so use it only for debugging. Or register hooks that print or assert on gradients as they pass: `tensor.register_hook(fn)`, `module.register_full_backward_hook(fn)`.
+    - **Usual NaN sources:** `log(0)`; `sqrt(x)` at 0, whose derivative is infinite; division by a tiny norm; softmax over a fully masked row; fp16 overflow. Fix with a small $\varepsilon$, clamping, or fp32 for that op.
+  ru: |
+    Почему это важно: неправильные градиенты часто ничего не роняют. Модель всё равно учится, просто хуже. Нужны проверки.
+
+    **Проверка градиентов конечными разностями (finite differences).** Сдвиньте один параметр на маленькое $\varepsilon$ в обе стороны и сравните с backprop:
+
+    $$
+    \frac{\partial L}{\partial w} \approx \frac{L(w + \varepsilon) - L(w - \varepsilon)}{2\varepsilon}
+    $$
+
+    - Используйте float64 и $\varepsilon$ порядка $10^{-6}$. Во float32 ошибки округления съедают маленькую разницу.
+    - Сравнивайте относительную ошибку, $|a - b| / \max(|a|, |b|)$. Во float64 около $10^{-6}$ и меньше — нормально; $10^{-2}$ и больше — баг.
+    - Выключите случайность (dropout, аугментации). Избегайте изломов, например ReLU ровно в 0.
+    - Проверяйте несколько случайных элементов каждого тензора, а не все: каждая проверка стоит двух прямых проходов.
+    - В PyTorch: `torch.autograd.gradcheck(fn, inputs)` на входах float64.
+
+    **Mixed precision и loss scaling.** Обучение в fp16 или bf16 вдвое уменьшает память под активации и ускоряет matmul. Но у fp16 маленький диапазон: максимум 65 504, а значения меньше примерно $6 \cdot 10^{-8}$ превращаются в 0. Многие градиенты настолько малы, и они **обнуляются (underflow)**.
+
+    - **Loss scaling:** перед backward умножьте лосс на большой множитель $S$, например $2^{16} = 65\,536$. Каждый градиент тоже умножится на $S$ и останется в диапазоне. Перед шагом оптимизатора разделите градиенты на $S$.
+    - **Динамический loss scaling** (`GradScaler` в PyTorch): если какой-то градиент inf или NaN, пропускаем шаг и уменьшаем $S$ вдвое. После многих шагов без переполнения (по умолчанию 2000) увеличиваем $S$ вдвое.
+    - **bf16** имеет тот же диапазон экспоненты, что и fp32 (8 бит экспоненты), поэтому обычно ему не нужен loss scaling. Зато у него меньше бит мантиссы (7 против 10 у fp16), и точность ниже.
+    - Храните копию весов в fp32 для обновления. Суммы вроде softmax и норм считайте в fp32. Autocast делает это для типичных операций.
+
+    **Отладка NaN и нулевых градиентов:**
+
+    - **Логируйте норму градиента по слоям** каждые N шагов. `clip_grad_norm_` возвращает общую норму — логируйте и её. В здоровом обучении слои отличаются не больше чем на несколько порядков. Нули в первых слоях — затухание или разорванный граф. Всплеск прямо перед NaN — взрыв.
+    - **Все градиенты `None` или нули?** Граф разорван. Ищите на пути `.detach()`, `.item()`, `.numpy()`, `torch.no_grad()` или недифференцируемую операцию вроде `argmax` или округления. Или у слоя `requires_grad=False`. Если градиенты есть, а веса не меняются, проверьте, что параметры переданы в оптимизатор.
+    - **Мёртвые ReLU (dead ReLU):** у нейрона, чей вход всегда отрицательный, градиент навсегда равен нулю. Смотрите долю нулей в каждой активации.
+    - **Найти первый NaN:** `torch.autograd.set_detect_anomaly(True)` называет операцию, чей backward дал NaN. Это медленно, поэтому только для отладки. Или повесьте хуки (hooks), которые печатают или проверяют градиенты по пути: `tensor.register_hook(fn)`, `module.register_full_backward_hook(fn)`.
+    - **Обычные источники NaN:** `log(0)`; `sqrt(x)` в нуле, где производная бесконечна; деление на крошечную норму; softmax по полностью замаскированной строке; переполнение fp16. Лечится маленьким $\varepsilon$, обрезкой значений (clamp) или fp32 для этой операции.
+
+h.scale: { en: "Training memory at scale", ru: "Память при обучении больших моделей" }
+scale.teaser: { en: "memory planning: what fits on your GPUs, and what to do when it doesn't", ru: "планирование памяти: что влезает в GPU и что делать, если не влезает" }
+scale.body:
+  en: |
+    Why it matters: at Lead level the question is not "how does backprop work". It is "will this run fit on our GPUs, and what is the cheapest way to make it fit?"
+
+    **1. Count bytes per parameter.** A common rule of thumb for mixed-precision training with Adam (it comes from the ZeRO paper):
+
+    <div class="table-wrap">
+
+    | What | Bytes per parameter |
+    |---|---|
+    | weights in bf16/fp16 | 2 |
+    | gradients in bf16/fp16 | 2 |
+    | fp32 master copy of the weights | 4 |
+    | Adam first moment $m$ (fp32) | 4 |
+    | Adam second moment $v$ (fp32) | 4 |
+    | **total** | **16** |
+
+    </div>
+
+    It is a rule of thumb. Real setups differ: some keep gradients in fp32, some skip the master copy, 8-bit optimizers shrink $m$ and $v$. Activations, temporary buffers and memory fragmentation come on top.
+
+    Example: full fine-tuning of a 7B model needs 7 × 10⁹ × 16 bytes = 112 GB before activations. One 80 GB GPU is not enough, even at batch size 1.
+
+    **2. Estimate the activations.** They grow with micro-batch × sequence length × hidden size × layers (see the rough example in the memory section above). Measure, don't guess: run a few steps and read `torch.cuda.max_memory_allocated()`.
+
+    **3. Options when it doesn't fit:**
+
+    <div class="table-wrap">
+
+    | Option | What it saves | Price |
+    |---|---|---|
+    | activation checkpointing | most of the activation memory | about +33% compute with full recompute; a few % with selective |
+    | smaller micro-batch + gradient accumulation | activations ÷ k for k micro-batches; the effective batch stays the same | no extra FLOPs, but small matmuls use the GPU less well; BatchNorm sees smaller batches |
+    | ZeRO-1, then ZeRO-2 | shard the optimizer state (12 bytes), then the gradients (2 bytes), across N GPUs | about the same communication as plain data parallel |
+    | ZeRO-3 / FSDP | also shard the weights: all 16 bytes ÷ N | about 1.5× the communication of data parallel: weights are gathered layer by layer, in forward and in backward |
+    | CPU / NVMe offload | moves the optimizer state off the GPU | much slower steps, limited by PCIe |
+    | LoRA or frozen layers | no gradients or optimizer state for frozen weights | you train a different model; quality may drop |
+
+    </div>
+
+    Worked numbers for 7B on 8 GPUs:
+
+    - ZeRO-1: weights and gradients stay whole (2 + 2 bytes), the optimizer state is split (12 / 8 = 1.5 bytes). Total 5.5 bytes × 7 × 10⁹ ≈ 38.5 GB per GPU.
+    - ZeRO-3 / FSDP: 112 GB / 8 = 14 GB per GPU. That leaves most of an 80 GB GPU for activations.
+
+    **4. How to decide.**
+
+    - **Pick the metric first:** tokens (or images) per second per GPU at a fixed effective batch size. Better still: time and cost to reach the target loss.
+    - **Benchmark each candidate** for a few hundred steps. Record peak memory, step time and MFU (model FLOPs utilization: useful FLOPs per second ÷ the GPU's peak FLOPs per second).
+    - **Keep headroom**, for example about 10% below the memory limit. Sequence lengths and fragmentation vary during a run.
+    - **Check correctness:** the loss curve should match a baseline over the first steps. Accumulation and sharding should give the same result up to rounding.
+    - **Remember the second-order effect:** freeing memory can allow a bigger micro-batch, which uses the GPU better. So checkpointing sometimes pays for its own recompute.
+    - **A sensible order to try:** mixed precision → ZeRO-1/2 → selective checkpointing → full checkpointing or ZeRO-3/FSDP → offload as a last resort. With a slow network between nodes, prefer checkpointing over heavier sharding. With a fast interconnect, FSDP is usually cheap.
+  ru: |
+    Почему это важно: на уровне Lead вопрос не «как работает backprop», а «влезет ли этот запуск в наши GPU и как дешевле всего сделать, чтобы влез?»
+
+    **1. Посчитайте байты на параметр.** Частое эмпирическое правило для обучения в mixed precision с Adam (оно из статьи про ZeRO):
+
+    <div class="table-wrap">
+
+    | Что | Байт на параметр |
+    |---|---|
+    | веса в bf16/fp16 | 2 |
+    | градиенты в bf16/fp16 | 2 |
+    | копия весов в fp32 (master weights) | 4 |
+    | первый момент Adam $m$ (fp32) | 4 |
+    | второй момент Adam $v$ (fp32) | 4 |
+    | **итого** | **16** |
+
+    </div>
+
+    Это эмпирическое правило. Реальные конфигурации отличаются: где-то градиенты в fp32, где-то нет копии весов в fp32, 8-битные оптимизаторы уменьшают $m$ и $v$. Активации, временные буферы и фрагментация памяти — сверху.
+
+    Пример: полный fine-tuning модели 7B требует 7 × 10⁹ × 16 байт = 112 GB ещё до активаций. Одной GPU на 80 GB не хватит даже при размере батча 1.
+
+    **2. Оцените активации.** Они растут с micro-batch × длиной последовательности × шириной × числом слоёв (см. грубый пример в разделе про память выше). Измеряйте, а не угадывайте: запустите несколько шагов и посмотрите `torch.cuda.max_memory_allocated()`.
+
+    **3. Варианты, если не влезает:**
+
+    <div class="table-wrap">
+
+    | Вариант | Что экономит | Цена |
+    |---|---|---|
+    | activation checkpointing | большую часть памяти под активации | около +33% вычислений при полном пересчёте; несколько % при выборочном |
+    | меньший micro-batch + gradient accumulation | активации ÷ k для k micro-batch; эффективный батч тот же | лишних FLOPs нет, но маленькие matmul хуже загружают GPU; BatchNorm видит меньшие батчи |
+    | ZeRO-1, затем ZeRO-2 | шардирует состояние оптимизатора (12 байт), затем градиенты (2 байта) по N GPU | примерно тот же объём коммуникаций, что у обычного data parallel |
+    | ZeRO-3 / FSDP | шардирует ещё и веса: все 16 байт ÷ N | около 1.5× коммуникаций data parallel: веса собираются слой за слоем и в forward, и в backward |
+    | выгрузка на CPU / NVMe (offload) | уносит состояние оптимизатора с GPU | шаги намного медленнее, упираются в PCIe |
+    | LoRA или замороженные слои | нет градиентов и состояния оптимизатора для замороженных весов | вы обучаете другую модель; качество может упасть |
+
+    </div>
+
+    Посчитаем для 7B на 8 GPU:
+
+    - ZeRO-1: веса и градиенты целиком (2 + 2 байта), состояние оптимизатора делится (12 / 8 = 1.5 байта). Итого 5.5 байта × 7 × 10⁹ ≈ 38.5 GB на GPU.
+    - ZeRO-3 / FSDP: 112 GB / 8 = 14 GB на GPU. На GPU с 80 GB большая часть памяти остаётся под активации.
+
+    **4. Как решать.**
+
+    - **Сначала выберите метрику:** токенов (или картинок) в секунду на GPU при фиксированном эффективном батче. Ещё лучше — время и деньги до целевого лосса.
+    - **Прогоните каждый вариант** несколько сотен шагов. Запишите пиковую память, время шага и MFU (model FLOPs utilization: полезные FLOPs в секунду ÷ пиковые FLOPs в секунду у GPU).
+    - **Оставьте запас**, например около 10% до лимита памяти. Длины последовательностей и фрагментация меняются по ходу обучения.
+    - **Проверьте корректность:** кривая лосса на первых шагах должна совпадать с базовой. Accumulation и шардирование должны давать тот же результат с точностью до округления.
+    - **Учтите эффект второго порядка:** освобождённая память позволяет взять больший micro-batch, а он лучше загружает GPU. Поэтому checkpointing иногда окупает свой пересчёт.
+    - **Разумный порядок попыток:** mixed precision → ZeRO-1/2 → выборочный checkpointing → полный checkpointing или ZeRO-3/FSDP → offload в крайнем случае. При медленной сети между узлами лучше checkpointing, чем более тяжёлое шардирование. При быстром interconnect FSDP обычно обходится дёшево.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Backprop is the optimizer." Backprop only computes the gradients. The optimizer (SGD, Adam) decides how to use them.
+    - Writing `grad = …` instead of `grad += …`. A value used twice must collect both parts, or the gradient is silently wrong.
+    - Forgetting `zero_grad()`. Gradients from earlier steps keep adding up, and the effective step size grows.
+    - "Backward costs the same as forward." It costs about 2× the forward FLOPs, and it needs the stored activations in memory.
+    - Giving $\bar W$ the shape of the output. A gradient has the shape of the thing it is for: $\bar W = X^\top \bar Y$ has the shape of $W$.
+    - Logging `total_loss += loss` with the tensor. This keeps every step's graph alive, and memory grows. Use `loss.item()`.
+    - "Gradient clipping fixes vanishing gradients." Clipping only caps large gradients. Vanishing needs a better init, normalization or residual connections.
+  ru: |
+    - «Backprop — это оптимизатор». Backprop только считает градиенты. Как их использовать, решает оптимизатор (SGD, Adam).
+    - Писать `grad = …` вместо `grad += …`. Значение, использованное дважды, должно собрать обе части, иначе градиент тихо окажется неверным.
+    - Забыть `zero_grad()`. Градиенты прошлых шагов продолжают складываться, и реальный шаг растёт.
+    - «Backward стоит столько же, сколько forward». Он стоит примерно 2× FLOPs прямого прохода, и ему нужны сохранённые активации в памяти.
+    - Давать $\bar W$ форму выхода. У градиента форма того, для чего он: $\bar W = X^\top \bar Y$ имеет форму $W$.
+    - Логировать `total_loss += loss` тензором. Так граф каждого шага остаётся в памяти, и память растёт. Используйте `loss.item()`.
+    - «Gradient clipping лечит затухающие градиенты». Clipping только обрезает большие градиенты. От затухания помогают init, нормализация или residual connections.
