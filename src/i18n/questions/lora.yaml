@@ -129,7 +129,7 @@ lora-merge.key_points:
     - "Влитая модель — полная копия на каждую задачу: гигабайты вместо мегабайт"
 lora-merge.answer:
   en: |
-    The adapter is linear, so it can be folded into the weight: $W' = W + \frac{\alpha}{r} BA$. You compute this once after training. The new $W'$ has the same shape as $W$, so the model runs exactly as fast as the base. Adapters built from extra layers (the older "adapter" layers between blocks) cannot do this, because they add new layers in series.
+    The adapter is linear, so it can be folded into the weight: $W' = W + \frac{\alpha}{r} BA$. You compute this once after training. The new $W'$ has the same shape as $W$, so the model runs exactly as fast as the base. Adapters built from extra layers (the older "adapter" layers between blocks) cannot do this: they add new layers in series, with a nonlinearity inside.
 
     When not to merge:
 
@@ -139,7 +139,7 @@ lora-merge.answer:
 
     The price of not merging is small: one extra pair of thin matmuls per adapted layer, under 1% more FLOPs for $r = 16$ on a 4096 × 4096 layer. The real overhead depends on the kernels.
   ru: |
-    Адаптер линейный, поэтому его можно сложить с весом: $W' = W + \frac{\alpha}{r} BA$. Это считается один раз после обучения. У $W'$ та же форма, что у $W$, поэтому модель работает ровно так же быстро, как база. Адаптеры из дополнительных слоёв (старые «adapter»-слои между блоками) так не умеют: они добавляют новые слои последовательно.
+    Адаптер линейный, поэтому его можно сложить с весом: $W' = W + \frac{\alpha}{r} BA$. Это считается один раз после обучения. У $W'$ та же форма, что у $W$, поэтому модель работает ровно так же быстро, как база. Адаптеры из дополнительных слоёв (старые «adapter»-слои между блоками) так не умеют: они добавляют новые слои последовательно, с нелинейностью внутри.
 
     Когда не вливать:
 
@@ -168,7 +168,7 @@ lora-targets.key_points:
     - "Embeddings и выходной слой обычно заморожены, если не добавляли новые токены"
 lora-targets.answer:
   en: |
-    The original LoRA paper adapted only the attention query and value matrices. For a fixed budget of trainable parameters, that worked best in their GPT-3 experiments.
+    The original LoRA paper adapted only the attention query and value matrices in most experiments. In their GPT-3 study with a fixed budget of trainable parameters, q and v together (or all four attention matrices at a lower rank) clearly beat putting the whole budget into one matrix.
 
     Today the usual default is **all linear layers** in each block: q, k, v, o and the MLP projections. The QLoRA paper found that adapters on all linear layers were needed to match full 16-bit fine-tuning. A useful rule: spreading the budget over more layers often helps more than raising the rank on a few layers. The cost is more trainable parameters: for a 7B model with $r = 16$, about 40M for all linear layers against about 8M for q and v.
 
@@ -176,7 +176,7 @@ lora-targets.answer:
 
     In practice: start with all linear layers. Go narrower only if memory or adapter size is tight, and check the validation metric when you do.
   ru: |
-    В исходной статье про LoRA адаптировали только матрицы query и value в attention. В их экспериментах на GPT-3 это работало лучше всего при фиксированном бюджете обучаемых параметров.
+    В исходной статье про LoRA в большинстве экспериментов адаптировали только матрицы query и value в attention. В их опыте на GPT-3 с фиксированным бюджетом обучаемых параметров q и v вместе (или все четыре матрицы attention с меньшим рангом) явно обошли вариант, где весь бюджет отдан одной матрице.
 
     Сегодня обычный выбор по умолчанию — **все линейные слои** в блоке: q, k, v, o и проекции MLP. В статье про QLoRA показали, что адаптеры на всех линейных слоях нужны, чтобы догнать полный fine-tuning в 16 битах. Полезное правило: распределить бюджет по большему числу слоёв часто полезнее, чем поднять ранг на нескольких слоях. Цена — больше обучаемых параметров: для модели 7B при $r = 16$ около 40M на всех линейных слоях против примерно 8M на q и v.
 
@@ -425,7 +425,7 @@ lora-no-effect.answer:
     1. **Is it applied at eval?** Run one prompt with the adapter enabled and disabled and compare the logits. If they are identical, the adapter is not loaded, is disabled, or you are evaluating the base model object.
     2. **Did $B$ move?** Load the adapter weights and print the norm of $B$ per layer. All zeros means training never updated it.
     3. **Did training cover the right layers?** Print the trainable parameter count and the names of the adapted modules. A `target_modules` name that matches nothing in this model architecture gives zero or very few adapters.
-    4. **Did gradients flow?** Check that the optimizer received the adapter parameters and that their `.grad` is not None after one step. With gradient checkpointing and frozen embeddings, Hugging Face needs `enable_input_require_grads()`.
+    4. **Did gradients flow?** Check that the optimizer received the adapter parameters and that their `.grad` is not None after one step. With reentrant gradient checkpointing and frozen embeddings, Hugging Face needs `enable_input_require_grads()`.
     5. **Is the step size sensible?** A learning rate meant for full fine-tuning (1e-5) or a tiny $\alpha / r$ can make the change too small to see.
     6. **Is it the right file?** The saved adapter may be from step 0, or the wrong checkpoint was loaded.
 
@@ -436,7 +436,7 @@ lora-no-effect.answer:
     1. **Применяется ли он на eval?** Прогоните один промпт с включённым и выключенным адаптером и сравните логиты. Если они одинаковые, адаптер не загружен, выключен, или вы оцениваете объект базовой модели.
     2. **Сдвинулась ли $B$?** Загрузите веса адаптера и выведите норму $B$ по слоям. Одни нули — обучение её ни разу не обновило.
     3. **Обучались ли нужные слои?** Выведите число обучаемых параметров и имена адаптированных модулей. Имя в `target_modules`, которому ничего не соответствует в этой архитектуре, даёт ноль или очень мало адаптеров.
-    4. **Шли ли градиенты?** Проверьте, что оптимизатор получил параметры адаптера и что их `.grad` не None после одного шага. При gradient checkpointing и замороженных embeddings в Hugging Face нужен `enable_input_require_grads()`.
+    4. **Шли ли градиенты?** Проверьте, что оптимизатор получил параметры адаптера и что их `.grad` не None после одного шага. При reentrant gradient checkpointing и замороженных embeddings в Hugging Face нужен `enable_input_require_grads()`.
     5. **Разумный ли размер шага?** Learning rate от полного fine-tuning (1e-5) или крошечный $\alpha / r$ могут сделать изменение слишком маленьким, чтобы его заметить.
     6. **Тот ли файл?** Возможно, сохранили адаптер с шага 0 или загрузили не тот чекпоинт.
 
@@ -521,7 +521,7 @@ lora-multi-tenant.answer:
 
     **Serving.** Use an engine with multi-adapter batching (vLLM supports many LoRA adapters; Punica and S-LoRA introduced the kernels). In one batch, every request shares the base matmul, and a gather kernel applies each request's own $A$ and $B$. So a GPU serves many customers at once, not one at a time.
 
-    **Memory.** Standardise the adapter: for example $r = 16$ on all linear layers is about 80 MB in bf16, so 500 of them are 40 GB. That does not fit on one 80 GB GPU next to the base and the KV cache. So keep the active adapters on the GPU, the rest in CPU memory or on disk, and load them on demand with LRU eviction. Smaller adapters ($r = 8$ on q and v: about 8.4 MB, 4.2 GB for all 500) fit, but may lose quality; measure. Cap the maximum rank, because kernels and memory are sized for it.
+    **Memory.** Standardise the adapter: for example $r = 16$ on all linear layers is about 80 MB in bf16, so 500 of them are 40 GB. With the 13.5 GB base, that is about 54 GB of an 80 GB GPU, so little is left for the KV cache. So keep the active adapters on the GPU, the rest in CPU memory or on disk, and load them on demand with LRU eviction. Smaller adapters ($r = 8$ on q and v: about 8.4 MB, 4.2 GB for all 500) fit, but may lose quality; measure. Cap the maximum rank, because kernels and memory are sized for it.
 
     **Big customers.** For the top few by traffic, consider a dedicated merged deployment: zero adapter overhead and isolated capacity.
 
@@ -539,7 +539,7 @@ lora-multi-tenant.answer:
 
     **Сервинг.** Берите движок с batching для разных адаптеров (vLLM умеет обслуживать много LoRA-адаптеров; ядра для этого предложили Punica и S-LoRA). В одном batch все запросы делят умножение на базу, а gather-ядро применяет для каждого запроса его собственные $A$ и $B$. Так одна GPU обслуживает многих клиентов одновременно, а не по очереди.
 
-    **Память.** Стандартизуйте адаптер: например, $r = 16$ на всех линейных слоях — это около 80 MB в bf16, значит, 500 штук — 40 GB. Это не влезет на одну GPU с 80 GB рядом с базой и KV cache. Поэтому держите активные адаптеры на GPU, остальные — в памяти CPU или на диске, подгружайте по требованию и вытесняйте по LRU. Адаптеры поменьше ($r = 8$ на q и v: около 8,4 MB, 4,2 GB на все 500) влезут, но могут потерять в качестве; меряйте. Ограничьте максимальный ранг: ядра и память рассчитываются под него.
+    **Память.** Стандартизуйте адаптер: например, $r = 16$ на всех линейных слоях — это около 80 MB в bf16, значит, 500 штук — 40 GB. Вместе с базой в 13,5 GB это около 54 GB из 80 GB на GPU, и на KV cache остаётся мало. Поэтому держите активные адаптеры на GPU, остальные — в памяти CPU или на диске, подгружайте по требованию и вытесняйте по LRU. Адаптеры поменьше ($r = 8$ на q и v: около 8,4 MB, 4,2 GB на все 500) влезут, но могут потерять в качестве; меряйте. Ограничьте максимальный ранг: ядра и память рассчитываются под него.
 
     **Крупные клиенты.** Для нескольких самых нагруженных подумайте об отдельном деплое с влитым адаптером: никаких накладных расходов на адаптер и своя изолированная мощность.
 

@@ -53,7 +53,7 @@ export type Pipeline = {
 };
 
 /**
- * The usual order (Hugging Face transformers, vLLM): temperature → top-k → top-p → min-p.
+ * Hugging Face transformers order: temperature → top-k → top-p → min-p (vLLM applies min-p before top-k/top-p).
  * topK ≤ 0 or ≥ vocab = off; topP ≥ 1 = off; minP ≤ 0 = off. Each filter sees only the tokens
  * the previous filters kept, renormalised. The top token is never removed.
  */

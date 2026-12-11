@@ -72,7 +72,7 @@ math.body:
 
     The arithmetic for T = 1: $e^2 = 7.39$, $e^1 = 2.72$, $e^0 = 1$. The sum is 11.11. So the top token gets 7.39 / 11.11 = 0.665.
 
-    - **T < 1** makes the gaps between logits bigger, so the distribution gets sharper. As T → 0, all probability goes to the top token. That is greedy decoding. You cannot divide by 0, so libraries treat T = 0 as "take the argmax".
+    - **T < 1** makes the gaps between logits bigger, so the distribution gets sharper. As T → 0, all probability goes to the top token. That is greedy decoding. You cannot divide by 0, so most APIs and serving engines treat T = 0 as "take the argmax". Hugging Face `generate` instead raises an error and asks for `do_sample=False`.
     - **T > 1** makes the gaps smaller, so the distribution gets flatter. As T → ∞, every token gets the same chance.
     - Temperature **never changes the order** of tokens. It only changes how far apart their probabilities are.
 
@@ -114,7 +114,7 @@ math.body:
 
     Арифметика для T = 1: $e^2 = 7.39$, $e^1 = 2.72$, $e^0 = 1$. Сумма 11.11. Значит, лучший токен получает 7.39 / 11.11 = 0.665.
 
-    - **T < 1** увеличивает разрывы между логитами, распределение становится острее. При T → 0 вся вероятность уходит лучшему токену. Это и есть жадное декодирование. На 0 делить нельзя, поэтому библиотеки понимают T = 0 как «взять argmax».
+    - **T < 1** увеличивает разрывы между логитами, распределение становится острее. При T → 0 вся вероятность уходит лучшему токену. Это и есть жадное декодирование. На 0 делить нельзя, поэтому большинство API и движков сервинга понимают T = 0 как «взять argmax». А `generate` в Hugging Face вместо этого выдаёт ошибку и просит `do_sample=False`.
     - **T > 1** уменьшает разрывы, распределение становится площе. При T → ∞ у всех токенов одинаковый шанс.
     - Температура **никогда не меняет порядок** токенов. Она меняет только то, насколько далеко друг от друга их вероятности.
 
@@ -318,7 +318,7 @@ determinism.body:
     - **batch size and batch content:** the server groups your request with others. A different batch shape can make the kernel split the sum differently;
     - sequence length and how the prompt is split into chunks;
     - the GPU model, the library and driver versions, and the number of GPUs the model is split over;
-    - some kernels (for example, ones that use atomic adds) can even differ between two identical runs.
+    - some kernels (for example, ones that use atomic adds) can even differ between two identical runs. A typical LLM forward pass uses almost none of them.
 
     So the logits differ in the last bits. Usually this changes nothing. But when the top two tokens are almost tied, the argmax flips. After one different token, the rest of the answer goes a different way, because every next step depends on it. Low-precision formats like bf16 make the differences bigger. In mixture-of-experts models, a tiny change can also send a token to a different expert.
 
@@ -338,11 +338,11 @@ determinism.body:
     - **размера и состава batch:** сервер объединяет ваш запрос с чужими. При другой форме batch ядро (kernel) может разбить сумму иначе;
     - длины последовательности и того, как промпт порезан на куски (chunks);
     - модели GPU, версий библиотек и драйверов, числа GPU, по которым разрезана модель;
-    - некоторые ядра (например, с атомарными сложениями) дают разный результат даже в двух одинаковых запусках.
+    - некоторые ядра (например, с атомарными сложениями) дают разный результат даже в двух одинаковых запусках. В обычном прямом проходе LLM таких ядер почти нет.
 
     Поэтому логиты отличаются в последних битах. Обычно это ничего не меняет. Но когда два лучших токена почти равны, argmax переключается. После одного другого токена весь остальной ответ идёт по-другому, потому что каждый следующий шаг зависит от предыдущего. Форматы низкой точности вроде bf16 увеличивают разницу. В моделях mixture-of-experts крошечное изменение может ещё и отправить токен к другому эксперту.
 
-    Работа Thinking Machines Lab (2025) показала, что главная причина при сервинге LLM — ядра не **инвариантны к batch (batch-invariant)**: результат одного запроса зависит от того, что ещё лежит в batch. Batch-invariant ядра убирают эту проблему ценой части скорости.
+    Работа Thinking Machines Lab (2025) пришла к выводу, что главная причина при сервинге LLM — ядра не **инвариантны к batch (batch-invariant)**: результат одного запроса зависит от того, что ещё лежит в batch. Batch-invariant ядра убирают эту проблему ценой части скорости.
 
     **Что делать:**
 
@@ -361,7 +361,7 @@ spec.intro:
 spec.teaser: { en: "the accept/reject rule, why it is exact, and the speed-up formula with numbers", ru: "правило принятия и отклонения, почему оно точное, и формула ускорения в цифрах" }
 spec.body:
   en: |
-    This is one of the main tools for lowering latency in LLM serving. It was published by two groups in 2023: Leviathan et al. (Google) and Chen et al. (DeepMind).
+    This is one of the main tools for lowering latency in LLM serving. It was published by two groups in 2022–2023: Leviathan et al. (Google) and Chen et al. (DeepMind).
 
     **Why checking is cheap.** At decode time a forward pass over 5 tokens costs about the same as over 1 token. The time goes into reading the weights, and they are read once either way. So the big model can check $k$ guesses almost for free.
 
@@ -403,7 +403,7 @@ spec.body:
     - the **batch is large**: the GPU is busy with real maths, so checking $k$ extra tokens per sequence is no longer free;
     - $k$ is too large: rejected tokens are wasted work for both models.
   ru: |
-    Это один из главных инструментов для снижения задержки (latency) при сервинге LLM. Его опубликовали две группы в 2023 году: Leviathan et al. (Google) и Chen et al. (DeepMind).
+    Это один из главных инструментов для снижения задержки (latency) при сервинге LLM. Его опубликовали две группы в 2022–2023 годах: Leviathan et al. (Google) и Chen et al. (DeepMind).
 
     **Почему проверка дешёвая.** На этапе decode прямой проход по 5 токенам стоит примерно столько же, сколько по 1 токену. Время уходит на чтение весов, а они читаются один раз в любом случае. Поэтому большая модель может проверить $k$ догадок почти бесплатно.
 
@@ -450,7 +450,7 @@ spec.variants:
     **Where the draft comes from:**
 
     - **A separate small model** of the same family, so it shares the tokenizer.
-    - **Extra heads on the target model** (self-drafting). Medusa adds several small heads on top of the model. Each head guesses a token further ahead. EAGLE drafts from the target model's own hidden features with a small extra layer. Models trained with **multi-token prediction (MTP)**, such as DeepSeek-V3, can use their extra prediction modules as a draft.
+    - **Extra heads on the target model** (self-drafting). Medusa adds several small heads on top of the model. Each head guesses a token further ahead. EAGLE drafts from the target model's own hidden features with a small extra head (one transformer layer). Models trained with **multi-token prediction (MTP)**, such as DeepSeek-V3, can use their extra prediction modules as a draft.
     - **No model at all:** *prompt lookup* (n-gram drafting) copies the next few tokens from a matching place in the prompt. It works well when the output repeats the input: code editing, quoting retrieved documents, rewriting.
 
     **Tree verification.** Instead of one chain of $k$ guesses, check several candidate branches at once. A tree-shaped attention mask lets one target pass score them all. This raises the number of accepted tokens per pass.
@@ -460,7 +460,7 @@ spec.variants:
     **Откуда берётся черновик:**
 
     - **Отдельная маленькая модель** того же семейства, чтобы токенизатор был общий.
-    - **Дополнительные головы на самой target-модели** (self-drafting). Medusa добавляет поверх модели несколько маленьких голов. Каждая угадывает токен на шаг дальше. EAGLE строит черновик по скрытым признакам (hidden features) самой target-модели с помощью небольшого дополнительного слоя. Модели, обученные с **multi-token prediction (MTP)**, например DeepSeek-V3, могут использовать свои дополнительные модули предсказания как draft.
+    - **Дополнительные головы на самой target-модели** (self-drafting). Medusa добавляет поверх модели несколько маленьких голов. Каждая угадывает токен на шаг дальше. EAGLE строит черновик по скрытым признакам (hidden features) самой target-модели с помощью небольшой дополнительной головы (один слой трансформера). Модели, обученные с **multi-token prediction (MTP)**, например DeepSeek-V3, могут использовать свои дополнительные модули предсказания как draft.
     - **Совсем без модели:** *prompt lookup* (n-gram drafting) копирует следующие несколько токенов из подходящего места в промпте. Это хорошо работает, когда выход повторяет вход: правка кода, цитирование найденных документов, переписывание текста.
 
     **Проверка деревом (tree verification).** Вместо одной цепочки из $k$ догадок проверяют сразу несколько веток. Маска attention в форме дерева позволяет оценить их все за один проход target. Так за проход принимается больше токенов.
@@ -496,7 +496,7 @@ structured.body:
     **How it works.** A grammar engine tracks where we are in the grammar. At each step it computes which tokens are allowed next. All other tokens get logit $-\infty$. Then sampling goes on as usual over the allowed tokens. The model cannot write invalid output, except when it hits max tokens in the middle of an object.
 
     - A regular expression or a simple JSON schema can be turned into a **finite-state machine**. Outlines precomputes, for each state, which vocabulary tokens are allowed.
-    - Nested structures (deep JSON, code) need a **context-free grammar**, which needs a stack (a *pushdown automaton*). XGrammar, llguidance and llama.cpp's GBNF grammars work this way. vLLM and SGLang can use such engines for guided decoding.
+    - Nested structures (deep JSON, code) need a **context-free grammar**, which needs a stack (a *pushdown automaton*). XGrammar and llama.cpp's GBNF grammars work this way. llguidance parses the grammar with an Earley parser, which also handles nesting. vLLM and SGLang can use such engines for guided decoding.
     - **The hard part:** tokens do not line up with grammar symbols. One token such as `",` covers several symbols. The engine must check the whole vocabulary of 100k+ tokens at every step, so good engines precompute most of the mask.
 
     **Where it hurts:**
@@ -514,7 +514,7 @@ structured.body:
     **Как это работает.** Грамматический движок следит, где мы находимся в грамматике. На каждом шаге он вычисляет, какие токены допустимы дальше. Все остальные токены получают логит $-\infty$. Дальше сэмплирование идёт как обычно, но только среди допустимых токенов. Модель не может написать невалидный выход — разве что упрётся в max tokens посреди объекта.
 
     - Регулярное выражение или простую JSON-схему можно превратить в **конечный автомат (finite-state machine)**. Outlines заранее считает для каждого состояния, какие токены словаря допустимы.
-    - Вложенным структурам (глубокий JSON, код) нужна **контекстно-свободная грамматика**, а ей нужен стек (*автомат с магазинной памятью*, pushdown automaton). Так работают XGrammar, llguidance и грамматики GBNF в llama.cpp. vLLM и SGLang умеют использовать такие движки для guided decoding.
+    - Вложенным структурам (глубокий JSON, код) нужна **контекстно-свободная грамматика**, а ей нужен стек (*автомат с магазинной памятью*, pushdown automaton). Так работают XGrammar и грамматики GBNF в llama.cpp. llguidance разбирает грамматику парсером Эрли (Earley parser), который тоже справляется с вложенностью. vLLM и SGLang умеют использовать такие движки для guided decoding.
     - **Сложная часть:** токены не совпадают с символами грамматики. Один токен вроде `",` покрывает несколько символов. Движок должен проверять весь словарь из 100k+ токенов на каждом шаге, поэтому хорошие движки заранее считают большую часть маски.
 
     **Где это вредит:**
@@ -537,7 +537,7 @@ logprobs.body:
     - **Cheap classifier.** Ask a yes/no question and read $p(\text{Yes})$ and $p(\text{No})$ at one position. One forward pass, no sampling, and you get a score you can threshold.
     - **Flag weak spots.** Tokens with low probability, or a small gap between the top two, mark places where the model was unsure. Send those answers to review.
 
-    **Calibration.** A model is *calibrated* if, among answers it gives with 80% confidence, about 80% are right. Check it with a *reliability diagram*: group answers by confidence and plot accuracy per group. The *expected calibration error* (ECE) summarises the gaps. Pretrained models are often fairly well calibrated on multiple-choice questions. Fine-tuning with RLHF often makes them overconfident. The GPT-4 technical report showed this for GPT-4. A simple fix is *temperature scaling*: fit one temperature on a held-out set so the probabilities match the observed accuracy.
+    **Calibration.** A model is *calibrated* if, among answers it gives with 80% confidence, about 80% are right. Check it with a *reliability diagram*: group answers by confidence and plot accuracy per group. The *expected calibration error* (ECE) summarises the gaps. Pretrained models are often fairly well calibrated on multiple-choice questions. Fine-tuning with RLHF often makes calibration worse, usually towards overconfidence. The GPT-4 technical report showed that post-training hurt GPT-4's calibration: on a subset of MMLU the ECE grew from 0.007 to 0.074. A simple fix is *temperature scaling*: fit one temperature on a held-out set so the probabilities match the observed accuracy.
 
     **Pitfalls:**
 
@@ -551,7 +551,7 @@ logprobs.body:
     - **Дешёвый классификатор.** Задайте вопрос «да/нет» и прочитайте $p(\text{Yes})$ и $p(\text{No})$ на одной позиции. Один прямой проход, без сэмплирования, и у вас есть оценка, к которой можно применить порог.
     - **Отметить слабые места.** Токены с низкой вероятностью или с маленьким разрывом между двумя лучшими показывают, где модель сомневалась. Такие ответы отправляйте на проверку.
 
-    **Калибровка (calibration).** Модель *откалибрована*, если среди ответов, данных с уверенностью 80%, правильных примерно 80%. Проверяют это *диаграммой надёжности (reliability diagram)*: группируем ответы по уверенности и рисуем точность в каждой группе. *Ожидаемая ошибка калибровки* (expected calibration error, ECE) сводит отклонения в одно число. Предобученные модели часто неплохо откалиброваны на вопросах с вариантами ответа. Дообучение через RLHF часто делает их слишком уверенными. Технический отчёт GPT-4 показал это для GPT-4. Простое исправление — *temperature scaling*: подобрать одну температуру на отложенной выборке, чтобы вероятности совпали с наблюдаемой точностью.
+    **Калибровка (calibration).** Модель *откалибрована*, если среди ответов, данных с уверенностью 80%, правильных примерно 80%. Проверяют это *диаграммой надёжности (reliability diagram)*: группируем ответы по уверенности и рисуем точность в каждой группе. *Ожидаемая ошибка калибровки* (expected calibration error, ECE) сводит отклонения в одно число. Предобученные модели часто неплохо откалиброваны на вопросах с вариантами ответа. Дообучение через RLHF часто ухудшает калибровку, обычно в сторону излишней уверенности. Технический отчёт GPT-4 показал, что post-training испортил калибровку GPT-4: на части MMLU ECE выросла с 0.007 до 0.074. Простое исправление — *temperature scaling*: подобрать одну температуру на отложенной выборке, чтобы вероятности совпали с наблюдаемой точностью.
 
     **Подводные камни:**
 
@@ -574,7 +574,7 @@ product.body:
     | Extraction, classification, tool calls | T = 0, constrained decoding to a schema, stop sequences | Valid format and repeatable output matter most. |
     | Chat assistant | T 0.7–1, top-p 0.9–0.95 or min-p | Natural and varied, few odd tokens. |
     | Creative writing, brainstorming | T 1–1.2 with min-p 0.05–0.1, maybe a light presence penalty | Variety without nonsense from the tail. |
-    | Reasoning models | the values the model's authors recommend | For example, the DeepSeek-R1 model card recommends T = 0.6 and warns that greedy decoding can cause endless repetition. |
+    | Reasoning models | the values the model's authors recommend | For example, the DeepSeek-R1 model card recommends T 0.5–0.7 (0.6 is best) to prevent endless repetition or incoherent output. |
     | Translation, speech recognition | beam search with a few beams, or greedy | One right answer, short output. |
 
     </div>
@@ -595,7 +595,7 @@ product.body:
     | Извлечение данных, классификация, вызов инструментов | T = 0, constrained decoding по схеме, стоп-последовательности | Важнее всего валидный формат и повторяемость. |
     | Чат-ассистент | T 0.7–1, top-p 0.9–0.95 или min-p | Естественно и разнообразно, мало странных токенов. |
     | Творческие тексты, мозговой штурм | T 1–1.2 с min-p 0.05–0.1, возможно лёгкий presence penalty | Разнообразие без бессмыслицы из хвоста. |
-    | Reasoning-модели | значения, которые рекомендуют авторы модели | Например, карточка DeepSeek-R1 рекомендует T = 0.6 и предупреждает, что greedy может вызвать бесконечные повторы. |
+    | Reasoning-модели | значения, которые рекомендуют авторы модели | Например, карточка DeepSeek-R1 рекомендует T 0.5–0.7 (лучше 0.6), чтобы избежать бесконечных повторов или бессвязного текста. |
     | Перевод, распознавание речи | beam search с несколькими лучами или greedy | Правильный ответ один, выход короткий. |
 
     </div>
