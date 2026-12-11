@@ -21,6 +21,8 @@ export const VIZ = [
   "LowRankSvd",
   "NormAxes",
   "BnTrainEval",
+  "PatchifyExplorer",
+  "PosEmbedSimilarity",
 ] as const;
 
 export type Block =
