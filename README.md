@@ -1,73 +1,142 @@
-# ML Interview Prep
+<div align="center">
 
-A private, local-first site for preparing for ML engineer interviews (computer vision and LLMs) at **Mid, Senior and Lead** depth, in **English and Russian** (`/en/…`, `/ru/…`, switch in the header). Each concept page has a depth dial, interactive visualisations, interview questions with model answers, spaced-repetition review, from-scratch drills, and links into the ML Knowledge Graph vault.
+# 🧠 ML Interview Prep
 
-## Run
+**Prepare for ML engineer interviews in computer vision and LLMs at Mid, Senior and Lead depth.**
 
-```sh
-npm install
-npm run dev        # http://localhost:4321 (rebuilds the vault index first)
-npm test           # unit tests: viz maths, SRS, progress store, every i18n key translated
-npm run i18n       # translation coverage per namespace and language
-npm run i18n:export  # whole text table → i18n-export.csv (open in a spreadsheet)
-npm run build      # type check + static build + search index → dist/
-npx astro preview  # serve dist/ (search works only here, not in dev)
-```
+Interactive explainers · step-by-step visualisations · interview questions with model answers · numpy drills in the browser · spaced repetition · English and Russian
 
-Check a drill's reference solution and starter against its hidden tests:
+![Astro](https://img.shields.io/badge/Astro-5-BC52EE?logo=astro&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Pyodide](https://img.shields.io/badge/Pyodide-numpy_in_the_browser-3776AB?logo=python&logoColor=white)
+![Languages](https://img.shields.io/badge/languages-EN_%7C_RU-2ea44f)
+![Static](https://img.shields.io/badge/backend-none_(static)-555)
 
-```sh
-uv run --with numpy python scripts/check_drill.py src/content/drills/attention-numpy
-```
+<img src="docs/screenshots/home.png" alt="Home page: concept cards grouped by track, with the Mid / Senior / Lead depth dial in the header" width="900">
 
-Screenshots for visual checks (needs `npx astro preview --port 4329` running):
+</div>
 
-```sh
-preview/shot.sh attn "/ru/c/llm/self-attention/?depth=lead&theme=dark&step=6" 1360 3000
-```
+---
 
-`?depth=mid|senior|lead`, `?theme=light|dark` and `?step=N` (attention stepper) work on any page, without saving anything.
+## Why this exists
 
-## Where things live
+The same question sounds different at different levels. *"What is self-attention?"* is a Mid question. At Senior the interviewer asks what it costs and how it fails. At Lead they ask which attention variant you would pick for a product and why.
 
-| Path | What |
+Most prep material stops at the first answer. This site is built around the follow-ups: every page has a **depth dial**, and turning it up shows what a Senior or Lead interviewer will push on next.
+
+## What's inside
+
+| | |
 |---|---|
-| `src/i18n/**/*.yaml` | **The localization table: every human-readable string**, as `key: { en: …, ru: … }`. One file per namespace: `ui`, `levels`, `viz/<name>`, `concepts/<slug>`, `questions/<slug>`, `drills/<slug>`. Writing rules: `docs/STYLE.md`. |
-| `src/i18n/index.ts` | Build-time lookup `t(lang, ns, key)`. A missing `en` key fails the build; a missing translation falls back to `en` with a warning. |
-| `src/content/concepts/<track>/<slug>.yaml` | Concept page **structure**: metadata, vault picks, and the block layout that references text keys. Tracks: `core`, `llm`, `cv`. |
-| `src/content/questions/<slug>.yaml` | Question ids with `level` and `type` (texts are in `src/i18n/questions/<slug>.yaml`). |
-| `src/content/drills/<slug>/` | `drill.yaml` (concept, level, minutes), `starter.py`, `tests.py` (hidden), `solution.py`. |
-| `src/viz/<name>/` | Visualisations: `logic.ts` (pure, unit-tested) + React components. |
-| `src/components/` | `Level`, `QA`, `GoDeeper`, `TrendsBrief`, `Review`, `SkillMap`, `DrillRunner`. |
-| `scripts/build-vault-index.ts` | Reads the vault (read-only) → `src/data/vault-index.json` (committed, so the site builds without the vault). |
-| `.claude/skills/mock-interview/` | The `/mock-interview <topic> [level] [en|ru] [n]` Claude Code skill. |
-| `sessions/` | Mock-interview logs (gitignored). Their `weak:` ids feed Review → *Mock weak spots* and the Skill map. |
+| 🎚️ **Depth dial** | Every concept page has Mid, Senior and Lead layers. Pick your target level; deeper sections show as one-line teasers you can open. |
+| 🎞️ **Visualisations** | 19 interactive components: step through attention, drag boxes to see IoU, run NMS at different thresholds, move temperature and top-p sliders, watch a receptive field grow. |
+| ❓ **Interview questions** | 134 questions (54 Mid, 45 Senior, 35 Lead), each with the key points an interviewer listens for, a model answer and follow-up probes. |
+| 🔁 **Spaced repetition** | A review queue scheduled with [FSRS](https://github.com/open-spaced-repetition/ts-fsrs). Progress stays in your browser (IndexedDB) and can be exported as JSON. |
+| 🐍 **Drills** | 8 "implement it from scratch in numpy" tasks with hidden tests, running in the browser through Pyodide. No server, no install. |
+| 🧮 **Calculators** | Back-of-envelope numbers that Senior and Lead rounds expect: KV-cache memory, attention cost, LoRA parameters and training memory. |
+| 🏗️ **System design** | A staged 45-minute walkthrough (RAG assistant for internal documents) with a clickable system diagram and what each level should say at each stage. |
+| 🗺️ **Skill map** | A concept × level grid coloured by how your reviews went, so weak spots are easy to see. |
+| 🎤 **Mock interviewer** | A [Claude Code](https://claude.com/claude-code) skill: `/mock-interview kv-cache senior` asks one question at a time, follows up, grades against the rubric and logs weak spots for the Review page. |
+| 🌍 **Two languages** | Every string lives in a translation table. Russian keeps the standard ML terms in English, e.g. «запрос (query)». |
 
-The vault path defaults to `../ML_Knowledge_Graph_Obsidian/ML Knowledge Graph`. Override it with `VAULT_DIR`. The site never writes to the vault.
+## Topics
 
-## Adding topics: the required process
+| Track | Concepts | Drill |
+|---|---|---|
+| **Core DL** | Backpropagation on a computational graph | micrograd |
+| | BatchNorm vs LayerNorm (and RMSNorm, GroupNorm) | norms in numpy |
+| **LLMs** | Self-attention | attention in numpy |
+| | KV cache | |
+| | Decoding and sampling (temperature, top-k/p, min-p, beam, speculative decoding) | sampling in numpy |
+| | LoRA and parameter-efficient fine-tuning | LoRA in numpy |
+| **Computer vision** | Convolution and receptive field | conv2d in numpy |
+| | IoU and NMS | IoU + NMS in numpy |
+| | Vision Transformer: patches and tokens | patchify in numpy |
+| **System design** | RAG assistant for internal documents | |
 
-Every new topic follows `docs/CONTENT_WORKFLOW.md`: write it with an agent in its own worktree (`docs/agent-briefs/concept.md`), review and merge, then **run an independent fact-check** (`docs/agent-briefs/factcheck.md`). A topic is not done until the fact-check has passed and its fixes are merged.
+Each concept page follows the same path: *the idea in one minute → see it → the math → code → costs and variants → traps candidates fall into → interview questions → practise → go deeper*.
 
-## Text and translations
+## A look around
 
-All text lives in the localization table under `src/i18n/`. Content files hold only structure and refer to text by key. Rules:
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/iou-nms.png" alt="IoU playground with draggable boxes and a step-by-step NMS visualisation"><br><sub><b>IoU and NMS.</b> Drag boxes, then step through greedy NMS and move the threshold.</sub></td>
+<td width="50%"><img src="docs/screenshots/decoding.png" alt="Next-token playground with temperature, top-k, top-p and min-p sliders over a live distribution"><br><sub><b>Decoding.</b> Temperature, top-k, top-p and min-p over a live next-token distribution.</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/rag-case.png" alt="RAG system design case with a stage-by-stage system diagram"><br><sub><b>System design.</b> Click a stage to see which parts of the system it covers.</sub></td>
+<td><img src="docs/screenshots/drill.png" alt="Attention-in-numpy drill with an in-browser code editor"><br><sub><b>Drills.</b> Write numpy in the browser and run hidden tests.</sub></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><img src="docs/screenshots/russian.png" alt="KV cache page in Russian, dark theme" width="70%"><br><sub><b>Russian, dark theme.</b> Switch language and theme in the header; the depth dial carries over.</sub></td>
+</tr>
+</table>
 
-- Every key has `en` and `ru`. Values are a string or a list of strings; concept, question, level and drill texts are markdown + KaTeX. `{name}` placeholders are filled by the code.
-- **Russian style:** keep standard ML terms in English, or add them in brackets on first use, e.g. «запрос (query)», «каузальная маска (causal mask)». Terms everyone says in English (attention, softmax, KV cache, FlashAttention, fine-tuning, prefill, RAG) stay in English. Code stays the same; comments inside code may be translated.
-- Vault notes ("Go deeper", trends) come from the knowledge graph and stay in English.
-- Adding a language: add it to `LOCALES` in `src/i18n/locales.ts`, add that key to every table entry, and run `npm run i18n` until coverage is complete.
+## Quick start
 
-## Adding a concept
+```sh
+git clone https://github.com/romamartyanov/ml-interview-prep.git
+cd ml-interview-prep
+npm install
+npm run dev          # http://localhost:4321
+```
 
-1. **Text:** `src/i18n/concepts/<slug>.yaml` with `title`, `summary`, the headings (`h.*`) and the body blocks, in both languages. Use self-attention as the template.
-2. **Structure:** `src/content/concepts/<track>/<slug>.yaml`: `track`, `order`, `status`, `drill` (optional), `vault.picks` (exact vault note titles; the build fails if one is missing), `vault.trendTags`, and `body`, a list of blocks:
-   - `{h2: key}` heading · `{md: key, class?}` markdown (`class: traps` for the traps list) · `{viz: Name}` visualisation · `{level: senior|lead, teaser: key, body: [...]}` depth-gated group.
-   - Sections: *The idea in one minute* → *See it* (viz) → *The math* → *Code* → variants / costs → *Traps candidates fall into*. The page template adds *Interview questions*, *Practise*, *Go deeper* and *What changed recently* by itself.
-   - Put `h2` headings **outside** level groups, so the heading still shows at lower depth and the teaser sits under it.
-   - Visualisations: only where motion or interaction explains something text can't. Put the maths in `logic.ts` with tests, keep components theme-aware (CSS variables only), take all strings from a `t` prop (`src/i18n/viz/<name>.yaml`, one prefix per component), and register the component in `src/components/ConceptBody.astro` (VIZ REGISTRY) and in `VIZ` in `src/content.config.ts`.
-3. **Questions:** ids in `src/content/questions/<slug>.yaml` (about 5–6 Mid, 4–5 Senior, 3–4 Lead; `type`: definition / tradeoff / debugging / design / numbers), texts in `src/i18n/questions/<slug>.yaml`: `<id>.q`, `<id>.key_points` (what the interviewer listens for), `<id>.answer`, `<id>.follow_ups`. Quote any string that contains `: `.
-4. **Drill (optional):** copy `src/content/drills/attention-numpy/` and `src/i18n/drills/attention-numpy.yaml` (`title`, `body`, `test.<function>` labels). `check_drill.py` must report solution = all pass, starter = all fail.
-5. Run `npm test && npm run i18n && npm run build`, then take screenshots in both languages, light and dark, at desktop and 375px width.
+For the full site with search:
 
-To find vault notes for `vault.picks`, search `src/data/vault-index.json` by title or summary.
+```sh
+npm run build        # type check + static build + search index → dist/
+npx astro preview    # http://localhost:4321
+```
+
+Useful URL parameters on any page: `?depth=mid|senior|lead`, `?theme=light|dark`.
+
+To practise with the mock interviewer, open the repo in [Claude Code](https://claude.com/claude-code) and run:
+
+```text
+/mock-interview self-attention senior
+/mock-interview random lead ru
+```
+
+## How the content is made
+
+The explanations, questions and visualisations are written with AI agents, and **every topic gets an independent fact-check** by a separate agent before it counts as done. The fact-checker verifies each claim against papers and official docs, recomputes every number, runs the maths behind the charts and the drills, and checks that the Russian says the same as the English.
+
+```mermaid
+flowchart LR
+    A[Plan the topic] --> B[Write<br/>one agent per topic]
+    B --> C[Review and merge<br/>tests, screenshots, drills]
+    C --> D[Independent fact-check<br/>sources, numbers, both languages]
+    D --> E[Fixes merged<br/>topic done]
+```
+
+So far the fact-checks found and fixed 5 errors and 32 imprecisions. Even so, mistakes can slip through. If you spot one, please [open an issue](https://github.com/romamartyanov/ml-interview-prep/issues) with a source.
+
+Writing rules are in [`docs/STYLE.md`](docs/STYLE.md): plain language, short sentences, every term explained, every formula also said in words.
+
+"Go deeper" and "What changed recently" sections link to hand-picked posts from the [Average AI Enjoyer](https://t.me/average_ai_enjoyer) Telegram channel, through an ML knowledge graph built from it.
+
+## Tech
+
+- **[Astro](https://astro.build)** static site with **React** islands; no backend.
+- **KaTeX** for formulas, **Shiki** for code, **Pagefind** for search.
+- Visualisations in SVG with **motion** and **d3-scale**; every chart's maths sits in a unit-tested `logic.ts`.
+- **Pyodide** (loaded on drill pages only) runs numpy drills in the browser.
+- **ts-fsrs** for scheduling; progress in IndexedDB.
+- All text in YAML translation tables (`key: { en, ru }`); the build fails on a missing English key, and a test checks that every key is translated.
+
+## Repository layout
+
+```text
+src/
+  i18n/          all text, English + Russian (concepts, questions, visualisations, drills, cases, UI)
+  content/       page structure only: block layout, question ids, drill files
+  viz/<name>/    visualisations: pure logic.ts + tests + React components
+  components/    depth-gated blocks, Q&A, review, skill map, drill runner
+  pages/         /en/… and /ru/… routes
+scripts/         vault index, drill checker, translation coverage
+docs/            style guide, content workflow, agent briefs, developer notes
+.claude/skills/  the /mock-interview skill
+```
+
+Developer notes (checks, adding a concept, translations): [`docs/DEVELOPING.md`](docs/DEVELOPING.md). The required process for new topics: [`docs/CONTENT_WORKFLOW.md`](docs/CONTENT_WORKFLOW.md).

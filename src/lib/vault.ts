@@ -1,4 +1,6 @@
 // Build-time access to the vault index (never shipped to the browser).
+import fs from "node:fs";
+import path from "node:path";
 import index from "../data/vault-index.json";
 
 export interface VaultNote {
@@ -9,6 +11,19 @@ export interface VaultNote {
 const notes = (index as { vault: string; notes: VaultNote[] }).notes;
 const byTitle = new Map(notes.map((n) => [n.title.toLowerCase(), n]));
 export const VAULT_NAME = (index as { vault: string }).vault;
+
+/**
+ * obsidian:// links only work on a machine that has the vault, so they are shown only when the
+ * vault folder exists (your own build) and hidden otherwise (e.g. the public build on GitHub).
+ * Override with VAULT_LINKS=show or VAULT_LINKS=hide. Same default path as scripts/build-vault-index.ts.
+ */
+export const SHOW_VAULT_LINKS: boolean = process.env.VAULT_LINKS
+  ? process.env.VAULT_LINKS === "show"
+  : fs.existsSync(path.resolve(process.env.VAULT_DIR ?? "../ML_Knowledge_Graph_Obsidian/ML Knowledge Graph"));
+
+/** Where a note's title links to: the source, else the Telegram post, else the vault (if shown). */
+export const mainHref = (n: VaultNote): string | null =>
+  n.url ?? n.tg ?? (SHOW_VAULT_LINKS ? obsidianUri(n) : null);
 
 export function obsidianUri(n: VaultNote): string {
   return `obsidian://open?vault=${encodeURIComponent(VAULT_NAME)}&file=${encodeURIComponent(n.path)}`;
