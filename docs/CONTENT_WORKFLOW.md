@@ -35,7 +35,7 @@ This is the required process for every new topic (concept page, system-design ca
 | Date | Topics | Fact-check |
 |---|---|---|
 | 2026-12-10 | self-attention, kv-cache, backprop, iou-nms, rag-assistant case | done: 2 errors + 8 imprecisions fixed |
-| 2026-12-10 | normalization, decoding, lora, convolution, vit-patching | **pending** (see "Resume here") |
+| 2026-12-10/11 | normalization, decoding, lora, convolution, vit-patching | **in progress** (branch `review/factcheck-2026-12-11`) |
 
 ## Resume here (state at the end of the 2026-12-10 session)
 
@@ -46,7 +46,7 @@ The session stopped on the user's usage limit. State of batch 2:
 | lora | merged into `main`, pushed | — |
 | normalization | merged into `main`, pushed | — |
 | vit-patching | merged into `main`, pushed (2026-12-11) | — |
-| decoding | agent resumed 2026-12-11 after the limit reset; **unfinished** | snapshot on origin `wip/decoding`; local worktree `.worktrees/decoding` (branch `concept/decoding`) may hold newer work |
+| decoding | merged into `main`, pushed (2026-12-11) | — |
 | convolution | merged into `main`, pushed (2026-12-11) | — |
 
 Next steps:
