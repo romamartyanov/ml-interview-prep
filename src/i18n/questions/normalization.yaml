@@ -135,7 +135,7 @@ norm-train-eval.answer:
 
     **LayerNorm** computes the mean and variance over the features of **one** sample (one token). It never looks at other samples, so there is nothing to average over time and nothing to switch. It does exactly the same in training and inference, and it has no running buffers.
 
-    A practical consequence: forgetting `model.eval()` changes nothing for a transformer with LayerNorm, but it silently breaks a CNN with BatchNorm. Dropout is the other layer that `eval()` changes.
+    A practical consequence: forgetting `model.eval()` changes nothing for the LayerNorm layers of a transformer, but it silently breaks a CNN with BatchNorm. Dropout is the other layer that `eval()` changes, so a transformer with dropout is still affected through dropout.
   ru: |
     **На обучении** BatchNorm нормализует каждый канал средним и дисперсией **текущего батча**. Заодно он обновляет running statistics — экспоненциальное скользящее среднее:
 
@@ -154,7 +154,7 @@ norm-train-eval.answer:
 
     **LayerNorm** считает среднее и дисперсию по признакам **одного** примера (одного токена). На другие примеры он не смотрит, поэтому копить во времени нечего и переключать нечего. В обучении и на инференсе он делает ровно одно и то же, и running-буферов у него нет.
 
-    Практическое следствие: забытый `model.eval()` ничего не меняет для трансформера с LayerNorm, но тихо ломает CNN с BatchNorm. Второй слой, который меняет `eval()`, — это dropout.
+    Практическое следствие: забытый `model.eval()` ничего не меняет для слоёв LayerNorm в трансформере, но тихо ломает CNN с BatchNorm. Второй слой, который меняет `eval()`, — это dropout, так что трансформер с dropout всё равно пострадает через него.
 norm-train-eval.follow_ups:
   en: ["What do the running stats look like after only 50 steps with momentum 0.01?", "What does momentum=0.99 mean in Keras?"]
   ru: ["Как выглядят running stats после всего 50 шагов с momentum 0.01?", "Что значит momentum=0.99 в Keras?"]
@@ -628,19 +628,19 @@ norm-syncbn-cost.q: { en: "A detector with a ResNet-50 backbone trains on 32 GPU
 norm-syncbn-cost.key_points:
   en:
     - "ResNet-50: 53 BN layers, 26,560 channels; 2 numbers per channel each way → ≈ 425 KB per step in an all-reduce scheme"
-    - "PyTorch forward gathers per-GPU mean/var: ≈ 32 × 2 × 26,560 × 4 B ≈ 6.8 MB per GPU per step"
+    - "PyTorch forward gathers per-GPU mean and inverse std: ≈ 32 × 2 × 26,560 × 4 B ≈ 6.8 MB per GPU per step"
     - "Gradients: 25.6M × 4 B ≈ 102 MB → bytes are not the issue"
     - "≈ 106 blocking collectives per step; cross-node latency × 106 adds up → measure"
     - "Alternatives: frozen BN in backbone (no sync needed), GN in heads, sync within a node only"
   ru:
     - "ResNet-50: 53 BN-слоя, 26 560 каналов; 2 числа на канал в каждую сторону → ≈ 425 KB за шаг в схеме с all-reduce"
-    - "PyTorch в forward собирает среднее/дисперсию с каждой GPU: ≈ 32 × 2 × 26 560 × 4 Б ≈ 6.8 MB на GPU за шаг"
+    - "PyTorch в forward собирает среднее и обратное std с каждой GPU: ≈ 32 × 2 × 26 560 × 4 Б ≈ 6.8 MB на GPU за шаг"
     - "Градиенты: 25.6M × 4 Б ≈ 102 MB → дело не в байтах"
     - "≈ 106 блокирующих коллективных операций за шаг; задержка между узлами × 106 набегает → измерять"
     - "Альтернативы: замороженный BN в бэкбоне (синхронизация не нужна), GN в головах, синхронизация только внутри узла"
 norm-syncbn-cost.answer:
   en: |
-    **Bytes.** ResNet-50 has 53 BN layers with 26,560 channels in total. In a simple all-reduce scheme each layer sends two numbers per channel in forward (sum and sum of squares) and two in backward: $26{,}560 \times 4 \times 4$ bytes $\approx 425$ KB per step. PyTorch's implementation instead gathers every GPU's mean and variance in forward, so on 32 GPUs each GPU receives about $32 \times 2 \times 26{,}560 \times 4$ bytes $\approx 6.8$ MB. Compare with the gradient all-reduce: $25.6 \cdot 10^6 \times 4$ bytes $\approx 102$ MB. Bandwidth is not the issue.
+    **Bytes.** ResNet-50 has 53 BN layers with 26,560 channels in total. In a simple all-reduce scheme each layer sends two numbers per channel in forward (sum and sum of squares) and two in backward: $26{,}560 \times 4 \times 4$ bytes $\approx 425$ KB per step. PyTorch's implementation instead gathers every GPU's per-channel mean and inverse std (plus a count) in forward, so on 32 GPUs each GPU receives about $32 \times 2 \times 26{,}560 \times 4$ bytes $\approx 6.8$ MB. Compare with the gradient all-reduce: $25.6 \cdot 10^6 \times 4$ bytes $\approx 102$ MB. Bandwidth is not the issue.
 
     **Latency and synchronisation.** SyncBN adds about **106 collective calls per step** (53 forward, 53 backward), each one blocking: every GPU waits for the slowest one at every BN layer. The gradient all-reduce can overlap with backward compute; these mostly cannot. If one small cross-node collective takes, say, 50–100 µs on this cluster (an assumption; measure it), that is $106 \times 50$–$100$ µs $\approx 5$–$11$ ms per step, plus waiting for stragglers. Compare that with the measured step time.
 
@@ -653,7 +653,7 @@ norm-syncbn-cost.answer:
     - If I do need trainable BN everywhere (training from scratch, big domain shift), I would sync **within each node** (8 GPUs × 2 = 16 images, over fast intra-node links), not across all 32. PyTorch's SyncBatchNorm accepts a process group for this.
     - Then I would benchmark: step time with and without SyncBN, and mAP of the three options on a short schedule.
   ru: |
-    **Байты.** В ResNet-50 53 BN-слоя, всего 26 560 каналов. В простой схеме с all-reduce каждый слой отправляет два числа на канал в forward (сумму и сумму квадратов) и два в backward: $26\,560 \times 4 \times 4$ байта $\approx 425$ KB за шаг. Реализация PyTorch вместо этого в forward собирает среднее и дисперсию с каждой GPU, поэтому на 32 GPU каждая получает около $32 \times 2 \times 26\,560 \times 4$ байта $\approx 6.8$ MB. Для сравнения all-reduce градиентов: $25.6 \cdot 10^6 \times 4$ байта $\approx 102$ MB. Пропускная способность — не проблема.
+    **Байты.** В ResNet-50 53 BN-слоя, всего 26 560 каналов. В простой схеме с all-reduce каждый слой отправляет два числа на канал в forward (сумму и сумму квадратов) и два в backward: $26\,560 \times 4 \times 4$ байта $\approx 425$ KB за шаг. Реализация PyTorch вместо этого в forward собирает с каждой GPU среднее и обратное std по каналам (плюс счётчик), поэтому на 32 GPU каждая получает около $32 \times 2 \times 26\,560 \times 4$ байта $\approx 6.8$ MB. Для сравнения all-reduce градиентов: $25.6 \cdot 10^6 \times 4$ байта $\approx 102$ MB. Пропускная способность — не проблема.
 
     **Задержка и синхронизация.** SyncBN добавляет около **106 коллективных вызовов за шаг** (53 в forward, 53 в backward), и каждый блокирующий: на каждом BN-слое все GPU ждут самую медленную. All-reduce градиентов может перекрываться с вычислением backward, а эти вызовы в основном нет. Если один маленький коллективный вызов между узлами занимает, скажем, 50–100 мкс на этом кластере (это допущение, измерьте), получается $106 \times 50$–$100$ мкс $\approx 5$–$11$ мс на шаг плюс ожидание отстающих. Сравните это с измеренным временем шага.
 
@@ -687,7 +687,7 @@ norm-shift.answer:
   en: |
     **1. Confirm what changed.** Collect a few thousand images from the new cameras; no labels are needed yet. Run them through the model with hooks and compare, per BN layer, the mean and variance of the incoming activations with the stored running stats. Large gaps in the early layers mean the low-level image statistics changed: colour, exposure, noise, sharpness. Also check the preprocessing: resolution, crop, colour order.
 
-    **2. Cheap first fix: re-estimate the BN statistics.** Run the new-camera images through the network in train mode without gradient updates (or with momentum `None`, which gives a plain average), then switch back to eval mode. This is the idea behind AdaBN. It costs minutes and needs no labels. Check it on a small labelled set from the new cameras (a few hundred defects), and on the old-camera set so nothing else broke.
+    **2. Cheap first fix: re-estimate the BN statistics.** Run the new-camera images through the network in train mode without gradient updates (or call `reset_running_stats()` and set momentum to `None`, which gives a plain average over the new batches; without the reset, the average also counts all the old training steps), then switch back to eval mode. This is the idea behind AdaBN. It costs minutes and needs no labels. Check it on a small labelled set from the new cameras (a few hundred defects), and on the old-camera set so nothing else broke.
 
     **3. Watch out for mixed traffic.** If old and new cameras both stay in use, one set of statistics may fit neither. Options: recalibrate on a mix in the right proportions, keep separate statistics per camera type, or normalise the inputs better (fixed exposure, colour calibration).
 
@@ -697,7 +697,7 @@ norm-shift.answer:
   ru: |
     **1. Понять, что изменилось.** Собрать несколько тысяч картинок с новых камер; разметка пока не нужна. Прогнать их через модель с hooks и сравнить для каждого BN-слоя среднее и дисперсию входящих активаций с сохранённой running stats. Большие расхождения в первых слоях значат, что изменилась низкоуровневая статистика картинок: цвет, экспозиция, шум, резкость. Ещё проверить препроцессинг: разрешение, кроп, порядок цветов.
 
-    **2. Дешёвое первое исправление: пересчитать статистику BN.** Прогнать картинки с новых камер через сеть в режиме train без обновления весов (или с momentum `None`, что даёт обычное среднее), потом вернуть режим eval. Это идея AdaBN. Занимает минуты и не требует разметки. Проверить на маленьком размеченном наборе с новых камер (несколько сотен дефектов) и на наборе со старых камер, чтобы ничего не сломалось.
+    **2. Дешёвое первое исправление: пересчитать статистику BN.** Прогнать картинки с новых камер через сеть в режиме train без обновления весов (или вызвать `reset_running_stats()` и поставить momentum `None` — это даёт обычное среднее по новым батчам; без сброса в среднее входят и все старые шаги обучения), потом вернуть режим eval. Это идея AdaBN. Занимает минуты и не требует разметки. Проверить на маленьком размеченном наборе с новых камер (несколько сотен дефектов) и на наборе со старых камер, чтобы ничего не сломалось.
 
     **3. Осторожно со смешанным потоком.** Если старые и новые камеры работают одновременно, одна статистика может не подойти ни тем, ни другим. Варианты: перекалибровать на смеси в правильной пропорции, держать отдельную статистику на тип камеры или лучше нормализовать сам вход (фиксированная экспозиция, калибровка цвета).
 

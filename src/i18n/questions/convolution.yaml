@@ -358,26 +358,26 @@ conv-checkerboard.answer:
   en: |
     This is most likely the **checkerboard artifact** of transposed convolutions (Odena, Dumoulin and Olah, Distill 2016).
 
-    **Cause.** A transposed conv "stamps" the kernel onto the output for each input pixel, $s$ pixels apart, and overlapping stamps add up. If the kernel size is not divisible by the stride, the overlap is uneven. With $k = 3, s = 2$ in 1D, even output positions get two kernel taps and odd ones get one. In 2D this gives a grid with period $s$. Even when $k$ is divisible by $s$, the learned weights can still produce it.
+    **Cause.** A transposed conv "stamps" the kernel onto the output for each input pixel, $s$ pixels apart, and overlapping stamps add up. If the kernel size is not divisible by the stride, the overlap is uneven. With $k = 3, s = 2$ in 1D, every other output position gets two kernel taps and the ones between get one. In 2D this gives a grid with period $s$. Even when $k$ is divisible by $s$, the learned weights can still produce it.
 
     **Check.** Feed a constant image and look at the decoder's intermediate maps: a periodic pattern with period equal to the stride is the sign. The 2D Fourier spectrum of the outputs also shows peaks at that frequency.
 
     **Fix:**
 
     - Replace each transposed conv with **resize + conv**: nearest or bilinear upsampling, then a 3 × 3 conv. This is the usual fix.
-    - Or use **pixel shuffle**: a conv predicts $s^2 C$ channels, then `nn.PixelShuffle(s)` rearranges them. Initialise it so it starts as nearest-neighbour upsampling, otherwise it can show the same pattern.
+    - Or use **pixel shuffle**: a conv predicts $s^2 C$ channels, then `nn.PixelShuffle(s)` rearranges them. Initialise it so that at the start it equals a conv followed by nearest-neighbour upsampling (ICNR, Aitken et al., 2017), otherwise it can show the same pattern.
     - At minimum, use a kernel size divisible by the stride (for example $k = 4, s = 2$).
   ru: |
     Скорее всего, это **шахматный артефакт (checkerboard artifact)** транспонированных свёрток (Odena, Dumoulin и Olah, Distill 2016).
 
-    **Причина.** Транспонированная свёртка «штампует» ядро в выход для каждого пикселя входа, через $s$ пикселей, а перекрывающиеся штампы складываются. Если размер ядра не делится на stride, перекрытие неравномерное. При $k = 3, s = 2$ в 1D чётные позиции выхода получают два отвода ядра, а нечётные — один. В 2D получается сетка с периодом $s$. Даже если $k$ делится на $s$, обученные веса всё равно могут её дать.
+    **Причина.** Транспонированная свёртка «штампует» ядро в выход для каждого пикселя входа, через $s$ пикселей, а перекрывающиеся штампы складываются. Если размер ядра не делится на stride, перекрытие неравномерное. При $k = 3, s = 2$ в 1D каждая вторая позиция выхода получает два отвода ядра, а позиции между ними — один. В 2D получается сетка с периодом $s$. Даже если $k$ делится на $s$, обученные веса всё равно могут её дать.
 
     **Проверка.** Подайте постоянную картинку и посмотрите на промежуточные карты декодера: периодический узор с периодом, равным stride, — это признак. В двумерном спектре Фурье выходов тоже видны пики на этой частоте.
 
     **Исправление:**
 
     - Замените каждую транспонированную свёртку на **ресайз + свёртку**: увеличение ближайшим соседом или билинейно, потом свёртка 3 × 3. Это обычное решение.
-    - Или **pixel shuffle**: свёртка предсказывает $s^2 C$ каналов, потом `nn.PixelShuffle(s)` их переставляет. Инициализируйте так, чтобы в начале это было увеличение ближайшим соседом, иначе может появиться тот же узор.
+    - Или **pixel shuffle**: свёртка предсказывает $s^2 C$ каналов, потом `nn.PixelShuffle(s)` их переставляет. Инициализируйте так, чтобы в начале это было равно свёртке и затем увеличению ближайшим соседом (ICNR, Aitken et al., 2017), иначе может появиться тот же узор.
     - Как минимум возьмите размер ядра, кратный stride (например, $k = 4, s = 2$).
 conv-checkerboard.follow_ups:
   en: ["What output size does nn.ConvTranspose2d(k=3, s=2, p=1) give, and how do you get exactly 2×?"]
@@ -540,7 +540,7 @@ conv-int8-drop.answer:
     Split the problem: is it quantisation, or is it the deployment pipeline?
 
     1. **Rule out the pipeline.** Run the fp32 (or fp16) model in the *same device runtime* on the same images. If it also drops, the bug is not INT8: check pre-processing (RGB vs BGR, mean/std, resize and letterbox), output decoding and score thresholds.
-    2. **Check the weight scales.** MobileNets have depthwise convs whose weights vary a lot between channels. With one scale per tensor, small channels round to almost zero. Use **per-channel** weight quantisation. This alone often fixes most of the drop.
+    2. **Check the weight scales.** MobileNets have depthwise convs whose weights vary a lot between channels, more so after BatchNorm is folded in. With one scale per tensor, small channels round to almost zero. Use **per-channel** weight quantisation. This alone often fixes most of the drop.
     3. **Check calibration.** Were the calibration images like production (night, blur, the real camera)? Were there enough, a few hundred? Activation outliers stretch min/max ranges and waste precision, so try percentile or entropy calibration.
     4. **Find sensitive layers.** Compare each layer's output in fp32 and INT8 on the same input (for example the signal-to-quantisation-noise ratio), or quantise one layer at a time. Often the first conv, the last layers and the box-regression head are the worst. Keep them in fp16 (mixed precision).
     5. **Check fusion.** BatchNorm must be folded and conv + BN + activation fused before quantisation. Unbounded activations are harder than ReLU6.
@@ -551,7 +551,7 @@ conv-int8-drop.answer:
     Разделите проблему: дело в квантовании или в пайплайне развёртывания?
 
     1. **Исключить пайплайн.** Запустите модель в fp32 (или fp16) в *том же рантайме на устройстве* на тех же картинках. Если она тоже проседает, дело не в INT8: проверьте предобработку (RGB или BGR, mean/std, ресайз и letterbox), декодирование выхода и пороги score.
-    2. **Проверить масштабы весов.** В MobileNet есть depthwise свёртки, у которых веса сильно различаются между каналами. С одним масштабом на тензор маленькие каналы округляются почти в ноль. Используйте квантование весов **по каналам (per-channel)**. Часто одно это убирает бо́льшую часть просадки.
+    2. **Проверить масштабы весов.** В MobileNet есть depthwise свёртки, у которых веса сильно различаются между каналами, а после вклейки BatchNorm — ещё сильнее. С одним масштабом на тензор маленькие каналы округляются почти в ноль. Используйте квантование весов **по каналам (per-channel)**. Часто одно это убирает бо́льшую часть просадки.
     3. **Проверить калибровку.** Похожи ли калибровочные картинки на продакшен (ночь, смаз, настоящая камера)? Хватило ли их, несколько сотен? Выбросы в активациях растягивают диапазон min/max и тратят точность — попробуйте калибровку по перцентилям или по энтропии.
     4. **Найти чувствительные слои.** Сравните выход каждого слоя в fp32 и INT8 на одном входе (например, отношение сигнал / шум квантования) или квантуйте по одному слою. Часто хуже всего первая свёртка, последние слои и голова регрессии боксов. Оставьте их в fp16 (mixed precision).
     5. **Проверить слияние.** BatchNorm должен быть вклеен, а conv + BN + активация слиты до квантования. Неограниченные активации переносят квантование хуже, чем ReLU6.

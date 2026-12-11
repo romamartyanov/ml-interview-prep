@@ -239,7 +239,7 @@ bugs.body:
     - **Mismatched base model version.** An adapter only works on the exact weights it was trained on. A different revision, a different instruct version, or a different quantisation can quietly break it.
     - **Dropout left on.** `lora_dropout` should only act in training. Forgetting `model.eval()` makes outputs random and scores noisy.
     - **New tokens not trained or not saved.** If you add special tokens (for example, for a chat template), their embedding rows and the output head must be trained and saved too (`modules_to_save` in PEFT). Otherwise the new tokens stay random.
-    - **Gradient checkpointing with a frozen input layer.** With everything below the first adapter frozen, the checkpointed blocks may see inputs that do not require gradients. In Hugging Face this needs `model.enable_input_require_grads()` (PEFT's `prepare_model_for_kbit_training` calls it for you).
+    - **Gradient checkpointing with a frozen input layer.** With everything below the first adapter frozen, the checkpointed blocks may see inputs that do not require gradients. This is a problem of the older *reentrant* checkpointing mode. In Hugging Face the fix is `model.enable_input_require_grads()`. PEFT usually calls it for you, and non-reentrant checkpointing (`use_reentrant=False`) avoids the problem.
 
     **The test that catches most of these:** at step 0, the LoRA model's logits must equal the base model's logits. After training, they must differ. After merging, the merged model's logits must match the unmerged adapter's logits (up to bf16 rounding).
   ru: |
@@ -253,7 +253,7 @@ bugs.body:
     - **Не та версия базовой модели.** Адаптер работает только на тех весах, на которых его обучали. Другая ревизия, другая instruct-версия или другая квантизация могут тихо всё сломать.
     - **Dropout не выключен.** `lora_dropout` должен работать только при обучении. Если забыть `model.eval()`, ответы станут случайными, а оценки — шумными.
     - **Новые токены не обучены или не сохранены.** Если вы добавили специальные токены (например, для chat template), их строки в embedding и выходной слой тоже надо обучать и сохранять (`modules_to_save` в PEFT). Иначе новые токены остаются случайными.
-    - **Gradient checkpointing при замороженном входном слое.** Если всё ниже первого адаптера заморожено, блоки с checkpointing могут получить входы, которым не нужен градиент. В Hugging Face для этого нужен `model.enable_input_require_grads()` (`prepare_model_for_kbit_training` в PEFT вызывает его сам).
+    - **Gradient checkpointing при замороженном входном слое.** Если всё ниже первого адаптера заморожено, блоки с checkpointing могут получить входы, которым не нужен градиент. Это проблема старого *reentrant*-режима checkpointing. В Hugging Face её чинит `model.enable_input_require_grads()`. PEFT обычно вызывает его сам, а non-reentrant checkpointing (`use_reentrant=False`) этой проблемы не имеет.
 
     **Тест, который ловит почти всё это:** на шаге 0 логиты модели с LoRA должны совпадать с логитами базовой модели. После обучения — отличаться. После merge логиты влитой модели должны совпадать с логитами модели с невлитым адаптером (с точностью до округления bf16).
 
@@ -432,7 +432,7 @@ serving.body:
 
     **Memory planning.** Adapter size × number of adapters:
 
-    - 7B, all linear layers, $r = 16$: about 80 MB in bf16. 500 such adapters are 40 GB, which does not fit next to the base model and the KV cache on one 80 GB GPU.
+    - 7B, all linear layers, $r = 16$: about 80 MB in bf16. 500 such adapters are 40 GB. With the 13.5 GB base, that is about 54 GB of an 80 GB GPU, so little is left for the KV cache.
     - 7B, q and v, $r = 8$: about 8.4 MB. 500 of them are 4.2 GB, which fits.
 
     So keep the active adapters on the GPU and the rest in CPU memory or on disk. Load them on demand and evict the least recently used. Group requests by adapter where you can. Cap the maximum rank, because kernels and memory are sized for it.
@@ -458,7 +458,7 @@ serving.body:
 
     **Планирование памяти.** Размер адаптера × число адаптеров:
 
-    - 7B, все линейные слои, $r = 16$: около 80 MB в bf16. 500 таких адаптеров — это 40 GB. Рядом с базовой моделью и KV cache на одной GPU с 80 GB они не поместятся.
+    - 7B, все линейные слои, $r = 16$: около 80 MB в bf16. 500 таких адаптеров — это 40 GB. Вместе с базой в 13,5 GB это около 54 GB из 80 GB на GPU, и на KV cache остаётся мало.
     - 7B, q и v, $r = 8$: около 8,4 MB. 500 штук — 4,2 GB, это влезает.
 
     Поэтому держите активные адаптеры на GPU, а остальные — в памяти CPU или на диске. Подгружайте по требованию и вытесняйте те, что дольше всего не использовались (LRU). Где можно, группируйте запросы по адаптеру. Ограничьте максимальный ранг: ядра и память рассчитываются под него.

@@ -229,13 +229,13 @@ vit-resolution.q: { en: "You load a ViT-B/16 checkpoint trained at 224 to fine-t
 vit-resolution.key_points:
   en:
     - "Patch size fixed → grid 14 × 14 becomes 24 × 24: 196 + 1 → 576 + 1 positions"
-    - "Fix: split off [CLS], reshape to 14 × 14 × D, bicubic resize to 24 × 24, flatten, concat [CLS] back"
+    - "Fix: split off [CLS], reshape to 14 × 14 × D, 2D-interpolate to 24 × 24 (bilinear or bicubic), flatten, concat [CLS] back"
     - "Then fine-tune at 384; interpolation is a good start, not exact"
     - "Skipping pos_embed = random positions: the model loses its spatial knowledge, accuracy drops, slow recovery"
     - "Cost: 577 vs 197 tokens, ≈ 3.2× compute; attention ≈ 8.6×"
   ru:
     - "Размер патча фиксирован → сетка 14 × 14 становится 24 × 24: 196 + 1 → 576 + 1 позиций"
-    - "Исправление: отделить [CLS], reshape в 14 × 14 × D, бикубический ресайз до 24 × 24, flatten, вернуть [CLS]"
+    - "Исправление: отделить [CLS], reshape в 14 × 14 × D, 2D-интерполяция до 24 × 24 (билинейная или бикубическая), flatten, вернуть [CLS]"
     - "Потом дообучить на 384; интерполяция — хорошее начало, но не точное"
     - "Пропустить pos_embed = случайные позиции: модель теряет пространственные знания, точность падает и долго восстанавливается"
     - "Стоимость: 577 токенов против 197, вычислений ≈ в 3.2 раза больше; attention ≈ в 8.6 раза"
@@ -247,7 +247,7 @@ vit-resolution.answer:
 
     1. Split off the [CLS] row.
     2. Reshape the other 196 rows to a 14 × 14 × 768 grid.
-    3. Resize to 24 × 24 with bicubic interpolation.
+    3. Resize to 24 × 24 with 2D interpolation. The original ViT code uses bilinear, timm uses bicubic.
     4. Flatten to 576 rows and put [CLS] back in front: 577 rows.
     5. Fine-tune at 384. The interpolated table is a good start, not a perfect one.
 
@@ -263,7 +263,7 @@ vit-resolution.answer:
 
     1. Отделить строку [CLS].
     2. Остальные 196 строк превратить в сетку 14 × 14 × 768.
-    3. Изменить размер до 24 × 24 бикубической интерполяцией.
+    3. Изменить размер до 24 × 24 двумерной интерполяцией. Исходный код ViT использует билинейную, timm — бикубическую.
     4. Вытянуть в 576 строк и вернуть [CLS] в начало: 577 строк.
     5. Дообучить на 384. Интерполированная таблица — хорошее начало, но не идеальное.
 
@@ -325,12 +325,12 @@ vit-cost-split.key_points:
     - "Per layer: linear ≈ 12·N·D² (4D² for Q, K, V, output; 8D² for the MLP), attention ≈ 2·N²·D (QKᵀ and weights·V)"
     - "224: N = 197, D = 768: 1.39 G + 0.06 G per layer; × 12 ≈ 17.5 G; attention ≈ 4%"
     - "1024: N = 4,096: 29 G + 26 G per layer; × 12 ≈ 660 G; attention ≈ 47%"
-    - "Sanity check: the commonly quoted figure for ViT-B/16 at 224 is about 17.6 G"
+    - "Sanity check: the commonly quoted figure for ViT-B/16 at 224 is about 17.6 G. Papers and torchvision label it \"GFLOPs\", but it counts multiply-adds; real FLOPs are about twice that"
   ru:
     - "На слой: линейные ≈ 12·N·D² (4D² на Q, K, V и выход; 8D² на MLP), attention ≈ 2·N²·D (QKᵀ и веса·V)"
     - "224: N = 197, D = 768: 1.39 G + 0.06 G на слой; × 12 ≈ 17.5 G; attention ≈ 4%"
     - "1024: N = 4096: 29 G + 26 G на слой; × 12 ≈ 660 G; attention ≈ 47%"
-    - "Проверка: для ViT-B/16 на 224 обычно приводят около 17.6 G"
+    - "Проверка: для ViT-B/16 на 224 обычно приводят около 17.6 G. В статьях и в torchvision это подписано как \"GFLOPs\", но считаются multiply-adds; настоящих FLOPs примерно вдвое больше"
 vit-cost-split.answer:
   en: |
     **Formula per layer.** The linear layers: Q, K, V and the output projection are $4 D^2$ per token, the MLP ($D \to 4D \to D$) is $8 D^2$. Together $12 N D^2$. Attention: $QK^\top$ is $N^2 D$ and the weighted sum of V is another $N^2 D$, so $2 N^2 D$.
@@ -340,7 +340,7 @@ vit-cost-split.answer:
     - Linear: $12 \cdot 197 \cdot 768^2 = 12 \cdot 197 \cdot 589{,}824 \approx 1.39$ G per layer.
     - Attention: $2 \cdot 197^2 \cdot 768 \approx 0.06$ G per layer.
     - Total: $12 \times 1.45 \approx 17.5$ G multiply-adds. Attention is about 4%.
-    - Sanity check: the usual figure for ViT-B/16 at 224 is about 17.6 G.
+    - Sanity check: the usual figure for ViT-B/16 at 224 is about 17.6 G. Papers and torchvision call it "GFLOPs", but it counts multiply-adds. In real FLOPs (multiply and add counted separately) it is about 35 G.
 
     **At 1024:** $N = 64^2 = 4{,}096$.
 
@@ -357,7 +357,7 @@ vit-cost-split.answer:
     - Линейные: $12 \cdot 197 \cdot 768^2 = 12 \cdot 197 \cdot 589\,824 \approx 1.39$ G на слой.
     - Attention: $2 \cdot 197^2 \cdot 768 \approx 0.06$ G на слой.
     - Всего: $12 \times 1.45 \approx 17.5$ G multiply-adds. Доля attention около 4%.
-    - Проверка: для ViT-B/16 на 224 обычно приводят около 17.6 G.
+    - Проверка: для ViT-B/16 на 224 обычно приводят около 17.6 G. В статьях и в torchvision это называют «GFLOPs», но считаются multiply-adds. В настоящих FLOPs (умножение и сложение отдельно) это около 35 G.
 
     **При 1024:** $N = 64^2 = 4096$.
 
