@@ -1,0 +1,721 @@
+# Text of the decoding concept page. Page structure: src/content/concepts/llm/decoding.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Decoding and sampling", ru: "Декодирование и сэмплирование" }
+summary:
+  en: "How an LLM turns scores into the next token: greedy, beam search, temperature, top-k, top-p, min-p and penalties; then speculative decoding, structured output, log-probs and how to choose settings for a product."
+  ru: "Как LLM превращает оценки в следующий токен: greedy, beam search, temperature, top-k, top-p, min-p и штрафы. Дальше — speculative decoding, структурированный вывод, log-probs и выбор настроек под продукт."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A language model does not output a word. At each step it outputs a **score (logit)** for every token in its vocabulary. Softmax turns these scores into probabilities. Then **decoding** decides which token to write. The token is added to the text, and the model runs again.
+
+    Example: after "The weather today is" the model might give "sunny" 37%, "nice" 20%, "cold" 15%, and a long tail of other tokens with small chances.
+
+    There are two simple ways to choose:
+
+    - **Greedy:** always take the most likely token. The output is repeatable, but often dull. It can also get stuck in a loop: "I think that I think that…".
+    - **Sampling:** roll a weighted die. "sunny" wins 37% of the time. The text is more varied, but sometimes the die lands on a bad token from the long tail.
+
+    Most decoding settings are knobs between these two:
+
+    - **Temperature** makes the distribution sharper (T < 1) or flatter (T > 1).
+    - **Top-k, top-p and min-p** cut off the unlikely tail before the die is rolled.
+    - **Penalties** lower the scores of tokens that already appeared.
+    - **Stop sequences and max tokens** decide when to stop.
+
+    Decoding does not change the model. It only changes how we use its output. The same model can write strict JSON or loose poetry, depending on these settings.
+  ru: |
+    Языковая модель не выдаёт слово. На каждом шаге она выдаёт **оценку (logit)** для каждого токена из словаря. Softmax превращает оценки в вероятности. Дальше **декодирование (decoding)** решает, какой токен записать. Токен добавляется к тексту, и модель запускается снова.
+
+    Пример: после «The weather today is» модель может дать «sunny» 37%, «nice» 20%, «cold» 15% и длинный хвост других токенов с маленькими шансами.
+
+    Есть два простых способа выбрать:
+
+    - **Жадный (greedy):** всегда брать самый вероятный токен. Результат повторяется от запуска к запуску, но часто скучный. Ещё он может зациклиться: «я думаю, что я думаю, что…».
+    - **Сэмплирование (sampling):** бросить взвешенный кубик. «sunny» выпадает в 37% случаев. Текст разнообразнее, но иногда кубик падает на плохой токен из длинного хвоста.
+
+    Почти все настройки декодирования — это ручки между этими двумя крайностями:
+
+    - **Temperature** делает распределение острее (T < 1) или площе (T > 1).
+    - **Top-k, top-p и min-p** отрезают маловероятный хвост до броска кубика.
+    - **Штрафы (penalties)** снижают оценки токенов, которые уже встречались.
+    - **Стоп-последовательности (stop sequences) и max tokens** решают, когда остановиться.
+
+    Декодирование не меняет модель. Оно меняет только то, как мы используем её выход. Одна и та же модель может писать строгий JSON или свободные стихи — в зависимости от этих настроек.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "The math", ru: "Математика" }
+math.body:
+  en: |
+    ### Temperature
+
+    $$
+    p_i = \frac{\exp(z_i / T)}{\sum_j \exp(z_j / T)}
+    $$
+
+    In words: divide every logit $z_i$ by the temperature $T$, then apply softmax as usual.
+
+    **Worked example:** logits $[2, 1, 0]$.
+
+    <div class="table-wrap">
+
+    | T | logits / T | probabilities |
+    |---|---|---|
+    | 0.5 | [4, 2, 0] | 0.867, 0.117, 0.016 |
+    | 1 | [2, 1, 0] | 0.665, 0.245, 0.090 |
+    | 2 | [1, 0.5, 0] | 0.506, 0.307, 0.186 |
+
+    </div>
+
+    The arithmetic for T = 1: $e^2 = 7.39$, $e^1 = 2.72$, $e^0 = 1$. The sum is 11.11. So the top token gets 7.39 / 11.11 = 0.665.
+
+    - **T < 1** makes the gaps between logits bigger, so the distribution gets sharper. As T → 0, all probability goes to the top token. That is greedy decoding. You cannot divide by 0, so libraries treat T = 0 as "take the argmax".
+    - **T > 1** makes the gaps smaller, so the distribution gets flatter. As T → ∞, every token gets the same chance.
+    - Temperature **never changes the order** of tokens. It only changes how far apart their probabilities are.
+
+    To measure how spread out a distribution is, use **entropy**: $H = -\sum_i p_i \log_2 p_i$ bits. It is 0 when one token has all the probability. It is $\log_2 V$ when all $V$ tokens are equally likely.
+
+    ### Filters: cut the tail, then renormalise
+
+    Each filter removes some tokens (sets their logit to $-\infty$). Then the remaining probabilities are divided by their sum, so they add up to 1 again.
+
+    - **Top-k:** keep the $k$ most likely tokens. With $[0.665, 0.245, 0.090]$ and $k = 2$: the kept sum is 0.910, so the new probabilities are 0.665 / 0.910 = 0.731 and 0.245 / 0.910 = 0.269.
+    - **Top-p (nucleus sampling):** sort tokens by probability. Keep the smallest set whose total is at least $p$. With $p = 0.9$: 0.665 < 0.9, then 0.665 + 0.245 = 0.910 ≥ 0.9, so keep 2 tokens. The size of the set adapts. When the model is sure, it is 1 or 2 tokens. When it is unsure, it can be hundreds.
+    - **Min-p:** keep tokens whose probability is at least $\text{min\_p} \times p_\text{max}$, where $p_\text{max}$ is the top token's probability. With min_p = 0.1 the bar is 0.1 × 0.665 = 0.0665, so all three tokens stay. With min_p = 0.2 the bar is 0.133, so the third token (0.090) goes. The bar moves with the model's confidence.
+
+    ### Order matters
+
+    Hugging Face transformers applies them in this order: penalties → temperature → top-k → top-p → min-p → sample. The playground above uses the same order.
+
+    Temperature changes the probabilities that top-p and min-p look at. Example: top-p = 0.9 on our logits keeps 2 tokens at T = 0.5, but all 3 at T = 2, because 0.506 + 0.307 = 0.813 < 0.9. Top-k looks only at the ranking, so temperature does not change which tokens it keeps. Other engines use other orders (llama.cpp applies temperature at the end of its chain by default). So the same numbers can give different results in different engines.
+  ru: |
+    ### Temperature
+
+    $$
+    p_i = \frac{\exp(z_i / T)}{\sum_j \exp(z_j / T)}
+    $$
+
+    Словами: делим каждый логит $z_i$ на температуру $T$ и потом применяем обычный softmax.
+
+    **Пример:** логиты $[2, 1, 0]$.
+
+    <div class="table-wrap">
+
+    | T | логиты / T | вероятности |
+    |---|---|---|
+    | 0.5 | [4, 2, 0] | 0.867, 0.117, 0.016 |
+    | 1 | [2, 1, 0] | 0.665, 0.245, 0.090 |
+    | 2 | [1, 0.5, 0] | 0.506, 0.307, 0.186 |
+
+    </div>
+
+    Арифметика для T = 1: $e^2 = 7.39$, $e^1 = 2.72$, $e^0 = 1$. Сумма 11.11. Значит, лучший токен получает 7.39 / 11.11 = 0.665.
+
+    - **T < 1** увеличивает разрывы между логитами, распределение становится острее. При T → 0 вся вероятность уходит лучшему токену. Это и есть жадное декодирование. На 0 делить нельзя, поэтому библиотеки понимают T = 0 как «взять argmax».
+    - **T > 1** уменьшает разрывы, распределение становится площе. При T → ∞ у всех токенов одинаковый шанс.
+    - Температура **никогда не меняет порядок** токенов. Она меняет только то, насколько далеко друг от друга их вероятности.
+
+    Насколько распределение «размазано», показывает **энтропия**: $H = -\sum_i p_i \log_2 p_i$ бит. Она равна 0, когда вся вероятность у одного токена. И равна $\log_2 V$, когда все $V$ токенов равновероятны.
+
+    ### Фильтры: отрезать хвост и перенормировать
+
+    Каждый фильтр убирает часть токенов (ставит их логит в $-\infty$). Потом оставшиеся вероятности делятся на их сумму, чтобы снова в сумме дать 1.
+
+    - **Top-k:** оставить $k$ самых вероятных токенов. Для $[0.665, 0.245, 0.090]$ и $k = 2$: сумма оставшихся 0.910, новые вероятности 0.665 / 0.910 = 0.731 и 0.245 / 0.910 = 0.269.
+    - **Top-p (nucleus sampling):** сортируем токены по вероятности. Оставляем самый маленький набор, у которого сумма не меньше $p$. При $p = 0.9$: 0.665 < 0.9, затем 0.665 + 0.245 = 0.910 ≥ 0.9, значит, оставляем 2 токена. Размер набора подстраивается сам. Когда модель уверена, это 1–2 токена. Когда не уверена — может быть сотни.
+    - **Min-p:** оставить токены с вероятностью не меньше $\text{min\_p} \times p_\text{max}$, где $p_\text{max}$ — вероятность лучшего токена. При min_p = 0.1 порог 0.1 × 0.665 = 0.0665, все три токена остаются. При min_p = 0.2 порог 0.133, и третий токен (0.090) уходит. Порог двигается вместе с уверенностью модели.
+
+    ### Порядок важен
+
+    Hugging Face transformers применяет их в таком порядке: штрафы → temperature → top-k → top-p → min-p → выбор. Песочница выше использует тот же порядок.
+
+    Температура меняет вероятности, на которые смотрят top-p и min-p. Пример: top-p = 0.9 на наших логитах оставляет 2 токена при T = 0.5, но все 3 при T = 2, потому что 0.506 + 0.307 = 0.813 < 0.9. Top-k смотрит только на порядок, поэтому температура не меняет, какие токены он оставит. Другие движки используют другой порядок (llama.cpp по умолчанию применяет температуру в конце цепочки). Поэтому одни и те же числа в разных движках могут дать разный результат.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    One sampling step from scratch, in numpy. `logits` has shape `(V,)`, one score per vocabulary token.
+
+    ```python
+    import numpy as np
+
+    def sample_next(logits, rng, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0):
+        if temperature == 0:                          # greedy
+            return int(np.argmax(logits))
+        z = logits / temperature
+        order = np.argsort(-z)                        # best token first
+        keep = np.ones(len(z), dtype=bool)
+        if 0 < top_k < len(z):
+            keep[order[top_k:]] = False
+
+        def renorm():
+            p = np.exp(z - z.max())                   # subtract max: no overflow
+            p[~keep] = 0
+            return p / p.sum()
+
+        p = renorm()
+        if top_p < 1.0:
+            before = np.cumsum(p[order]) - p[order]   # mass of better tokens
+            keep[order[before >= top_p]] = False      # top token has 0 before: always kept
+            p = renorm()
+        if min_p > 0:
+            keep &= p >= min_p * p.max()
+            p = renorm()
+        return int(rng.choice(len(p), p=p))
+
+    rng = np.random.default_rng(0)                    # seeded: repeatable
+    tok = sample_next(logits, rng, temperature=0.7, top_p=0.9)
+    ```
+
+    Three things to notice:
+
+    - Filters work on logits or probabilities, but the result must be **renormalised**. Otherwise the kept probabilities do not sum to 1.
+    - **T = 0 is a special case.** Dividing by a tiny T also works, if you subtract the max first. Without that, `exp` overflows to `inf` and you get NaN.
+    - In Hugging Face transformers the same settings are arguments of `generate`: `do_sample=True, temperature=0.7, top_p=0.9`. Greedy is `do_sample=False`. Beam search is `num_beams=4`.
+  ru: |
+    Один шаг сэмплирования с нуля на numpy. `logits` имеет форму `(V,)` — по одной оценке на каждый токен словаря.
+
+    ```python
+    import numpy as np
+
+    def sample_next(logits, rng, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0):
+        if temperature == 0:                          # greedy
+            return int(np.argmax(logits))
+        z = logits / temperature
+        order = np.argsort(-z)                        # лучший токен первым
+        keep = np.ones(len(z), dtype=bool)
+        if 0 < top_k < len(z):
+            keep[order[top_k:]] = False
+
+        def renorm():
+            p = np.exp(z - z.max())                   # вычитаем max: нет переполнения
+            p[~keep] = 0
+            return p / p.sum()
+
+        p = renorm()
+        if top_p < 1.0:
+            before = np.cumsum(p[order]) - p[order]   # масса токенов лучше этого
+            keep[order[before >= top_p]] = False      # у лучшего токена before = 0: всегда остаётся
+            p = renorm()
+        if min_p > 0:
+            keep &= p >= min_p * p.max()
+            p = renorm()
+        return int(rng.choice(len(p), p=p))
+
+    rng = np.random.default_rng(0)                    # с seed: результат повторяется
+    tok = sample_next(logits, rng, temperature=0.7, top_p=0.9)
+    ```
+
+    На что обратить внимание:
+
+    - Фильтры можно применять к логитам или к вероятностям, но результат надо **перенормировать**. Иначе оставшиеся вероятности не дадут в сумме 1.
+    - **T = 0 — особый случай.** Деление на очень маленькое T тоже работает, если сначала вычесть максимум. Без этого `exp` переполняется до `inf`, и получается NaN.
+    - В Hugging Face transformers те же настройки — это аргументы `generate`: `do_sample=True, temperature=0.7, top_p=0.9`. Greedy — это `do_sample=False`. Beam search — `num_beams=4`.
+
+h.search: { en: "Greedy, beam search, and why chat uses sampling", ru: "Greedy, beam search и почему чат использует сэмплирование" }
+search.body:
+  en: |
+    **Greedy** takes the best token at each step. But the best next token does not always start the best sentence.
+
+    **Beam search** keeps the $B$ best partial answers (*beams*) at each step, ranked by total probability. At each step it extends every beam by every token and keeps the best $B$ results. $B = 1$ is greedy.
+
+    A small example. After step 1, "nice" has 0.5 and "sunny" has 0.4. Greedy takes "nice". But the best word after "nice" has only 0.4, so "nice …" ends with 0.5 × 0.4 = 0.20. After "sunny", the word "." has 0.9, so "sunny ." has 0.4 × 0.9 = 0.36. Beam search with $B = 2$ keeps both options and finds the better one.
+
+    Why chat models rarely use beam search:
+
+    - **The most likely text is not the best text** for open-ended writing. It tends to be generic, short and repetitive. Holtzman et al. (2019), the paper that introduced top-p, showed this "degeneration" for beam search and greedy.
+    - **Cost.** $B$ beams need about $B$ times the compute and KV-cache memory.
+    - **No streaming.** You only know which beam wins at the end, so you cannot show tokens as they come.
+    - **Variety is a feature.** Users expect a new answer when they press "regenerate".
+
+    Beam search still wins when there is one right answer and the output is short: machine translation, speech recognition, some kinds of summarisation.
+
+    **Repetition loops.** Greedy and low-temperature decoding often repeat themselves. Once a phrase appears twice, the model sees a pattern in its own context. Repeating it becomes even more likely, and the loop feeds itself.
+  ru: |
+    **Greedy** берёт лучший токен на каждом шаге. Но лучший следующий токен не всегда начинает лучшее предложение.
+
+    **Beam search** держит на каждом шаге $B$ лучших частичных ответов (*лучей*, beams), отсортированных по общей вероятности. На каждом шаге он продлевает каждый луч каждым токеном и оставляет $B$ лучших. При $B = 1$ это greedy.
+
+    Небольшой пример. После шага 1 у «nice» вероятность 0.5, у «sunny» — 0.4. Greedy берёт «nice». Но лучшее слово после «nice» имеет только 0.4, и «nice …» заканчивается с 0.5 × 0.4 = 0.20. После «sunny» у слова «.» вероятность 0.9, значит, «sunny .» даёт 0.4 × 0.9 = 0.36. Beam search с $B = 2$ держит оба варианта и находит лучший.
+
+    Почему чат-модели редко используют beam search:
+
+    - **Самый вероятный текст — не самый хороший** для свободного текста. Он получается шаблонным, коротким и с повторами. Holtzman et al. (2019), статья, где появился top-p, показали эту «деградацию» (degeneration) для beam search и greedy.
+    - **Цена.** $B$ лучей требуют примерно в $B$ раз больше вычислений и памяти под KV cache.
+    - **Нет стриминга.** Какой луч победил, ясно только в конце, поэтому показывать токены по мере появления нельзя.
+    - **Разнообразие — это фича.** Пользователь ждёт новый ответ, когда нажимает «сгенерировать заново».
+
+    Beam search всё ещё выигрывает, когда правильный ответ один, а выход короткий: машинный перевод, распознавание речи, некоторые виды суммаризации.
+
+    **Зацикливание.** Greedy и низкая температура часто повторяют сами себя. Когда фраза появилась дважды, модель видит в своём контексте шаблон. Повторить его становится ещё вероятнее, и цикл сам себя подпитывает.
+
+search.teaser: { en: "length bias, cost of beams, and best-of-N as the modern alternative", ru: "смещение к коротким ответам, цена лучей и best-of-N как современная альтернатива" }
+search.senior:
+  en: |
+    Beam search has a few failure modes that interviewers like to ask about.
+
+    - **Length bias.** Each token adds a negative log-probability, so longer answers always score lower. Plain beam search prefers to stop early. The usual fix is **length normalisation**: rank beams by $\log P / L^\alpha$, where $L$ is the length and $\alpha$ is a tuning knob around 0.6–1.
+    - **Bigger beams are not always better.** In translation, very wide beams often give shorter and worse outputs. A wider search finds the model's errors more easily, for example an early end-of-sequence token.
+    - **Cost and serving.** Beams share the prompt's KV cache, but each beam needs its own cache for new tokens. Beam search also breaks streaming and makes continuous batching harder, so many serving setups support it poorly.
+    - **Little diversity.** The $B$ beams often differ by one word. *Diverse beam search* adds a penalty for similar beams.
+
+    **Best-of-N is the modern replacement.** Sample $N$ answers with temperature, then pick one with a separate scorer: unit tests for code, a reward model, a verifier, or a majority vote over final answers (*self-consistency*, Wang et al., 2022). It costs $N$ times the decoding, but the $N$ samples run in parallel and share the prompt's cache.
+  ru: |
+    У beam search есть несколько режимов отказа (failure modes), о которых любят спрашивать.
+
+    - **Смещение к коротким ответам (length bias).** Каждый токен добавляет отрицательный log-prob, поэтому длинный ответ всегда получает меньшую оценку. Обычный beam search предпочитает остановиться пораньше. Стандартное исправление — **нормализация по длине**: сортировать лучи по $\log P / L^\alpha$, где $L$ — длина, а $\alpha$ — настраиваемый параметр примерно 0.6–1.
+    - **Шире луч — не всегда лучше.** В переводе очень широкий beam часто даёт более короткие и худшие ответы. Широкий поиск легче находит ошибки модели, например ранний токен конца последовательности.
+    - **Цена и сервинг.** Лучи делят KV cache промпта, но для новых токенов каждому лучу нужен свой кэш. Ещё beam search ломает стриминг и мешает непрерывному батчингу (continuous batching), поэтому многие системы сервинга поддерживают его плохо.
+    - **Мало разнообразия.** $B$ лучей часто отличаются одним словом. *Diverse beam search* добавляет штраф за похожие лучи.
+
+    **Современная замена — best-of-N.** Сэмплируем $N$ ответов с температурой и выбираем один отдельным оценщиком: юнит-тесты для кода, reward model, верификатор (verifier) или голосование большинством по финальным ответам (*self-consistency*, Wang et al., 2022). Это стоит в $N$ раз больше декодирования, но $N$ ответов считаются параллельно и делят кэш промпта.
+
+h.controls: { en: "Penalties, stopping and seeds", ru: "Штрафы, остановка и seed" }
+controls.body:
+  en: |
+    **Penalties** push the model away from tokens it has already used.
+
+    - **Repetition penalty** (from the CTRL paper, `repetition_penalty` in Hugging Face). For each token already in the text: if its logit is positive, divide it by $\theta$; if negative, multiply it by $\theta$. Both make the token less likely. $\theta = 1$ is off; the CTRL paper used 1.2. In Hugging Face it also counts prompt tokens.
+    - **Frequency penalty** (OpenAI-style APIs): $z_i \leftarrow z_i - \alpha_f \cdot \text{count}_i$. The more often a token was used, the bigger the push.
+    - **Presence penalty:** $z_i \leftarrow z_i - \alpha_p \cdot [\text{count}_i > 0]$. A flat push for any token used at least once. It nudges the model towards new words and topics.
+
+    Penalties are dangerous for **code and structured output**. Brackets, variable names, JSON keys and numbers must repeat. Keep penalties off there.
+
+    **Stopping.** Generation ends when one of these happens:
+
+    - the model emits the **end-of-sequence (EOS)** token;
+    - the text contains a **stop sequence**, for example `"\nUser:"`. A stop string can span several tokens, so engines check the decoded text, not single tokens. The stop string is usually not returned;
+    - the output reaches **max tokens**. The text is cut mid-sentence. Check the finish reason ("stop" or "length") before you parse the output.
+
+    **Seeds.** Sampling uses a random number generator. A fixed **seed** fixes its numbers. Same seed + same settings + same logits = same tokens. But the logits themselves are not always bit-for-bit the same between runs. So even greedy decoding can change. The Senior block below explains why.
+  ru: |
+    **Штрафы (penalties)** отталкивают модель от токенов, которые она уже использовала.
+
+    - **Repetition penalty** (из статьи CTRL, `repetition_penalty` в Hugging Face). Для каждого токена, который уже есть в тексте: если логит положительный, делим его на $\theta$; если отрицательный — умножаем на $\theta$. В обоих случаях токен становится менее вероятным. $\theta = 1$ — выключено; в статье CTRL брали 1.2. В Hugging Face учитываются и токены промпта.
+    - **Frequency penalty** (в API в стиле OpenAI): $z_i \leftarrow z_i - \alpha_f \cdot \text{count}_i$. Чем чаще токен встречался, тем сильнее толчок.
+    - **Presence penalty:** $z_i \leftarrow z_i - \alpha_p \cdot [\text{count}_i > 0]$. Одинаковый толчок для любого токена, который был хотя бы раз. Он подталкивает модель к новым словам и темам.
+
+    Штрафы опасны для **кода и структурированного вывода**. Скобки, имена переменных, ключи JSON и числа обязаны повторяться. Там штрафы надо выключать.
+
+    **Остановка.** Генерация заканчивается, когда случается одно из:
+
+    - модель выдала токен **конца последовательности (EOS)**;
+    - в тексте появилась **стоп-последовательность (stop sequence)**, например `"\nUser:"`. Стоп-строка может занимать несколько токенов, поэтому движки проверяют декодированный текст, а не отдельные токены. Саму стоп-строку обычно не возвращают;
+    - выход достиг **max tokens**. Текст обрывается на середине предложения. Прежде чем парсить ответ, проверьте причину остановки (finish reason): «stop» или «length».
+
+    **Seed.** Сэмплирование использует генератор случайных чисел. Фиксированный **seed** фиксирует его числа. Тот же seed + те же настройки + те же логиты = те же токены. Но сами логиты не всегда совпадают бит в бит между запусками. Поэтому может измениться даже greedy-вывод. Почему — в блоке Senior ниже.
+
+determinism.teaser: { en: "why temperature 0 is not deterministic in production, and what to do about it", ru: "почему temperature 0 в продакшене не детерминирована и что с этим делать" }
+determinism.body:
+  en: |
+    "Same prompt, temperature 0, different answers" is a common production question. The cause is floating-point maths, not sampling.
+
+    **Floating-point addition is not associative.** In float64, `(0.1 + 0.2) + 0.3 = 0.6000000000000001`, but `0.1 + (0.2 + 0.3) = 0.6`. A matrix multiply or an attention kernel adds thousands of numbers. The order of these additions depends on:
+
+    - **batch size and batch content:** the server groups your request with others. A different batch shape can make the kernel split the sum differently;
+    - sequence length and how the prompt is split into chunks;
+    - the GPU model, the library and driver versions, and the number of GPUs the model is split over;
+    - some kernels (for example, ones that use atomic adds) can even differ between two identical runs.
+
+    So the logits differ in the last bits. Usually this changes nothing. But when the top two tokens are almost tied, the argmax flips. After one different token, the rest of the answer goes a different way, because every next step depends on it. Low-precision formats like bf16 make the differences bigger. In mixture-of-experts models, a tiny change can also send a token to a different expert.
+
+    Work from Thinking Machines Lab (2025) argued that the main cause in LLM serving is that kernels are not **batch-invariant**: the result for one request depends on what else is in the batch. Batch-invariant kernels remove this, at some cost in speed.
+
+    **What to do:**
+
+    - In tests, do not compare exact strings across machines. Compare with a tolerance on logits, or check properties of the answer.
+    - For reproducible experiments: same hardware and versions, batch size 1, deterministic settings (`torch.use_deterministic_algorithms(True)`), and log the seed, settings and model version.
+    - Hosted APIs usually describe their `seed` as best effort, not a guarantee.
+    - To see whether a flip is likely, look at the log-prob gap between the top two tokens.
+  ru: |
+    «Тот же промпт, temperature 0, разные ответы» — частый вопрос в продакшене. Причина в арифметике с плавающей точкой, а не в сэмплировании.
+
+    **Сложение с плавающей точкой не ассоциативно.** Во float64 `(0.1 + 0.2) + 0.3 = 0.6000000000000001`, а `0.1 + (0.2 + 0.3) = 0.6`. Умножение матриц или ядро attention складывает тысячи чисел. Порядок этих сложений зависит от:
+
+    - **размера и состава batch:** сервер объединяет ваш запрос с чужими. При другой форме batch ядро (kernel) может разбить сумму иначе;
+    - длины последовательности и того, как промпт порезан на куски (chunks);
+    - модели GPU, версий библиотек и драйверов, числа GPU, по которым разрезана модель;
+    - некоторые ядра (например, с атомарными сложениями) дают разный результат даже в двух одинаковых запусках.
+
+    Поэтому логиты отличаются в последних битах. Обычно это ничего не меняет. Но когда два лучших токена почти равны, argmax переключается. После одного другого токена весь остальной ответ идёт по-другому, потому что каждый следующий шаг зависит от предыдущего. Форматы низкой точности вроде bf16 увеличивают разницу. В моделях mixture-of-experts крошечное изменение может ещё и отправить токен к другому эксперту.
+
+    Работа Thinking Machines Lab (2025) показала, что главная причина при сервинге LLM — ядра не **инвариантны к batch (batch-invariant)**: результат одного запроса зависит от того, что ещё лежит в batch. Batch-invariant ядра убирают эту проблему ценой части скорости.
+
+    **Что делать:**
+
+    - В тестах не сравнивайте точные строки между машинами. Сравнивайте логиты с допуском или проверяйте свойства ответа.
+    - Для воспроизводимых экспериментов: то же железо и версии, batch размера 1, детерминированные настройки (`torch.use_deterministic_algorithms(True)`), и логируйте seed, настройки и версию модели.
+    - Облачные API обычно описывают `seed` как «по возможности» (best effort), а не как гарантию.
+    - Чтобы понять, вероятно ли переключение, посмотрите на разницу log-prob между двумя лучшими токенами.
+
+h.spec: { en: "Speculative decoding", ru: "Speculative decoding" }
+spec.intro:
+  en: |
+    Decoding is slow because each new token needs a full forward pass of the big model. That pass spends most of its time reading the weights and the [KV cache](../kv-cache/) from memory, not doing maths. **Speculative decoding** uses this. A cheap guesser proposes several tokens, and the big model checks all of them in one pass. When the guesses are right, you get several tokens for about the price of one pass. With the right accept rule, the output has exactly the big model's distribution.
+  ru: |
+    Декодирование медленное, потому что каждый новый токен требует полного прямого прохода большой модели. Этот проход тратит большую часть времени на чтение весов и [KV cache](../kv-cache/) из памяти, а не на вычисления. **Speculative decoding** этим пользуется. Дешёвая модель-угадчик предлагает несколько токенов, а большая модель проверяет их все за один проход. Если догадки верные, вы получаете несколько токенов примерно по цене одного прохода. При правильном правиле принятия выход имеет ровно то же распределение, что и у большой модели.
+
+spec.teaser: { en: "the accept/reject rule, why it is exact, and the speed-up formula with numbers", ru: "правило принятия и отклонения, почему оно точное, и формула ускорения в цифрах" }
+spec.body:
+  en: |
+    This is one of the main tools for lowering latency in LLM serving. It was published by two groups in 2023: Leviathan et al. (Google) and Chen et al. (DeepMind).
+
+    **Why checking is cheap.** At decode time a forward pass over 5 tokens costs about the same as over 1 token. The time goes into reading the weights, and they are read once either way. So the big model can check $k$ guesses almost for free.
+
+    **One round:**
+
+    1. A small **draft model** (same tokenizer) generates $k$ tokens one by one: $x_1, \dots, x_k$, with its probabilities $q$.
+    2. The big **target model** runs one forward pass over the context plus $x_1, \dots, x_k$. Thanks to the causal mask, this gives its probabilities $p$ at all $k + 1$ positions.
+    3. For $i = 1 \dots k$: accept $x_i$ with probability $\min(1, p(x_i) / q(x_i))$. On the first rejection, sample a replacement from the **residual** distribution and stop:
+
+    $$
+    r(x) = \frac{\max(0,\ p(x) - q(x))}{\sum_y \max(0,\ p(y) - q(y))}
+    $$
+
+    4. If all $k$ were accepted, sample one more token from $p$ at position $k + 1$. It is already computed.
+
+    So one round gives between 1 and $k + 1$ tokens for one target pass.
+
+    **Why the output is exact.** Look at one position. The draft proposes $x$ with probability $q(x)$ and it is kept with probability $\min(1, p(x)/q(x))$. So $x$ comes out through acceptance with probability $\min(p(x), q(x))$. The chance of a rejection is $1 - \sum_y \min(p(y), q(y)) = \sum_y \max(0, p(y) - q(y))$. Multiply it by $r(x)$ and you get exactly $\max(0, p(x) - q(x))$. Add the two parts:
+
+    $$
+    \min(p, q) + \max(0,\ p - q) = p
+    $$
+
+    In words: acceptance gives each token the part that both models agree on. The residual fills in exactly what the draft under-rated. With greedy decoding the rule is simpler: accept while the draft token equals the target's argmax.
+
+    **Speed-up, with numbers.** Let $\alpha$ be the chance that a draft token is accepted. Assume it is the same for every token. The expected number of tokens per target pass is:
+
+    $$
+    1 + \alpha + \alpha^2 + \dots + \alpha^k = \frac{1 - \alpha^{k+1}}{1 - \alpha}
+    $$
+
+    - $\alpha = 0.8$, $k = 4$: 1 + 0.8 + 0.64 + 0.512 + 0.41 = **3.36 tokens** per target pass.
+    - The draft is not free. If one draft step costs $c = 0.05$ of a target step, a round costs 4 × 0.05 + 1 = 1.2 target steps. Speed-up ≈ 3.36 / 1.2 ≈ **2.8×**.
+    - With $\alpha = 0.5$: (1 − 0.5⁵) / 0.5 = 1.94 tokens, and 1.94 / 1.2 ≈ **1.6×**.
+
+    Published results are roughly 2–3× for a well-matched draft. It helps less when:
+
+    - $\alpha$ is low: the draft disagrees with the target, for example on a different domain or language;
+    - the **batch is large**: the GPU is busy with real maths, so checking $k$ extra tokens per sequence is no longer free;
+    - $k$ is too large: rejected tokens are wasted work for both models.
+  ru: |
+    Это один из главных инструментов для снижения задержки (latency) при сервинге LLM. Его опубликовали две группы в 2023 году: Leviathan et al. (Google) и Chen et al. (DeepMind).
+
+    **Почему проверка дешёвая.** На этапе decode прямой проход по 5 токенам стоит примерно столько же, сколько по 1 токену. Время уходит на чтение весов, а они читаются один раз в любом случае. Поэтому большая модель может проверить $k$ догадок почти бесплатно.
+
+    **Один раунд:**
+
+    1. Маленькая **черновая модель (draft model)** с тем же токенизатором генерирует $k$ токенов по одному: $x_1, \dots, x_k$, со своими вероятностями $q$.
+    2. Большая **целевая модель (target model)** делает один прямой проход по контексту и $x_1, \dots, x_k$. Благодаря каузальной маске он даёт её вероятности $p$ на всех $k + 1$ позициях.
+    3. Для $i = 1 \dots k$: принимаем $x_i$ с вероятностью $\min(1, p(x_i) / q(x_i))$. При первом отклонении выбираем замену из **остаточного распределения (residual)** и останавливаемся:
+
+    $$
+    r(x) = \frac{\max(0,\ p(x) - q(x))}{\sum_y \max(0,\ p(y) - q(y))}
+    $$
+
+    4. Если приняты все $k$, выбираем ещё один токен из $p$ на позиции $k + 1$. Он уже посчитан.
+
+    Значит, один раунд даёт от 1 до $k + 1$ токенов за один проход target.
+
+    **Почему выход точный.** Посмотрим на одну позицию. Draft предлагает $x$ с вероятностью $q(x)$, и его оставляют с вероятностью $\min(1, p(x)/q(x))$. Значит, через принятие $x$ выходит с вероятностью $\min(p(x), q(x))$. Шанс отклонения равен $1 - \sum_y \min(p(y), q(y)) = \sum_y \max(0, p(y) - q(y))$. Умножаем его на $r(x)$ и получаем ровно $\max(0, p(x) - q(x))$. Складываем две части:
+
+    $$
+    \min(p, q) + \max(0,\ p - q) = p
+    $$
+
+    Словами: принятие даёт каждому токену ту часть, в которой модели согласны. Остаток добавляет ровно то, что draft недооценил. При greedy-декодировании правило проще: принимаем, пока токен draft совпадает с argmax target.
+
+    **Ускорение в цифрах.** Пусть $\alpha$ — шанс, что черновой токен примут. Считаем, что он одинаковый для всех токенов. Ожидаемое число токенов за проход target:
+
+    $$
+    1 + \alpha + \alpha^2 + \dots + \alpha^k = \frac{1 - \alpha^{k+1}}{1 - \alpha}
+    $$
+
+    - $\alpha = 0.8$, $k = 4$: 1 + 0.8 + 0.64 + 0.512 + 0.41 = **3.36 токена** за проход target.
+    - Draft не бесплатный. Если шаг draft стоит $c = 0.05$ от шага target, раунд стоит 4 × 0.05 + 1 = 1.2 шага target. Ускорение ≈ 3.36 / 1.2 ≈ **2.8×**.
+    - При $\alpha = 0.5$: (1 − 0.5⁵) / 0.5 = 1.94 токена, и 1.94 / 1.2 ≈ **1.6×**.
+
+    Опубликованные результаты — примерно 2–3× при хорошо подобранном draft. Пользы меньше, когда:
+
+    - $\alpha$ низкая: draft не согласен с target, например на другом домене или языке;
+    - **batch большой**: GPU и так занят настоящими вычислениями, и проверка $k$ лишних токенов на каждую последовательность уже не бесплатна;
+    - $k$ слишком большое: отклонённые токены — это потерянная работа обеих моделей.
+
+spec.variants:
+  en: |
+    **Where the draft comes from:**
+
+    - **A separate small model** of the same family, so it shares the tokenizer.
+    - **Extra heads on the target model** (self-drafting). Medusa adds several small heads on top of the model. Each head guesses a token further ahead. EAGLE drafts from the target model's own hidden features with a small extra layer. Models trained with **multi-token prediction (MTP)**, such as DeepSeek-V3, can use their extra prediction modules as a draft.
+    - **No model at all:** *prompt lookup* (n-gram drafting) copies the next few tokens from a matching place in the prompt. It works well when the output repeats the input: code editing, quoting retrieved documents, rewriting.
+
+    **Tree verification.** Instead of one chain of $k$ guesses, check several candidate branches at once. A tree-shaped attention mask lets one target pass score them all. This raises the number of accepted tokens per pass.
+
+    **Exact or relaxed.** The standard rule keeps the target's distribution exactly. Some methods accept more tokens with looser rules (for example, Medusa's "typical acceptance"). Then the output is close to the target's, but not exactly the same.
+  ru: |
+    **Откуда берётся черновик:**
+
+    - **Отдельная маленькая модель** того же семейства, чтобы токенизатор был общий.
+    - **Дополнительные головы на самой target-модели** (self-drafting). Medusa добавляет поверх модели несколько маленьких голов. Каждая угадывает токен на шаг дальше. EAGLE строит черновик по скрытым признакам (hidden features) самой target-модели с помощью небольшого дополнительного слоя. Модели, обученные с **multi-token prediction (MTP)**, например DeepSeek-V3, могут использовать свои дополнительные модули предсказания как draft.
+    - **Совсем без модели:** *prompt lookup* (n-gram drafting) копирует следующие несколько токенов из подходящего места в промпте. Это хорошо работает, когда выход повторяет вход: правка кода, цитирование найденных документов, переписывание текста.
+
+    **Проверка деревом (tree verification).** Вместо одной цепочки из $k$ догадок проверяют сразу несколько веток. Маска attention в форме дерева позволяет оценить их все за один проход target. Так за проход принимается больше токенов.
+
+    **Точный или ослабленный.** Стандартное правило сохраняет распределение target точно. Некоторые методы принимают больше токенов по более мягким правилам (например, «typical acceptance» в Medusa). Тогда выход близок к выходу target, но уже не совпадает с ним точно.
+
+h.cache: { en: "Decoding and the KV cache", ru: "Декодирование и KV cache" }
+cache.teaser: { en: "what n samples, beams and speculation do to cache memory, and the rollback bug", ru: "что делают с памятью кэша n ответов, лучи и speculative decoding, и баг с откатом" }
+cache.body:
+  en: |
+    Every decode step adds one entry per layer to the [KV cache](../kv-cache/). The decoding method decides how many caches you keep and how long they live.
+
+    - **n samples from one prompt** (best-of-N, "give me 3 variants"). All samples share the prompt's cache. Only the new tokens need separate memory. With a paged cache (vLLM's PagedAttention), blocks are shared by reference and copied only when one sequence writes into a shared block (*copy-on-write*).
+    - **Beam search.** $B$ beams share their common prefix. When a beam is dropped and another one splits in two, blocks are freed or shared again. Memory for new tokens is about $B$ × output length.
+    - **Speculative decoding.** The verification pass writes K and V for all $k + 1$ positions. If token $j$ is rejected, the entries after $j$ belong to tokens that do not exist. The engine must **roll back** the cache. In a paged cache this just means making the sequence length shorter. The draft model has its own cache, which must be rolled back too.
+
+    **A classic bug:** the rollback is missing or off by one. Then the model attends to a rejected token. Nothing crashes, but quality drops a little and the output no longer matches plain decoding. The test: run greedy decoding with and without speculation. The outputs must match token for token, up to the floating-point effects above.
+  ru: |
+    Каждый шаг decode добавляет в [KV cache](../kv-cache/) по одной записи на слой. Метод декодирования решает, сколько кэшей вы держите и сколько они живут.
+
+    - **n ответов на один промпт** (best-of-N, «дай 3 варианта»). Все ответы делят кэш промпта. Отдельная память нужна только для новых токенов. В страничном кэше (PagedAttention из vLLM) блоки делятся по ссылке и копируются, только когда одна последовательность пишет в общий блок (*copy-on-write*).
+    - **Beam search.** $B$ лучей делят общий префикс. Когда луч выбывает, а другой раздваивается, блоки освобождаются или снова становятся общими. Памяти на новые токены нужно примерно $B$ × длина выхода.
+    - **Speculative decoding.** Проверочный проход пишет K и V для всех $k + 1$ позиций. Если токен $j$ отклонён, записи после $j$ принадлежат токенам, которых нет. Движок должен **откатить (roll back)** кэш. В страничном кэше это просто уменьшение длины последовательности. У draft-модели свой кэш, его тоже надо откатить.
+
+    **Классический баг:** отката нет или он сдвинут на один. Тогда модель делает attention к отклонённому токену. Ничего не падает, но качество немного падает, и выход перестаёт совпадать с обычным декодированием. Тест: запустить greedy-декодирование со speculative decoding и без него. Выходы должны совпасть токен в токен, с поправкой на эффекты плавающей точки из блока выше.
+
+h.structured: { en: "Structured output: constrained decoding", ru: "Структурированный вывод: constrained decoding" }
+structured.teaser: { en: "how JSON and grammar constraints work by masking logits, and where they hurt", ru: "как ограничения JSON и грамматики работают через маскирование логитов и где они вредят" }
+structured.body:
+  en: |
+    Many products need output that a program can parse: JSON that matches a schema, a label from a fixed list, a function call. Prompting alone gives no guarantee. **Constrained decoding** does.
+
+    **How it works.** A grammar engine tracks where we are in the grammar. At each step it computes which tokens are allowed next. All other tokens get logit $-\infty$. Then sampling goes on as usual over the allowed tokens. The model cannot write invalid output, except when it hits max tokens in the middle of an object.
+
+    - A regular expression or a simple JSON schema can be turned into a **finite-state machine**. Outlines precomputes, for each state, which vocabulary tokens are allowed.
+    - Nested structures (deep JSON, code) need a **context-free grammar**, which needs a stack (a *pushdown automaton*). XGrammar, llguidance and llama.cpp's GBNF grammars work this way. vLLM and SGLang can use such engines for guided decoding.
+    - **The hard part:** tokens do not line up with grammar symbols. One token such as `",` covers several symbols. The engine must check the whole vocabulary of 100k+ tokens at every step, so good engines precompute most of the mask.
+
+    **Where it hurts:**
+
+    - **Masking changes the distribution.** If the model wanted to write something else, it is pushed into a low-probability path. The output is valid but can be wrong. Show the schema in the prompt and give examples, so the model already wants to write the right format.
+    - **Field order matters.** The model writes left to right. Put a `"reasoning"` field before `"answer"` if you want it to think first.
+    - **Whitespace loops.** A grammar that allows unlimited whitespace lets the model loop on spaces or newlines. Limit whitespace in the grammar.
+    - **Max tokens can still cut the JSON.** Check the finish reason.
+    - **Not every engine supports every schema feature.** Test your real schemas.
+
+    The same trick gives classification with fixed labels: allow only the label tokens, and the output is always a valid label.
+  ru: |
+    Многим продуктам нужен выход, который может разобрать программа: JSON по схеме, метка из фиксированного списка, вызов функции. Один промпт этого не гарантирует. **Constrained decoding** (декодирование с ограничениями) гарантирует.
+
+    **Как это работает.** Грамматический движок следит, где мы находимся в грамматике. На каждом шаге он вычисляет, какие токены допустимы дальше. Все остальные токены получают логит $-\infty$. Дальше сэмплирование идёт как обычно, но только среди допустимых токенов. Модель не может написать невалидный выход — разве что упрётся в max tokens посреди объекта.
+
+    - Регулярное выражение или простую JSON-схему можно превратить в **конечный автомат (finite-state machine)**. Outlines заранее считает для каждого состояния, какие токены словаря допустимы.
+    - Вложенным структурам (глубокий JSON, код) нужна **контекстно-свободная грамматика**, а ей нужен стек (*автомат с магазинной памятью*, pushdown automaton). Так работают XGrammar, llguidance и грамматики GBNF в llama.cpp. vLLM и SGLang умеют использовать такие движки для guided decoding.
+    - **Сложная часть:** токены не совпадают с символами грамматики. Один токен вроде `",` покрывает несколько символов. Движок должен проверять весь словарь из 100k+ токенов на каждом шаге, поэтому хорошие движки заранее считают большую часть маски.
+
+    **Где это вредит:**
+
+    - **Маска меняет распределение.** Если модель хотела написать другое, её толкают на маловероятный путь. Выход валидный, но может быть неверным. Покажите схему в промпте и дайте примеры, чтобы модель и так хотела писать нужный формат.
+    - **Порядок полей важен.** Модель пишет слева направо. Поставьте поле `"reasoning"` перед `"answer"`, если хотите, чтобы она сначала подумала.
+    - **Циклы на пробелах.** Если грамматика разрешает сколько угодно пробелов, модель может зациклиться на пробелах или переводах строки. Ограничьте пробелы в грамматике.
+    - **Max tokens всё равно может обрезать JSON.** Проверяйте причину остановки.
+    - **Не каждый движок поддерживает все возможности схемы.** Проверяйте на своих реальных схемах.
+
+    Тот же приём даёт классификацию с фиксированными метками: разрешите только токены меток, и выход всегда будет допустимой меткой.
+
+h.logprobs: { en: "Log-probs and calibration", ru: "Log-probs и калибровка" }
+logprobs.teaser: { en: "using token probabilities as confidence, and when you can trust them", ru: "как использовать вероятности токенов как уверенность и когда им можно верить" }
+logprobs.body:
+  en: |
+    The model's probabilities are useful outside sampling too. Most engines and many APIs can return **log-probs**: $\log p$ of each chosen token, and often of the top few alternatives.
+
+    - **Sequence log-prob** = the sum of token log-probs. Divide by the number of tokens to compare answers of different lengths. Otherwise longer answers always look worse.
+    - **Cheap classifier.** Ask a yes/no question and read $p(\text{Yes})$ and $p(\text{No})$ at one position. One forward pass, no sampling, and you get a score you can threshold.
+    - **Flag weak spots.** Tokens with low probability, or a small gap between the top two, mark places where the model was unsure. Send those answers to review.
+
+    **Calibration.** A model is *calibrated* if, among answers it gives with 80% confidence, about 80% are right. Check it with a *reliability diagram*: group answers by confidence and plot accuracy per group. The *expected calibration error* (ECE) summarises the gaps. Pretrained models are often fairly well calibrated on multiple-choice questions. Fine-tuning with RLHF often makes them overconfident. The GPT-4 technical report showed this for GPT-4. A simple fix is *temperature scaling*: fit one temperature on a held-out set so the probabilities match the observed accuracy.
+
+    **Pitfalls:**
+
+    - Engines differ: some return log-probs of the raw model, others after temperature and penalties. Check yours.
+    - One answer has many spellings: "Yes", " yes", "YES". Sum their probabilities.
+    - High log-prob means "fluent and typical", not "true". A confident wrong answer can have a high score.
+  ru: |
+    Вероятности модели полезны и вне сэмплирования. Большинство движков и многие API умеют возвращать **log-probs**: $\log p$ каждого выбранного токена, а часто и нескольких лучших альтернатив.
+
+    - **Log-prob последовательности** = сумма log-prob токенов. Чтобы сравнивать ответы разной длины, делите на число токенов. Иначе длинные ответы всегда выглядят хуже.
+    - **Дешёвый классификатор.** Задайте вопрос «да/нет» и прочитайте $p(\text{Yes})$ и $p(\text{No})$ на одной позиции. Один прямой проход, без сэмплирования, и у вас есть оценка, к которой можно применить порог.
+    - **Отметить слабые места.** Токены с низкой вероятностью или с маленьким разрывом между двумя лучшими показывают, где модель сомневалась. Такие ответы отправляйте на проверку.
+
+    **Калибровка (calibration).** Модель *откалибрована*, если среди ответов, данных с уверенностью 80%, правильных примерно 80%. Проверяют это *диаграммой надёжности (reliability diagram)*: группируем ответы по уверенности и рисуем точность в каждой группе. *Ожидаемая ошибка калибровки* (expected calibration error, ECE) сводит отклонения в одно число. Предобученные модели часто неплохо откалиброваны на вопросах с вариантами ответа. Дообучение через RLHF часто делает их слишком уверенными. Технический отчёт GPT-4 показал это для GPT-4. Простое исправление — *temperature scaling*: подобрать одну температуру на отложенной выборке, чтобы вероятности совпали с наблюдаемой точностью.
+
+    **Подводные камни:**
+
+    - Движки отличаются: одни возвращают log-probs «сырой» модели, другие — после температуры и штрафов. Проверьте свой.
+    - У одного ответа много написаний: «Yes», « yes», «YES». Складывайте их вероятности.
+    - Высокий log-prob значит «гладко и типично», а не «верно». Уверенный неправильный ответ может получить высокую оценку.
+
+h.product: { en: "Choosing settings for a product", ru: "Как выбрать настройки под продукт" }
+product.teaser: { en: "settings per product type, as starting points to tune", ru: "настройки для разных типов продуктов — как отправные точки для подбора" }
+product.body:
+  en: |
+    Decoding settings are part of the product, like the prompt. A Lead should be able to say which settings fit which task, and why. These are common starting points, not rules. Tune them on your own evaluation.
+
+    <div class="table-wrap">
+
+    | Product | Starting point | Why |
+    |---|---|---|
+    | Code generation, one answer (pass@1) | T 0–0.2, no penalties | One right answer. Penalties break code, which must repeat names and brackets. |
+    | Code with tests, many candidates (pass@k) | T around 0.6–0.8, $n$ samples, run the tests | Variety raises the chance that one candidate passes. |
+    | Extraction, classification, tool calls | T = 0, constrained decoding to a schema, stop sequences | Valid format and repeatable output matter most. |
+    | Chat assistant | T 0.7–1, top-p 0.9–0.95 or min-p | Natural and varied, few odd tokens. |
+    | Creative writing, brainstorming | T 1–1.2 with min-p 0.05–0.1, maybe a light presence penalty | Variety without nonsense from the tail. |
+    | Reasoning models | the values the model's authors recommend | For example, the DeepSeek-R1 model card recommends T = 0.6 and warns that greedy decoding can cause endless repetition. |
+    | Translation, speech recognition | beam search with a few beams, or greedy | One right answer, short output. |
+
+    </div>
+
+    Two more rules:
+
+    - **Version the settings with the prompt and the model.** A new model version can need different settings. Re-check them on every model change.
+    - **Do not expose extreme values to users.** Temperature 2 without a tail filter produces garbage and support tickets. Some reasoning-model APIs do not let you change temperature at all.
+  ru: |
+    Настройки декодирования — часть продукта, как и промпт. Lead должен уметь сказать, какие настройки подходят какой задаче и почему. Ниже — частые отправные точки, а не правила. Подбирайте их на своей оценке (evaluation).
+
+    <div class="table-wrap">
+
+    | Продукт | С чего начать | Почему |
+    |---|---|---|
+    | Генерация кода, один ответ (pass@1) | T 0–0.2, без штрафов | Правильный ответ один. Штрафы ломают код, в котором имена и скобки обязаны повторяться. |
+    | Код с тестами, много кандидатов (pass@k) | T около 0.6–0.8, $n$ ответов, прогнать тесты | Разнообразие повышает шанс, что хотя бы один кандидат пройдёт. |
+    | Извлечение данных, классификация, вызов инструментов | T = 0, constrained decoding по схеме, стоп-последовательности | Важнее всего валидный формат и повторяемость. |
+    | Чат-ассистент | T 0.7–1, top-p 0.9–0.95 или min-p | Естественно и разнообразно, мало странных токенов. |
+    | Творческие тексты, мозговой штурм | T 1–1.2 с min-p 0.05–0.1, возможно лёгкий presence penalty | Разнообразие без бессмыслицы из хвоста. |
+    | Reasoning-модели | значения, которые рекомендуют авторы модели | Например, карточка DeepSeek-R1 рекомендует T = 0.6 и предупреждает, что greedy может вызвать бесконечные повторы. |
+    | Перевод, распознавание речи | beam search с несколькими лучами или greedy | Правильный ответ один, выход короткий. |
+
+    </div>
+
+    Ещё два правила:
+
+    - **Версионируйте настройки вместе с промптом и моделью.** Новой версии модели могут понадобиться другие настройки. Перепроверяйте их при каждой смене модели.
+    - **Не давайте пользователям крайние значения.** Temperature 2 без фильтра хвоста даёт мусор и обращения в поддержку. Некоторые API reasoning-моделей вообще не дают менять температуру.
+
+eval.teaser: { en: "how to prove a setting is better: pass@k, format validity, preference tests, seeds", ru: "как доказать, что настройка лучше: pass@k, валидность формата, тесты предпочтений, seed" }
+eval.body:
+  en: |
+    A decoding change is a model change. Evaluate it the same way. Pick metrics that match the product:
+
+    - **pass@k for code.** Generate $n \ge k$ samples per task, count the $c$ correct ones, and use the unbiased estimator from the Codex paper (Chen et al., 2021):
+
+    $$
+    \text{pass@}k = 1 - \binom{n - c}{k} \Big/ \binom{n}{k}
+    $$
+
+    In words: one minus the chance that $k$ samples drawn from the $n$ are all wrong. Example: $n = 10$, $c = 3$. pass@1 = 1 − 7/10 = 0.30. pass@5 = 1 − C(7,5)/C(10,5) = 1 − 21/252 = 0.92. The Codex paper found that the best temperature grows with $k$: 0.2 for pass@1, 0.8 for pass@100.
+    - **Format validity:** the share of outputs that parse and match the schema. Also track the share cut by max tokens (finish reason "length").
+    - **Repetition rate:** for example, the share of outputs where some 4-gram repeats more than 3 times. Also watch the length distribution.
+    - **Human or LLM-judge preference:** show two outputs for the same prompt, A vs B, and report the win rate with a confidence interval. LLM judges often prefer longer answers, so control for length.
+    - **Diversity** for creative products: distinct n-grams across samples.
+
+    **Process:**
+
+    1. Try a small grid, for example T ∈ {0, 0.3, 0.7, 1.0} × top-p ∈ {0.9, 1.0}.
+    2. Run every setting with several seeds. A setting that wins on one seed may be noise. Report the mean and the spread.
+    3. Choose on a dev set, confirm on a held-out test set.
+    4. Confirm online with an A/B test. Useful signals: how often users press "regenerate", thumbs down, how often they copy the answer.
+  ru: |
+    Изменение декодирования — это изменение модели. Оценивайте его так же. Выбирайте метрики под продукт:
+
+    - **pass@k для кода.** Сгенерируйте $n \ge k$ ответов на задачу, посчитайте $c$ правильных и используйте несмещённую оценку из статьи Codex (Chen et al., 2021):
+
+    $$
+    \text{pass@}k = 1 - \binom{n - c}{k} \Big/ \binom{n}{k}
+    $$
+
+    Словами: единица минус шанс, что все $k$ ответов, взятых из $n$, неверные. Пример: $n = 10$, $c = 3$. pass@1 = 1 − 7/10 = 0.30. pass@5 = 1 − C(7,5)/C(10,5) = 1 − 21/252 = 0.92. В статье Codex лучшая температура росла с $k$: 0.2 для pass@1, 0.8 для pass@100.
+    - **Валидность формата:** доля ответов, которые парсятся и соответствуют схеме. Ещё следите за долей ответов, обрезанных по max tokens (finish reason «length»).
+    - **Доля повторов:** например, доля ответов, где какая-то 4-грамма повторяется больше 3 раз. Следите и за распределением длины.
+    - **Предпочтения людей или LLM-судьи:** покажите два ответа на один промпт, A против B, и посчитайте долю побед с доверительным интервалом. LLM-судьи часто предпочитают более длинные ответы, поэтому учитывайте длину.
+    - **Разнообразие** для творческих продуктов: доля разных n-грамм между ответами.
+
+    **Процесс:**
+
+    1. Попробуйте небольшую сетку, например T ∈ {0, 0.3, 0.7, 1.0} × top-p ∈ {0.9, 1.0}.
+    2. Каждую настройку прогоните с несколькими seed. Настройка, которая выиграла на одном seed, может оказаться шумом. Показывайте среднее и разброс.
+    3. Выбирайте на dev-выборке, подтверждайте на отложенной тестовой.
+    4. Подтвердите онлайн A/B-тестом. Полезные сигналы: как часто пользователи жмут «сгенерировать заново», дизлайки, как часто копируют ответ.
+
+cost.teaser: { en: "latency and cost of beams, n samples and speculative decoding; guardrails", ru: "задержка и цена лучей, n ответов и speculative decoding; защитные ограничения" }
+cost.body:
+  en: |
+    Most decoding settings are free: temperature and filters cost nothing. The expensive choices are the ones that run the model more.
+
+    <div class="table-wrap">
+
+    | Choice | Cost | Latency | When it pays off |
+    |---|---|---|---|
+    | $n$ samples + pick the best | about $n$ × decode compute; prompt cache shared | same per token if run in parallel | a cheap checker exists: tests, schema, reward model |
+    | Beam search, $B$ beams | about $B$ × compute and cache memory, fewer users per GPU | no streaming: the user waits for the whole answer | short outputs with one right answer |
+    | Speculative decoding | extra memory for the draft model and its cache; wasted work on rejections | lower per-user latency at small batch | interactive use at low or medium load, high acceptance |
+    | Constrained decoding | small cost per token; compiling a new schema takes time | small | any machine-read output; cache compiled grammars |
+
+    </div>
+
+    **Speculative decoding is a latency tool, not a throughput tool.** At small batch the GPU waits on memory, so checking extra tokens is almost free. At large batch the GPU is busy with maths, so the gain shrinks and can become a loss. Decide per deployment: interactive coding or chat at moderate load usually benefits; offline batch jobs usually do not. Monitor the acceptance rate by traffic type. It drops on languages or domains the draft model has not seen.
+
+    **Guardrails:**
+
+    - **max tokens** caps cost and stops runaway loops. Set it per endpoint, not one global value.
+    - **Stop sequences** for chat templates and few-shot formats.
+    - **Loop detection:** stop the stream if the same n-gram repeats too many times.
+    - **Validate and retry:** check the schema and run a safety classifier. On failure, retry with a new seed or a lower temperature. Limit the number of retries.
+    - **Log** the settings, seed, model version and finish reason with every request. Without them you cannot debug "it answered differently yesterday".
+    - **Fallback:** a safe default answer when retries run out.
+  ru: |
+    Большинство настроек декодирования бесплатны: температура и фильтры ничего не стоят. Дорогие решения — те, что запускают модель больше раз.
+
+    <div class="table-wrap">
+
+    | Решение | Цена | Задержка | Когда окупается |
+    |---|---|---|---|
+    | $n$ ответов + выбрать лучший | примерно $n$ × вычисления decode; кэш промпта общий | та же на токен, если параллельно | есть дешёвая проверка: тесты, схема, reward model |
+    | Beam search, $B$ лучей | примерно $B$ × вычисления и память кэша, меньше пользователей на GPU | нет стриминга: пользователь ждёт весь ответ | короткий выход с одним правильным ответом |
+    | Speculative decoding | память под draft-модель и её кэш; потерянная работа при отклонениях | меньше задержка на пользователя при маленьком batch | интерактивные сценарии при низкой и средней нагрузке, высокая доля принятых |
+    | Constrained decoding | небольшая цена на токен; компиляция новой схемы занимает время | небольшая | любой выход, который читает программа; кэшируйте скомпилированные грамматики |
+
+    </div>
+
+    **Speculative decoding — инструмент для задержки (latency), а не для пропускной способности (throughput).** При маленьком batch GPU ждёт память, и проверка лишних токенов почти бесплатна. При большом batch GPU занят вычислениями, выигрыш падает и может стать проигрышем. Решайте для каждого развёртывания отдельно: интерактивный код или чат при умеренной нагрузке обычно выигрывают, офлайн-задачи большими пачками — обычно нет. Следите за долей принятых токенов по типам трафика. Она падает на языках и доменах, которых draft-модель не видела.
+
+    **Защитные ограничения (guardrails):**
+
+    - **max tokens** ограничивает цену и останавливает бесконечные циклы. Ставьте его для каждого эндпоинта, а не одно значение на всё.
+    - **Стоп-последовательности** для шаблонов чата и few-shot форматов.
+    - **Детектор циклов:** останавливайте поток, если одна и та же n-грамма повторяется слишком много раз.
+    - **Проверка и повтор:** проверьте схему и прогоните классификатор безопасности. При ошибке повторите запрос с новым seed или с меньшей температурой. Ограничьте число повторов.
+    - **Логируйте** настройки, seed, версию модели и причину остановки для каждого запроса. Без этого не разобраться с «вчера оно отвечало по-другому».
+    - **Запасной вариант (fallback):** безопасный ответ по умолчанию, когда повторы закончились.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Temperature 0 makes the output deterministic." It removes sampling, but batching, hardware and kernel differences can still flip a near-tied top token.
+    - "Higher temperature makes the model more creative." It only flattens the distribution. Above about 1, without a tail filter like min-p or top-p, it mostly adds nonsense from the tail.
+    - "Top-p 0.9 keeps the top 90% of tokens." It keeps the smallest set of tokens whose probabilities add up to 0.9. That can be 1 token or hundreds.
+    - "The order of temperature and filters does not matter." Temperature changes the probabilities that top-p and min-p look at. Engines use different orders.
+    - "Beam search gives better text, so chat should use it." It finds high-probability text, which for open-ended writing is generic and repetitive. It also costs about B× and cannot stream.
+    - "Repetition penalty is a safe default." It breaks code and JSON, where names, keys and brackets must repeat.
+    - "Speculative decoding trades quality for speed" or "always makes things faster." With the standard accept rule, the output distribution is exactly the target model's. The speed-up depends on acceptance and batch size, and can vanish at large batch.
+  ru: |
+    - «Temperature 0 делает вывод детерминированным». Она убирает сэмплирование, но batching, железо и разные ядра всё равно могут переключить почти равный лучший токен.
+    - «Высокая температура делает модель креативнее». Она только сглаживает распределение. Выше примерно 1 без фильтра хвоста вроде min-p или top-p она в основном добавляет бессмыслицу из хвоста.
+    - «Top-p 0.9 оставляет лучшие 90% токенов». Он оставляет самый маленький набор токенов, вероятности которых в сумме дают 0.9. Это может быть 1 токен или сотни.
+    - «Порядок температуры и фильтров не важен». Температура меняет вероятности, на которые смотрят top-p и min-p. В разных движках порядок разный.
+    - «Beam search даёт лучший текст, значит, чату нужен он». Он находит высоковероятный текст, а для свободного текста это шаблонно и с повторами. Ещё он стоит примерно в B раз дороже и не умеет стримить.
+    - «Repetition penalty — безопасное значение по умолчанию». Он ломает код и JSON, где имена, ключи и скобки обязаны повторяться.
+    - «Speculative decoding меняет качество на скорость» или «всегда ускоряет». При стандартном правиле принятия распределение выхода ровно как у target-модели. Ускорение зависит от доли принятых токенов и размера batch и может исчезнуть при большом batch.

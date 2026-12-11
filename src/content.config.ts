@@ -25,6 +25,8 @@ export const VIZ = [
   "PosEmbedSimilarity",
   "ConvStepper",
   "ReceptiveFieldExplorer",
+  "SamplingPlayground",
+  "SpeculativeStepper",
 ] as const;
 
 export type Block =
