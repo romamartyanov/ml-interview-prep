@@ -45,9 +45,9 @@ The session stopped on the user's usage limit. State of batch 2:
 |---|---|---|
 | lora | merged into `main`, pushed | — |
 | normalization | merged into `main`, pushed | — |
-| vit-patching | **finished and committed by its agent, not merged yet** | branch `concept/vit-patching` (pushed to origin) |
-| decoding | agent was still writing; **unfinished** | snapshot on origin `wip/decoding`; local worktree `.worktrees/decoding` (branch `concept/decoding`) may hold newer work |
-| convolution | agent was still writing; **unfinished** | snapshot on origin `wip/convolution`; local worktree `.worktrees/convolution` (branch `concept/convolution`) may hold newer work |
+| vit-patching | merged into `main`, pushed (2026-12-11) | — |
+| decoding | agent resumed 2026-12-11 after the limit reset; **unfinished** | snapshot on origin `wip/decoding`; local worktree `.worktrees/decoding` (branch `concept/decoding`) may hold newer work |
+| convolution | agent resumed 2026-12-11 after the limit reset; **unfinished** | snapshot on origin `wip/convolution`; local worktree `.worktrees/convolution` (branch `concept/convolution`) may hold newer work |
 
 Next steps:
 1. **vit-patching:** review (its "unsure facts" list: DeiT recipe, ToMe speed-up, registers details, timm pos-embed resize, dataset sizes, SAM/LLaVA token counts, MAC estimates), then `git merge --no-ff concept/vit-patching`, resolve the additive registry conflicts (keep both sides), run all checks (`npx astro build --force`), Pyodide drill run, push.
