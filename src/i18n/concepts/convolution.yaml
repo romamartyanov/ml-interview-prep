@@ -1,0 +1,669 @@
+# Text of the convolution concept page. Page structure: src/content/concepts/cv/convolution.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Convolution and receptive field", ru: "Свёртка и рецептивное поле" }
+summary:
+  en: "How a conv layer slides a small kernel over an image, the output-size formula, parameters and compute, and how far each output can see (receptive field). Also: depthwise separable convs, how convs run fast, why FLOPs are not latency, and picking a backbone for a device."
+  ru: "Как conv-слой двигает маленькое ядро по картинке, формула размера выхода, параметры и вычисления, и как далеко видит каждый выход (рецептивное поле). А ещё: depthwise separable свёртки, как свёртки считаются быстро, почему FLOPs — не latency, и как выбрать backbone под устройство."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A convolution layer takes a small grid of weights, the **kernel** (or *filter*), for example 3 × 3. It slides the kernel over the image. At each position it multiplies the pixels under the kernel by the weights and adds the products up. That is a dot product. The numbers from all positions form a new image, called a **feature map**. The same weights are used at every position.
+
+    An everyday example. You look for vertical edges in a big photo with a small 3 × 3 stencil. You move the stencil across the photo. At each place you write down how well the patch under it matches the stencil. You use one stencil for the whole photo, and the notes form a map of where the edges are.
+
+    Why this suits images so well:
+
+    - **Locality.** A pixel is related most to its neighbours. So each output looks only at a small window.
+    - **Weight sharing.** The same kernel works at every position. An edge detector learned in one corner also works in the other corner. This saves a lot of weights. A fully connected layer from a 224 × 224 × 3 image to just 1,000 units needs $224 \cdot 224 \cdot 3 \cdot 1000 = 150{,}528{,}000$ weights. A 3 × 3 conv from 3 to 64 channels needs $3 \cdot 3 \cdot 3 \cdot 64 = 1{,}728$.
+    - **Translation equivariance.** Shift the input, and the feature map shifts by the same amount. A cat in the corner gives the same features as a cat in the middle, just in another place. Pooling then makes the final answer roughly *invariant* to small shifts: "cat" stays "cat".
+
+    Stacked layers see more and more. Each layer looks at a window of the layer below, so later layers cover a bigger part of the image. This region is the **receptive field**. Early layers find edges, middle layers find textures and parts, late layers find whole objects.
+  ru: |
+    Свёрточный слой (convolution layer) берёт маленькую сетку весов — **ядро** (kernel, или *фильтр*), например 3 × 3. Он двигает ядро по картинке. В каждой позиции он умножает пиксели под ядром на веса и складывает произведения. Это скалярное произведение (dot product). Числа со всех позиций образуют новую картинку — **карту признаков** (feature map). Во всех позициях используются одни и те же веса.
+
+    Пример из жизни. Вы ищете вертикальные края на большой фотографии с помощью маленького трафарета 3 × 3. Вы двигаете трафарет по фото. В каждом месте записываете, насколько участок под ним похож на трафарет. Трафарет один на всё фото, а записи складываются в карту того, где края.
+
+    Почему это так хорошо подходит для картинок:
+
+    - **Локальность (locality).** Пиксель больше всего связан с соседями. Поэтому каждый выход смотрит только на маленькое окно.
+    - **Общие веса (weight sharing).** Одно и то же ядро работает во всех позициях. Детектор краёв, выученный в одном углу, работает и в другом. Это сильно экономит веса. Полносвязному слою от картинки 224 × 224 × 3 всего к 1000 нейронам нужно $224 \cdot 224 \cdot 3 \cdot 1000 = 150{,}528{,}000$ весов. Свёртке 3 × 3 с 3 каналов на 64 нужно $3 \cdot 3 \cdot 3 \cdot 64 = 1{,}728$.
+    - **Эквивариантность к сдвигу (translation equivariance).** Сдвиньте вход — и карта признаков сдвинется на столько же. Кот в углу даёт те же признаки, что кот в центре, просто в другом месте. Пулинг (pooling) потом делает итоговый ответ примерно *инвариантным* к небольшим сдвигам: «кот» остаётся «котом».
+
+    Слои в стеке видят всё больше. Каждый слой смотрит на окно слоя ниже, поэтому поздние слои покрывают большую часть картинки. Эта область называется **рецептивным полем** (receptive field). Ранние слои находят края, средние — текстуры и части, поздние — целые объекты.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.body:
+  en: "Step through the kernel once with the defaults. Then change padding, stride and dilation, and watch the output size and the formula under the grids."
+  ru: "Пройдите ядро по шагам один раз с настройками по умолчанию. Потом меняйте паддинг, stride и dilation и следите за размером выхода и формулой под сетками."
+
+h.math: { en: "The math: one channel and the output size", ru: "Математика: один канал и размер выхода" }
+math.body:
+  en: |
+    For one input channel, with the input already padded:
+
+    $$
+    y[i, j] = b + \sum_{u=0}^{k-1} \sum_{v=0}^{k-1} w[u, v]\; x[\,i s + u d,\; j s + v d\,]
+    $$
+
+    In words: output cell $(i, j)$ is the dot product of the kernel with the window that starts at row $i \cdot s$ and column $j \cdot s$. Inside the window the kernel reads every $d$-th pixel.
+
+    A note on the name. In maths, convolution flips the kernel first. Deep-learning libraries do not flip it, so they really compute *cross-correlation*. The weights are learned, so the flip makes no difference: the network simply learns the flipped kernel.
+
+    **The three knobs:**
+
+    - **Padding $p$:** add $p$ rows and columns of zeros around the input. Without it the map shrinks by $k - 1$ at every layer, and border pixels are seen by fewer windows. "Same" padding keeps the size at stride 1: $p = d(k-1)/2$ for odd $k$. So $p = 1$ for a 3 × 3 kernel.
+    - **Stride $s$:** move the window $s$ pixels at a time. Stride 2 halves the height and the width, so there are 4× fewer output cells and 4× less compute after it.
+    - **Dilation $d$:** spread the kernel taps $d$ pixels apart. A 3 × 3 kernel with $d = 2$ covers a 5 × 5 area with only 9 weights. The span of the kernel is $d(k - 1) + 1$.
+
+    **Output size**, for each spatial axis:
+
+    $$
+    n_{out} = \left\lfloor \frac{n + 2p - d(k - 1) - 1}{s} \right\rfloor + 1
+    $$
+
+    In words: take the padded length $n + 2p$. Subtract the span of the kernel, $d(k-1) + 1$. What is left is how far the window can move. Divide by the step $s$ and add 1 for the first position. The floor $\lfloor \cdot \rfloor$ drops a last window that does not fit, so a few border pixels can be skipped.
+
+    <div class="table-wrap">
+
+    | n | k | s | p | d | Arithmetic | Output |
+    |---|---|---|---|---|---|---|
+    | 7 | 3 | 1 | 0 | 1 | (7 − 2 − 1) / 1 + 1 | 5 |
+    | 7 | 3 | 1 | 1 | 1 | (7 + 2 − 2 − 1) / 1 + 1 | 7, "same" |
+    | 7 | 3 | 2 | 1 | 1 | (7 + 2 − 2 − 1) / 2 + 1 = 3 + 1 | 4 |
+    | 7 | 3 | 3 | 0 | 1 | ⌊4 / 3⌋ + 1 = 1 + 1 | 2, the last column is never read |
+    | 7 | 3 | 1 | 0 | 2 | (7 − 4 − 1) / 1 + 1 | 3 |
+    | 224 | 7 | 2 | 3 | 1 | ⌊223 / 2⌋ + 1 = 111 + 1 | 112, the first layer of ResNet |
+
+    </div>
+
+    PyTorch's `nn.Conv2d` uses exactly this formula. It also accepts `padding="same"`, but only for stride 1.
+  ru: |
+    Для одного входного канала, вход уже с паддингом:
+
+    $$
+    y[i, j] = b + \sum_{u=0}^{k-1} \sum_{v=0}^{k-1} w[u, v]\; x[\,i s + u d,\; j s + v d\,]
+    $$
+
+    Словами: клетка выхода $(i, j)$ — это скалярное произведение ядра с окном, которое начинается в строке $i \cdot s$ и столбце $j \cdot s$. Внутри окна ядро берёт каждый $d$-й пиксель.
+
+    Пара слов о названии. В математике свёртка сначала переворачивает ядро. Библиотеки глубокого обучения его не переворачивают, то есть на самом деле считают *кросс-корреляцию* (cross-correlation). Веса обучаются, поэтому разницы нет: сеть просто выучит перевёрнутое ядро.
+
+    **Три ручки:**
+
+    - **Паддинг (padding) $p$:** добавить вокруг входа $p$ строк и столбцов нулей. Без него карта уменьшается на $k - 1$ на каждом слое, а пиксели у края попадают в меньшее число окон. Паддинг «same» сохраняет размер при stride 1: $p = d(k-1)/2$ для нечётного $k$. Для ядра 3 × 3 это $p = 1$.
+    - **Шаг (stride) $s$:** двигать окно на $s$ пикселей за раз. Stride 2 уменьшает высоту и ширину вдвое: клеток выхода в 4 раза меньше, и дальше вычислений тоже в 4 раза меньше.
+    - **Разрежение (dilation) $d$:** раздвинуть отводы ядра на $d$ пикселей. Ядро 3 × 3 с $d = 2$ покрывает область 5 × 5 всего девятью весами. Ширина ядра — $d(k - 1) + 1$.
+
+    **Размер выхода** по каждой пространственной оси:
+
+    $$
+    n_{out} = \left\lfloor \frac{n + 2p - d(k - 1) - 1}{s} \right\rfloor + 1
+    $$
+
+    Словами: возьмите длину с паддингом $n + 2p$. Вычтите ширину ядра $d(k-1) + 1$. Остаток — это насколько окно может сдвинуться. Поделите на шаг $s$ и прибавьте 1 за первую позицию. Округление вниз $\lfloor \cdot \rfloor$ отбрасывает последнее окно, если оно не помещается, поэтому несколько пикселей у края могут не читаться.
+
+    <div class="table-wrap">
+
+    | n | k | s | p | d | Арифметика | Выход |
+    |---|---|---|---|---|---|---|
+    | 7 | 3 | 1 | 0 | 1 | (7 − 2 − 1) / 1 + 1 | 5 |
+    | 7 | 3 | 1 | 1 | 1 | (7 + 2 − 2 − 1) / 1 + 1 | 7, «same» |
+    | 7 | 3 | 2 | 1 | 1 | (7 + 2 − 2 − 1) / 2 + 1 = 3 + 1 | 4 |
+    | 7 | 3 | 3 | 0 | 1 | ⌊4 / 3⌋ + 1 = 1 + 1 | 2, последний столбец не читается |
+    | 7 | 3 | 1 | 0 | 2 | (7 − 4 − 1) / 1 + 1 | 3 |
+    | 224 | 7 | 2 | 3 | 1 | ⌊223 / 2⌋ + 1 = 111 + 1 | 112, первый слой ResNet |
+
+    </div>
+
+    `nn.Conv2d` в PyTorch использует ровно эту формулу. Он принимает и `padding="same"`, но только при stride 1.
+
+h.channels: { en: "Channels, parameters and compute", ru: "Каналы, параметры и вычисления" }
+channels.body:
+  en: |
+    Real inputs have channels: 3 for RGB, 64 or 512 deeper in the network. A layer has $C_{out}$ kernels. **Each kernel covers all $C_{in}$ input channels**: it has shape $C_{in} \times k \times k$, and it sums over channels as well as over the window. Each kernel gives one output channel.
+
+    $$
+    y[c_o, i, j] = b[c_o] + \sum_{c_i=0}^{C_{in}-1} \sum_{u, v} w[c_o, c_i, u, v]\; x[c_i,\; i s + u d,\; j s + v d]
+    $$
+
+    <div class="table-wrap">
+
+    | Tensor | Shape | Meaning |
+    |---|---|---|
+    | input `x` | `(N, C_in, H, W)` | a batch of N images (PyTorch order) |
+    | weights `w` | `(C_out, C_in, k, k)` | one $C_{in} \times k \times k$ kernel per output channel |
+    | bias `b` | `(C_out,)` | one number per output channel |
+    | output `y` | `(N, C_out, H_out, W_out)` | sizes from the formula above |
+
+    </div>
+
+    **Cost of one layer:**
+
+    - Parameters: $k \cdot k \cdot C_{in} \cdot C_{out}$ weights $+\; C_{out}$ biases.
+    - Multiply-adds (MACs): $H_{out} \cdot W_{out} \cdot k \cdot k \cdot C_{in} \cdot C_{out}$. Each output value needs $k \cdot k \cdot C_{in}$ of them. One MAC is 2 FLOPs (a multiply and an add).
+
+    **Worked example:** a 3 × 3 conv from 64 to 128 channels, output 56 × 56.
+
+    - Weights: $3 \cdot 3 \cdot 64 \cdot 128 = 73{,}728$. With bias: $73{,}728 + 128 = 73{,}856$.
+    - MACs: $56 \cdot 56 \cdot 73{,}728 = 3{,}136 \cdot 73{,}728 \approx 231$ million, which is about 0.46 GFLOPs.
+
+    Key points:
+
+    - **Parameters do not depend on the image size. Compute does**, in proportion to $H \cdot W$. Double the image side and you get 4× the compute with the same weights.
+    - **Width is expensive.** Doubling both $C_{in}$ and $C_{out}$ gives 4× the parameters and 4× the compute.
+    - **Bias is often switched off** (`bias=False`) when BatchNorm follows. BatchNorm subtracts the channel mean, so a bias before it is cancelled anyway.
+  ru: |
+    У настоящих входов есть каналы: 3 для RGB, 64 или 512 глубже в сети. У слоя $C_{out}$ ядер. **Каждое ядро покрывает все $C_{in}$ входных каналов**: его форма $C_{in} \times k \times k$, и оно суммирует и по каналам, и по окну. Каждое ядро даёт один выходной канал.
+
+    $$
+    y[c_o, i, j] = b[c_o] + \sum_{c_i=0}^{C_{in}-1} \sum_{u, v} w[c_o, c_i, u, v]\; x[c_i,\; i s + u d,\; j s + v d]
+    $$
+
+    <div class="table-wrap">
+
+    | Тензор | Размерность (shape) | Смысл |
+    |---|---|---|
+    | вход `x` | `(N, C_in, H, W)` | батч из N картинок (порядок PyTorch) |
+    | веса `w` | `(C_out, C_in, k, k)` | одно ядро $C_{in} \times k \times k$ на каждый выходной канал |
+    | смещение `b` | `(C_out,)` | одно число на выходной канал |
+    | выход `y` | `(N, C_out, H_out, W_out)` | размеры по формуле выше |
+
+    </div>
+
+    **Стоимость одного слоя:**
+
+    - Параметры: $k \cdot k \cdot C_{in} \cdot C_{out}$ весов $+\; C_{out}$ смещений (bias).
+    - Умножения-сложения (MACs): $H_{out} \cdot W_{out} \cdot k \cdot k \cdot C_{in} \cdot C_{out}$. На одно значение выхода их нужно $k \cdot k \cdot C_{in}$. Один MAC — это 2 FLOPs (умножение и сложение).
+
+    **Посчитаем:** свёртка 3 × 3 с 64 каналов на 128, выход 56 × 56.
+
+    - Веса: $3 \cdot 3 \cdot 64 \cdot 128 = 73{,}728$. Со смещением: $73{,}728 + 128 = 73{,}856$.
+    - MACs: $56 \cdot 56 \cdot 73{,}728 = 3{,}136 \cdot 73{,}728 \approx 231$ млн, то есть около 0.46 GFLOPs.
+
+    Главное:
+
+    - **Число параметров не зависит от размера картинки. Вычисления зависят** — пропорционально $H \cdot W$. Увеличьте сторону картинки вдвое — вычислений станет в 4 раза больше при тех же весах.
+    - **Ширина стоит дорого.** Удвоение и $C_{in}$, и $C_{out}$ даёт в 4 раза больше параметров и в 4 раза больше вычислений.
+    - **Смещение часто выключают** (`bias=False`), если дальше идёт BatchNorm. BatchNorm вычитает среднее по каналу, и смещение перед ним всё равно сокращается.
+
+h.rf: { en: "Receptive field", ru: "Рецептивное поле" }
+rf.body:
+  en: |
+    The **receptive field** of an output cell is the part of the input image that can change its value. One 3 × 3 layer: each output sees 3 × 3 pixels. Stack two 3 × 3 layers. Each cell of layer 2 sees 3 × 3 cells of layer 1, and each of those sees 3 × 3 pixels. The windows overlap, so together they cover 5 × 5.
+
+    To compute it for any stack, track two numbers per layer, from the input upwards:
+
+    - $r$, the receptive field size in input pixels;
+    - $j$, the **jump**: how many input pixels apart two neighbouring cells of this layer are. It is the product of all strides so far.
+
+    Start with $r_0 = 1$ and $j_0 = 1$ (one pixel sees itself). Then for each layer $l$:
+
+    $$
+    r_l = r_{l-1} + (k_l - 1)\, d_l\, j_{l-1}, \qquad j_l = j_{l-1}\, s_l
+    $$
+
+    In words: a layer adds $(k - 1) \cdot d$ cells of its own input to the field. Each of those cells is $j_{l-1}$ input pixels apart, so the field grows by $(k - 1) \cdot d \cdot j_{l-1}$ pixels. Pooling layers count too: they are windows with a stride.
+
+    **Example: the ResNet stem.** A 7 × 7 conv with stride 2, then a 3 × 3 max-pool with stride 2, then 3 × 3 convs.
+
+    - After the conv: $r = 1 + 6 \cdot 1 \cdot 1 = 7$, $j = 1 \cdot 2 = 2$.
+    - After the pool: $r = 7 + 2 \cdot 1 \cdot 2 = 11$, $j = 2 \cdot 2 = 4$.
+    - After one 3 × 3 conv: $r = 11 + 2 \cdot 1 \cdot 4 = 19$.
+
+    Strides early on make every later layer grow the field faster. Without any stride or dilation, $L$ layers of 3 × 3 give only $r = 2L + 1$. Ten such layers see just 21 × 21 pixels. To see large objects, a network needs downsampling, dilation or bigger kernels.
+
+    Try it below. Click a cell in any layer and the cells it depends on light up, down to the input. The tests for this widget check the formula against exactly this brute-force tracing.
+  ru: |
+    **Рецептивное поле** клетки выхода — это часть входной картинки, которая может изменить её значение. Один слой 3 × 3: каждый выход видит 3 × 3 пикселя. Поставьте два слоя 3 × 3 подряд. Каждая клетка слоя 2 видит 3 × 3 клетки слоя 1, а каждая из них — 3 × 3 пикселя. Окна перекрываются, и вместе покрывают 5 × 5.
+
+    Чтобы посчитать поле для любого стека, ведите два числа на каждый слой, от входа вверх:
+
+    - $r$ — размер рецептивного поля в пикселях входа;
+    - $j$ — **шаг (jump)**: на сколько пикселей входа отстоят две соседние клетки этого слоя. Это произведение всех stride до этого места.
+
+    Начните с $r_0 = 1$ и $j_0 = 1$ (пиксель видит сам себя). Дальше для каждого слоя $l$:
+
+    $$
+    r_l = r_{l-1} + (k_l - 1)\, d_l\, j_{l-1}, \qquad j_l = j_{l-1}\, s_l
+    $$
+
+    Словами: слой добавляет к полю $(k - 1) \cdot d$ клеток своего входа. Эти клетки отстоят друг от друга на $j_{l-1}$ пикселей входа, поэтому поле растёт на $(k - 1) \cdot d \cdot j_{l-1}$ пикселей. Пулинг тоже считается: это окно со stride.
+
+    **Пример: stem ResNet.** Свёртка 7 × 7 со stride 2, потом max-pool 3 × 3 со stride 2, потом свёртки 3 × 3.
+
+    - После свёртки: $r = 1 + 6 \cdot 1 \cdot 1 = 7$, $j = 1 \cdot 2 = 2$.
+    - После пулинга: $r = 7 + 2 \cdot 1 \cdot 2 = 11$, $j = 2 \cdot 2 = 4$.
+    - После одной свёртки 3 × 3: $r = 11 + 2 \cdot 1 \cdot 4 = 19$.
+
+    Stride в начале сети ускоряет рост поля во всех следующих слоях. Без stride и dilation $L$ слоёв 3 × 3 дают всего $r = 2L + 1$. Десять таких слоёв видят только 21 × 21 пиксель. Чтобы видеть большие объекты, сети нужны уменьшение разрешения (downsampling), dilation или большие ядра.
+
+    Попробуйте ниже. Кликните клетку любого слоя — подсветятся клетки, от которых она зависит, вплоть до входа. Тесты этого виджета сверяют формулу именно с таким полным перебором.
+rf.after:
+  en: |
+    **Two 3 × 3 layers or one 5 × 5?** Both see 5 × 5. With $C$ channels in and out:
+
+    - Parameters: two 3 × 3 layers have $2 \cdot 9C^2 = 18C^2$. One 5 × 5 layer has $25C^2$. That is 28% fewer.
+    - Three 3 × 3 layers see 7 × 7 with $27C^2$, against $49C^2$ for one 7 × 7. That is 45% fewer.
+    - Two or three non-linearities instead of one, so the stack can express more.
+    - The price: more layers to run one after another, and more activations to store for training.
+
+    The VGG paper (Simonyan and Zisserman, 2014) made this argument, and most CNNs since then use mainly 3 × 3 kernels.
+  ru: |
+    **Два слоя 3 × 3 или один 5 × 5?** Оба видят 5 × 5. При $C$ каналах на входе и выходе:
+
+    - Параметры: у двух слоёв 3 × 3 их $2 \cdot 9C^2 = 18C^2$. У одного слоя 5 × 5 — $25C^2$. Это на 28% меньше.
+    - Три слоя 3 × 3 видят 7 × 7 при $27C^2$, против $49C^2$ у одного 7 × 7. Это на 45% меньше.
+    - Две-три нелинейности вместо одной, поэтому стек может выразить больше.
+    - Цена: больше слоёв, которые идут друг за другом, и больше активаций, которые надо хранить при обучении.
+
+    Этот аргумент привела статья про VGG (Simonyan и Zisserman, 2014), и с тех пор большинство CNN используют в основном ядра 3 × 3.
+erf.teaser: { en: "the effective receptive field is much smaller than the formula says", ru: "эффективное рецептивное поле намного меньше, чем по формуле" }
+erf.body:
+  en: |
+    The formula gives the largest area that *can* matter. How much each pixel *actually* matters is a different question. It decides whether a model really uses context.
+
+    - **The effect.** Luo et al. (NIPS 2016) measured how much each input pixel changes one output: the gradient of the output with respect to the input. Pixels near the centre of the field matter far more than pixels at its edge. There are many more paths through the network from the centre than from the corners. The impact looks roughly like a Gaussian bump.
+    - **It shrinks relative to the formula.** In their analysis the effective field grows only like the square root of the number of layers, while the theoretical field grows linearly. So in a deep network the effective field is a small part of the theoretical one. Training makes it grow somewhat.
+    - **How to measure it on your model.** Set the gradient of one output cell to 1 and every other to 0. Backpropagate to the input. Average the absolute gradient over a few hundred images and look at the heat map.
+    - **What to do when objects are bigger than the effective field:** downsample earlier, add dilated convs, use bigger (often depthwise) kernels, add global context (global pooling, squeeze-and-excitation, attention), or use a feature pyramid that predicts large objects from coarse maps.
+  ru: |
+    Формула даёт самую большую область, которая *может* влиять. Насколько каждый пиксель влияет *на самом деле* — другой вопрос. От него зависит, использует ли модель контекст.
+
+    - **Эффект.** Luo et al. (NIPS 2016) измерили, насколько каждый пиксель входа меняет один выход: градиент выхода по входу. Пиксели у центра поля влияют намного сильнее, чем пиксели у края. Из центра через сеть ведёт намного больше путей, чем из углов. Влияние похоже на гауссов холмик.
+    - **Оно сжимается относительно формулы.** По их анализу эффективное поле растёт только как квадратный корень из числа слоёв, а теоретическое — линейно. Поэтому в глубокой сети эффективное поле — малая часть теоретического. Обучение его немного увеличивает.
+    - **Как измерить на своей модели.** Задайте градиент одной клетки выхода равным 1, остальных — 0. Сделайте backprop до входа. Усредните модуль градиента по нескольким сотням картинок и посмотрите на тепловую карту.
+    - **Что делать, если объекты больше эффективного поля:** уменьшать разрешение раньше, добавить свёртки с dilation, взять большие (часто depthwise) ядра, добавить глобальный контекст (global pooling, squeeze-and-excitation, attention) или пирамиду признаков (feature pyramid), где большие объекты предсказываются с грубых карт.
+
+h.pool: { en: "1 × 1 convolutions and pooling", ru: "Свёртки 1 × 1 и пулинг" }
+pool.body:
+  en: |
+    **A 1 × 1 convolution** looks at one pixel but at all its channels. It is a fully connected layer applied at every pixel: it mixes channels and does not touch space. Reshape `x` to `(N·H·W, C_in)`, multiply by a `(C_in, C_out)` matrix, and reshape back. That is the whole layer. Uses:
+
+    - **Change the number of channels cheaply.** The ResNet-50 bottleneck block goes 256 → 64 with a 1 × 1, does the 3 × 3 at 64 channels, then goes back 64 → 256 with a 1 × 1. Weights: $256 \cdot 64 + 9 \cdot 64 \cdot 64 + 64 \cdot 256 = 16{,}384 + 36{,}864 + 16{,}384 = 69{,}632$. Two 3 × 3 convs at 256 channels would need $2 \cdot 9 \cdot 256 \cdot 256 = 1{,}179{,}648$, about 17× more.
+    - **The pointwise half of depthwise separable convs** (see below).
+    - **A per-pixel classifier** at the end of a segmentation network: $C$ features → number of classes.
+
+    **Pooling** is a fixed operation over a window, with no weights.
+
+    - **Max pooling** keeps the largest value. 2 × 2 with stride 2 halves the height and the width.
+    - **Average pooling** keeps the mean.
+    - **Global average pooling** averages each channel over the whole map and gives a vector of $C$ numbers. ResNet ends this way. So the classifier no longer depends on the input size, and a model trained at 224 × 224 runs at 256 × 256 without a shape error.
+
+    Pooling gives a little shift invariance: the max does not change while a feature moves inside the window. Many modern networks downsample with a **strided conv** instead. Pooling has no parameters and throws information away. A strided conv learns how to downsample. Both skip pixels, so small shifts of the input can still change the output (this is *aliasing*). Zhang (ICML 2019) showed that blurring before subsampling makes CNNs more stable to shifts.
+  ru: |
+    **Свёртка 1 × 1** смотрит на один пиксель, но на все его каналы. Это полносвязный слой, применённый в каждом пикселе: он смешивает каналы и не трогает пространство. Сделайте reshape `x` в `(N·H·W, C_in)`, умножьте на матрицу `(C_in, C_out)` и верните форму обратно. Это весь слой. Зачем он нужен:
+
+    - **Дёшево менять число каналов.** Блок bottleneck в ResNet-50 сжимает 256 → 64 свёрткой 1 × 1, делает 3 × 3 на 64 каналах, потом возвращает 64 → 256 свёрткой 1 × 1. Веса: $256 \cdot 64 + 9 \cdot 64 \cdot 64 + 64 \cdot 256 = 16{,}384 + 36{,}864 + 16{,}384 = 69{,}632$. Двум свёрткам 3 × 3 на 256 каналах нужно $2 \cdot 9 \cdot 256 \cdot 256 = 1{,}179{,}648$, примерно в 17 раз больше.
+    - **Поточечная (pointwise) половина depthwise separable свёрток** (см. ниже).
+    - **Классификатор для каждого пикселя** в конце сети сегментации: $C$ признаков → число классов.
+
+    **Пулинг (pooling)** — фиксированная операция над окном, без весов.
+
+    - **Max pooling** берёт наибольшее значение. 2 × 2 со stride 2 уменьшает высоту и ширину вдвое.
+    - **Average pooling** берёт среднее.
+    - **Global average pooling** усредняет каждый канал по всей карте и даёт вектор из $C$ чисел. Так заканчивается ResNet. Поэтому классификатор больше не зависит от размера входа, и модель, обученная на 224 × 224, работает на 256 × 256 без ошибки размерностей.
+
+    Пулинг даёт немного инвариантности к сдвигу: максимум не меняется, пока признак двигается внутри окна. Многие современные сети уменьшают разрешение **свёрткой со stride**. У пулинга нет параметров, и он выбрасывает информацию. Свёртка со stride учится, как уменьшать. Оба пропускают пиксели, поэтому небольшой сдвиг входа всё ещё может изменить выход (это *алиасинг*, aliasing). Zhang (ICML 2019) показал, что размытие перед прореживанием делает CNN устойчивее к сдвигам.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    From scratch in numpy. The trick: loop over the $k \cdot k$ kernel taps, not over pixels. Each tap is one strided slice of the input and one matrix multiply over channels.
+
+    ```python
+    import numpy as np
+
+    def conv2d(x, w, b=None, stride=1, padding=0, dilation=1):
+        # x: (N, C_in, H, W), w: (C_out, C_in, k, k) -> (N, C_out, H_out, W_out)
+        N, C_in, H, W = x.shape
+        C_out, _, k, _ = w.shape
+        s, p, d = stride, padding, dilation
+        x = np.pad(x, ((0, 0), (0, 0), (p, p), (p, p)))        # zeros around H and W
+        H_out = (H + 2 * p - d * (k - 1) - 1) // s + 1
+        W_out = (W + 2 * p - d * (k - 1) - 1) // s + 1
+        out = np.zeros((N, C_out, H_out, W_out))
+        for u in range(k):
+            for v in range(k):
+                r, c = u * d, v * d                              # where this tap starts
+                patch = x[:, :, r : r + s * (H_out - 1) + 1 : s,
+                                c : c + s * (W_out - 1) + 1 : s] # (N, C_in, H_out, W_out)
+                out += np.einsum("nchw,oc->nohw", patch, w[:, :, u, v])
+        return out if b is None else out + b[None, :, None, None]
+    ```
+
+    In PyTorch:
+
+    ```python
+    import torch, torch.nn as nn
+
+    conv = nn.Conv2d(64, 128, kernel_size=3, stride=1, padding=1, bias=False)
+    conv.weight.shape                        # torch.Size([128, 64, 3, 3])
+    y = conv(torch.randn(8, 64, 56, 56))     # (8, 128, 56, 56)
+    sum(p.numel() for p in conv.parameters())  # 73728 = 3 * 3 * 64 * 128
+    ```
+
+    `torch.nn.functional.conv2d(x, w, b, stride, padding, dilation, groups)` is the same thing without a module.
+  ru: |
+    С нуля на numpy. Трюк: цикл идёт по $k \cdot k$ отводам ядра, а не по пикселям. Каждый отвод — это один срез входа с шагом и одно матричное умножение по каналам.
+
+    ```python
+    import numpy as np
+
+    def conv2d(x, w, b=None, stride=1, padding=0, dilation=1):
+        # x: (N, C_in, H, W), w: (C_out, C_in, k, k) -> (N, C_out, H_out, W_out)
+        N, C_in, H, W = x.shape
+        C_out, _, k, _ = w.shape
+        s, p, d = stride, padding, dilation
+        x = np.pad(x, ((0, 0), (0, 0), (p, p), (p, p)))        # нули вокруг H и W
+        H_out = (H + 2 * p - d * (k - 1) - 1) // s + 1
+        W_out = (W + 2 * p - d * (k - 1) - 1) // s + 1
+        out = np.zeros((N, C_out, H_out, W_out))
+        for u in range(k):
+            for v in range(k):
+                r, c = u * d, v * d                              # где начинается этот отвод
+                patch = x[:, :, r : r + s * (H_out - 1) + 1 : s,
+                                c : c + s * (W_out - 1) + 1 : s] # (N, C_in, H_out, W_out)
+                out += np.einsum("nchw,oc->nohw", patch, w[:, :, u, v])
+        return out if b is None else out + b[None, :, None, None]
+    ```
+
+    В PyTorch:
+
+    ```python
+    import torch, torch.nn as nn
+
+    conv = nn.Conv2d(64, 128, kernel_size=3, stride=1, padding=1, bias=False)
+    conv.weight.shape                        # torch.Size([128, 64, 3, 3])
+    y = conv(torch.randn(8, 64, 56, 56))     # (8, 128, 56, 56)
+    sum(p.numel() for p in conv.parameters())  # 73728 = 3 * 3 * 64 * 128
+    ```
+
+    `torch.nn.functional.conv2d(x, w, b, stride, padding, dilation, groups)` — то же самое без модуля.
+
+h.efficient: { en: "Cheaper convolutions: depthwise separable and grouped", ru: "Дешёвые свёртки: depthwise separable и групповые" }
+efficient.intro:
+  en: "A standard conv mixes space and channels at once. Each output value costs $k^2 \\cdot C_{in}$ multiply-adds. Mobile networks split this work into cheaper pieces."
+  ru: "Обычная свёртка смешивает пространство и каналы одновременно. Каждое значение выхода стоит $k^2 \\cdot C_{in}$ умножений-сложений. Мобильные сети делят эту работу на более дешёвые части."
+efficient.teaser: { en: "the cost ratio 1/C_out + 1/k², MobileNet blocks, groups", ru: "отношение стоимости 1/C_out + 1/k², блоки MobileNet, группы" }
+efficient.body:
+  en: |
+    These blocks are the base of most mobile backbones. Interviewers ask you to derive the saving and then ask why it is smaller in practice.
+
+    **Depthwise separable convolution** (MobileNet, Howard et al., 2017) does the work in two steps:
+
+    1. **Depthwise:** one $k \times k$ filter per input channel, with no mixing across channels. Parameters: $k^2 \cdot C_{in}$. In PyTorch this is `nn.Conv2d(C, C, k, groups=C)`.
+    2. **Pointwise:** a 1 × 1 conv mixes the channels. Parameters: $C_{in} \cdot C_{out}$.
+
+    Cost compared with a standard conv (per output pixel, the same ratio holds for parameters):
+
+    $$
+    \frac{k^2 C_{in} + C_{in} C_{out}}{k^2 C_{in} C_{out}} = \frac{1}{C_{out}} + \frac{1}{k^2}
+    $$
+
+    In words: the depthwise part costs $1/C_{out}$ of a standard conv, and the pointwise part costs $1/k^2$.
+
+    **Example:** $k = 3$, $C_{in} = C_{out} = 128$.
+
+    - Standard: $9 \cdot 128 \cdot 128 = 147{,}456$.
+    - Separable: $9 \cdot 128 + 128 \cdot 128 = 1{,}152 + 16{,}384 = 17{,}536$.
+    - Ratio: $17{,}536 / 147{,}456 \approx 0.119 = 1/128 + 1/9$. About 8.4× fewer.
+
+    With 3 × 3 kernels the saving can never reach 9×, because the $1/k^2$ term stays. Most of what is left is the 1 × 1 pointwise conv.
+
+    **MobileNetV2** turned this into the *inverted residual* block: a 1 × 1 conv expands the channels (often 6×), a 3 × 3 depthwise conv works in the wide space, and a 1 × 1 conv projects back to a narrow bottleneck with no activation after it (a *linear bottleneck*). The residual connection joins the narrow ends.
+
+    **Grouped convolution** sits between the two extremes. Split the channels into $g$ groups. Each group's kernels see only $C_{in}/g$ input channels, so parameters and compute drop to $k^2 C_{in} C_{out} / g$. $g = 1$ is a standard conv, and $g = C_{in}$ is depthwise. AlexNet used 2 groups to split the model across two GPUs. ResNeXt uses 32 groups in its 3 × 3 convs. The catch: groups never exchange information. ShuffleNet fixes this by shuffling channels between grouped layers.
+
+    The trade-off: these layers have great accuracy per FLOP, but they do little maths per byte of memory they read. So the real speed-up is often smaller than the FLOP count says (see "FLOPs are not latency").
+  ru: |
+    Эти блоки — основа большинства мобильных backbone. На собеседовании просят вывести экономию, а потом спрашивают, почему на практике она меньше.
+
+    **Depthwise separable свёртка** (MobileNet, Howard et al., 2017) делает работу в два шага:
+
+    1. **Depthwise (поканальная):** один фильтр $k \times k$ на каждый входной канал, каналы не смешиваются. Параметры: $k^2 \cdot C_{in}$. В PyTorch это `nn.Conv2d(C, C, k, groups=C)`.
+    2. **Pointwise (поточечная):** свёртка 1 × 1 смешивает каналы. Параметры: $C_{in} \cdot C_{out}$.
+
+    Стоимость по сравнению с обычной свёрткой (на один пиксель выхода; для параметров отношение то же):
+
+    $$
+    \frac{k^2 C_{in} + C_{in} C_{out}}{k^2 C_{in} C_{out}} = \frac{1}{C_{out}} + \frac{1}{k^2}
+    $$
+
+    Словами: depthwise часть стоит $1/C_{out}$ от обычной свёртки, а pointwise часть — $1/k^2$.
+
+    **Пример:** $k = 3$, $C_{in} = C_{out} = 128$.
+
+    - Обычная: $9 \cdot 128 \cdot 128 = 147{,}456$.
+    - Separable: $9 \cdot 128 + 128 \cdot 128 = 1{,}152 + 16{,}384 = 17{,}536$.
+    - Отношение: $17{,}536 / 147{,}456 \approx 0.119 = 1/128 + 1/9$. Примерно в 8.4 раза меньше.
+
+    С ядрами 3 × 3 экономия никогда не дойдёт до 9×, потому что член $1/k^2$ остаётся. Почти всё, что остаётся, — это поточечная свёртка 1 × 1.
+
+    **MobileNetV2** превратил это в блок *inverted residual*: свёртка 1 × 1 расширяет каналы (часто в 6 раз), depthwise свёртка 3 × 3 работает в широком пространстве, а свёртка 1 × 1 сжимает обратно в узкое горлышко без активации после него (*linear bottleneck*). Residual-связь соединяет узкие концы.
+
+    **Групповая свёртка (grouped convolution)** — посередине между крайностями. Разделите каналы на $g$ групп. Ядра каждой группы видят только $C_{in}/g$ входных каналов, поэтому параметры и вычисления падают до $k^2 C_{in} C_{out} / g$. $g = 1$ — обычная свёртка, $g = C_{in}$ — depthwise. AlexNet использовал 2 группы, чтобы разделить модель на две GPU. ResNeXt использует 32 группы в свёртках 3 × 3. Подвох: группы никогда не обмениваются информацией. ShuffleNet решает это перемешиванием каналов (channel shuffle) между групповыми слоями.
+
+    Trade-off: у этих слоёв отличная точность на FLOP, но они делают мало математики на каждый прочитанный из памяти байт. Поэтому реальное ускорение часто меньше, чем обещают FLOPs (см. «FLOPs — это не latency»).
+
+h.fast: { en: "How convolutions run fast", ru: "Как свёртки считаются быстро" }
+fast.teaser: { en: "im2col + GEMM, Winograd, cuDNN algorithm choice, NCHW vs NHWC, folding BatchNorm", ru: "im2col + GEMM, Winograd, выбор алгоритма в cuDNN, NCHW и NHWC, вклейка BatchNorm" }
+fast.body:
+  en: |
+    Nobody runs the six nested loops. Knowing what the library does explains odd speed and memory numbers.
+
+    - **im2col + GEMM.** Copy every $C_{in} \times k \times k$ window into one column. You get a matrix of shape $(C_{in} k^2,\ H_{out} W_{out})$. Reshape the weights to $(C_{out},\ C_{in} k^2)$. One matrix multiply (GEMM) gives the output $(C_{out},\ H_{out} W_{out})$. GEMM is the most tuned routine on every chip, so this is fast. The price is memory: at stride 1 each input value is copied about $k^2$ times. A $64 \times 56 \times 56$ fp32 input is $64 \cdot 56 \cdot 56 \cdot 4 = 802{,}816$ bytes ≈ 0.8 MB, and its 3 × 3 column matrix is about 9× that, ≈ 7.2 MB. GPU libraries use *implicit GEMM*: they build small tiles of this matrix on the fly in fast on-chip memory and never store all of it.
+    - **Winograd.** For small kernels at stride 1, a maths trick computes a 2 × 2 output tile of a 3 × 3 conv with 16 multiplies instead of $2 \cdot 2 \cdot 9 = 36$. That is 2.25× fewer multiplies, at the cost of more additions and a little more rounding error (Lavin and Gray, CVPR 2016). The error matters more in fp16 and int8.
+    - **FFT.** Convolution becomes an element-wise product in the frequency domain. It pays off for large kernels, rarely for 3 × 3.
+    - **cuDNN picks the algorithm.** It has several for each conv and chooses with heuristics. `torch.backends.cudnn.benchmark = True` makes PyTorch time them on the first call for each input shape and keep the fastest. This helps when shapes are fixed. It hurts when every batch has a new shape, because it benchmarks again each time.
+    - **Memory layout.** NCHW (the PyTorch default) stores each channel as a separate plane. NHWC (*channels-last*) stores all channels of one pixel next to each other. Tensor Core conv kernels on NVIDIA GPUs work in NHWC, so an NCHW model may pay for hidden transposes. `model.to(memory_format=torch.channels_last)`, with the input converted too, often speeds up mixed-precision CNNs. Measure it on your model. TensorFlow and most mobile runtimes use NHWC by default.
+    - **Fold BatchNorm into the conv** for inference. At inference BatchNorm is a fixed per-channel scale and shift: $y = \gamma (z - \mu)/\sqrt{\sigma^2 + \epsilon} + \beta$, where $z$ is the conv output. The conv is linear, so for each output channel $c$, with $a_c = \gamma_c / \sqrt{\sigma_c^2 + \epsilon}$:
+
+      $$
+      W'_c = a_c\, W_c, \qquad b'_c = a_c\,(b_c - \mu_c) + \beta_c
+      $$
+
+      One conv replaces conv + BN: one fewer pass over memory, the same output up to rounding. Inference toolkits do it for you. Do it before quantising. It is valid only with the running statistics, that is, in eval mode.
+  ru: |
+    Шесть вложенных циклов никто не запускает. Если знать, что делает библиотека, становятся понятны странные цифры скорости и памяти.
+
+    - **im2col + GEMM.** Скопируйте каждое окно $C_{in} \times k \times k$ в один столбец. Получится матрица формы $(C_{in} k^2,\ H_{out} W_{out})$. Веса переложите в $(C_{out},\ C_{in} k^2)$. Одно матричное умножение (GEMM) даёт выход $(C_{out},\ H_{out} W_{out})$. GEMM — самая вылизанная операция на любом чипе, поэтому это быстро. Цена — память: при stride 1 каждое значение входа копируется примерно $k^2$ раз. Вход $64 \times 56 \times 56$ в fp32 занимает $64 \cdot 56 \cdot 56 \cdot 4 = 802{,}816$ байт ≈ 0.8 МБ, а его матрица столбцов для 3 × 3 — примерно в 9 раз больше, ≈ 7.2 МБ. Библиотеки на GPU используют *implicit GEMM*: они собирают маленькие плитки (tiles) этой матрицы на лету в быстрой памяти на чипе и никогда не хранят её целиком.
+    - **Winograd.** Для маленьких ядер при stride 1 математический трюк считает плитку выхода 2 × 2 для свёртки 3 × 3 за 16 умножений вместо $2 \cdot 2 \cdot 9 = 36$. Это в 2.25 раза меньше умножений, ценой большего числа сложений и чуть большей ошибки округления (Lavin и Gray, CVPR 2016). Ошибка важнее в fp16 и int8.
+    - **FFT.** Свёртка превращается в поэлементное умножение в частотной области. Окупается для больших ядер, для 3 × 3 — редко.
+    - **cuDNN выбирает алгоритм.** Для каждой свёртки у него их несколько, и он выбирает по эвристикам. `torch.backends.cudnn.benchmark = True` заставляет PyTorch замерить их при первом вызове для каждой формы входа и запомнить самый быстрый. Это помогает, когда формы фиксированы. И вредит, когда у каждого батча новая форма: замер повторяется каждый раз.
+    - **Раскладка в памяти (memory layout).** NCHW (по умолчанию в PyTorch) хранит каждый канал отдельной плоскостью. NHWC (*channels-last*) хранит все каналы одного пикселя рядом. Ядра свёрток на Tensor Cores у NVIDIA работают в NHWC, поэтому модель в NCHW может платить за скрытые транспонирования. `model.to(memory_format=torch.channels_last)` (и вход тоже перевести) часто ускоряет CNN в mixed precision. Замерьте на своей модели. TensorFlow и большинство мобильных рантаймов по умолчанию используют NHWC.
+    - **Вклейте BatchNorm в свёртку (BN folding)** для инференса. На инференсе BatchNorm — это фиксированные масштаб и сдвиг по каналам: $y = \gamma (z - \mu)/\sqrt{\sigma^2 + \epsilon} + \beta$, где $z$ — выход свёртки. Свёртка линейна, поэтому для каждого выходного канала $c$, при $a_c = \gamma_c / \sqrt{\sigma_c^2 + \epsilon}$:
+
+      $$
+      W'_c = a_c\, W_c, \qquad b'_c = a_c\,(b_c - \mu_c) + \beta_c
+      $$
+
+      Одна свёртка заменяет свёртку + BN: на один проход по памяти меньше, выход тот же с точностью до округления. Инструменты для инференса делают это сами. Делайте это до квантования. Это верно только с накопленными статистиками (running statistics), то есть в режиме eval.
+
+h.upsample: { en: "Going up: transposed convolution", ru: "Вверх: транспонированная свёртка" }
+upsample.teaser: { en: "output size, checkerboard artifacts and what to use instead", ru: "размер выхода, шахматные артефакты и чем заменить" }
+upsample.body:
+  en: |
+    Decoders in segmentation networks, U-Nets and GAN generators must make feature maps bigger. The usual tool has a trap that shows up as a grid pattern in the output.
+
+    **Transposed convolution** (often wrongly called "deconvolution") runs the backward pass of a strided conv as a forward layer. Each input pixel "stamps" the kernel, scaled by its value, onto the output. The stamps are placed $s$ pixels apart, and where they overlap they add up. Output size in PyTorch (`output_padding` $p_{out}$ adds extra rows at the end):
+
+    $$
+    n_{out} = (n - 1)s - 2p + d(k - 1) + p_{out} + 1
+    $$
+
+    - $k = 4, s = 2, p = 1$: $(n - 1) \cdot 2 - 2 + 3 + 1 = 2n$. Exactly doubles.
+    - $k = 3, s = 2, p = 1$: $2n - 1$. You need `output_padding=1` to get $2n$.
+
+    **Checkerboard artifacts** (Odena, Dumoulin and Olah, Distill 2016). When $k$ is not divisible by $s$, the stamps overlap unevenly. With $k = 3, s = 2$ in 1D, even output positions get two kernel taps and odd ones get one. In 2D this becomes a grid pattern that the network has to fight. Even with $k$ divisible by $s$, the learned weights can still produce it.
+
+    **What to use instead:**
+
+    - **Resize, then conv:** nearest or bilinear upsampling followed by a normal 3 × 3 conv. Every output pixel is treated the same way. This is the usual fix.
+    - **Pixel shuffle** (*sub-pixel convolution*): a conv predicts $s^2 \cdot C$ channels at low resolution, then `nn.PixelShuffle(s)` rearranges them into a map $s$ times bigger. Common in super-resolution.
+  ru: |
+    Декодерам в сетях сегментации, U-Net и генераторах GAN нужно увеличивать карты признаков. У обычного инструмента есть ловушка, которая видна на выходе как узор-сетка.
+
+    **Транспонированная свёртка (transposed convolution)** (её часто неправильно называют «деконволюцией») выполняет обратный проход свёртки со stride как прямой слой. Каждый пиксель входа «штампует» ядро, умноженное на своё значение, в выход. Штампы ставятся через $s$ пикселей, а там, где они перекрываются, складываются. Размер выхода в PyTorch (`output_padding` $p_{out}$ добавляет строки в конце):
+
+    $$
+    n_{out} = (n - 1)s - 2p + d(k - 1) + p_{out} + 1
+    $$
+
+    - $k = 4, s = 2, p = 1$: $(n - 1) \cdot 2 - 2 + 3 + 1 = 2n$. Ровно вдвое.
+    - $k = 3, s = 2, p = 1$: $2n - 1$. Чтобы получить $2n$, нужен `output_padding=1`.
+
+    **Шахматные артефакты (checkerboard artifacts)** (Odena, Dumoulin и Olah, Distill 2016). Если $k$ не делится на $s$, штампы перекрываются неравномерно. При $k = 3, s = 2$ в 1D чётные позиции выхода получают два отвода ядра, а нечётные — один. В 2D это превращается в узор-сетку, с которым сети приходится бороться. Даже если $k$ делится на $s$, обученные веса всё равно могут его дать.
+
+    **Чем заменить:**
+
+    - **Ресайз, потом свёртка:** увеличение ближайшим соседом или билинейно, а затем обычная свёртка 3 × 3. Все пиксели выхода обрабатываются одинаково. Это обычное решение.
+    - **Pixel shuffle** (*sub-pixel convolution*): свёртка предсказывает $s^2 \cdot C$ каналов на низком разрешении, потом `nn.PixelShuffle(s)` переставляет их в карту в $s$ раз больше. Часто используется в super-resolution.
+
+h.latency: { en: "FLOPs are not latency", ru: "FLOPs — это не latency" }
+latency.teaser: { en: "memory-bound depthwise layers, arithmetic intensity with numbers, what FLOPs ignore", ru: "depthwise слои упираются в память, арифметическая интенсивность в цифрах, что FLOPs не учитывают" }
+latency.body:
+  en: |
+    "We cut FLOPs 5× and the model got 10% faster" is a classic story. The reason is that a layer's time depends on whether the chip waits for maths or for memory.
+
+    **Arithmetic intensity** is the number of FLOPs a layer does per byte it moves to or from memory. A data-centre GPU like the A100 does roughly 312 TFLOPS in fp16 on Tensor Cores and reads memory at roughly 2 TB/s. So a layer needs about $312 / 2 \approx 150$ FLOPs per byte to keep the maths units busy. Below that, the layer is *memory-bound*: the GPU waits for data.
+
+    Estimate it for a layer on an $H \times W$ map in fp16 (2 bytes per value), counting only reading the input and writing the output:
+
+    - **3 × 3 depthwise:** $2 \cdot 9 \cdot HWC$ FLOPs; bytes $2 \cdot HWC$ in $+\ 2 \cdot HWC$ out $= 4HWC$. Intensity $= 18 / 4 = 4.5$ FLOPs per byte. Far below 150: memory-bound.
+    - **3 × 3 standard, 256 → 256 channels:** $2 \cdot 9 \cdot HW \cdot 256 \cdot 256$ FLOPs; bytes $2 \cdot HW \cdot (256 + 256)$. Intensity $= 9 \cdot 256 \cdot 256 / 512 = 1{,}152$. Compute-bound.
+
+    So a depthwise layer's time is set by memory traffic, not by its FLOPs. Cutting FLOPs 9× with depthwise convs gives a much smaller speed-up than 9×.
+
+    Other things FLOP counts ignore:
+
+    - **Kernel launch overhead.** Many small layers at batch size 1 can spend more time launching kernels than computing.
+    - **Element-wise ops** (activations, residual adds, concatenation) do almost no maths but move whole tensors.
+    - **Layout conversions** between NCHW and NHWC, and ops the runtime does not support that fall back to the CPU.
+    - **Activation memory**, which limits batch size in training.
+
+    ShuffleNet V2 (Ma et al., ECCV 2018) showed networks with similar FLOPs running at clearly different speeds, and said to measure speed on the target device. Reparameterised designs like RepVGG and MobileOne train with extra branches and merge them into plain 3 × 3 convs for inference, because plain, wide convs run fast.
+
+    **What to do:** profile. Use the PyTorch profiler or Nsight on GPUs, and the runtime's per-layer profiler on devices (for example `trtexec --dumpProfile` for TensorRT). Report latency at the batch size, resolution, precision and device you ship.
+  ru: |
+    «Мы сократили FLOPs в 5 раз, а модель ускорилась на 10%» — классическая история. Причина в том, что время слоя зависит от того, чего ждёт чип: математики или памяти.
+
+    **Арифметическая интенсивность (arithmetic intensity)** — сколько FLOPs слой делает на каждый байт, который читает из памяти или пишет в неё. GPU для дата-центров, например A100, выдаёт примерно 312 TFLOPS в fp16 на Tensor Cores и читает память со скоростью примерно 2 ТБ/с. Значит, слою нужно около $312 / 2 \approx 150$ FLOPs на байт, чтобы загрузить вычислительные блоки. Если меньше, слой *упирается в память* (memory-bound): GPU ждёт данные.
+
+    Оценим для слоя на карте $H \times W$ в fp16 (2 байта на значение), считая только чтение входа и запись выхода:
+
+    - **Depthwise 3 × 3:** $2 \cdot 9 \cdot HWC$ FLOPs; байты $2 \cdot HWC$ на вход $+\ 2 \cdot HWC$ на выход $= 4HWC$. Интенсивность $= 18 / 4 = 4.5$ FLOPs на байт. Намного ниже 150: упирается в память.
+    - **Обычная 3 × 3, 256 → 256 каналов:** $2 \cdot 9 \cdot HW \cdot 256 \cdot 256$ FLOPs; байты $2 \cdot HW \cdot (256 + 256)$. Интенсивность $= 9 \cdot 256 \cdot 256 / 512 = 1{,}152$. Упирается в вычисления (compute-bound).
+
+    Поэтому время depthwise слоя задаёт трафик памяти, а не его FLOPs. Если сократить FLOPs в 9 раз с помощью depthwise свёрток, ускорение будет намного меньше 9×.
+
+    Что ещё не учитывают FLOPs:
+
+    - **Накладные расходы на запуск ядер (kernel launch overhead).** Много маленьких слоёв при batch size 1 могут тратить больше времени на запуск ядер, чем на вычисления.
+    - **Поэлементные операции** (активации, residual-сложения, конкатенация) почти не считают, но гоняют целые тензоры через память.
+    - **Переводы раскладки** между NCHW и NHWC и операции, которые рантайм не поддерживает и выполняет на CPU.
+    - **Память под активации**, которая ограничивает размер батча при обучении.
+
+    ShuffleNet V2 (Ma et al., ECCV 2018) показал, что сети с похожими FLOPs работают с заметно разной скоростью, и советовал мерить скорость на целевом устройстве. Репараметризованные архитектуры, например RepVGG и MobileOne, обучаются с дополнительными ветками и сливают их в простые свёртки 3 × 3 для инференса, потому что простые широкие свёртки работают быстро.
+
+    **Что делать:** профилировать. На GPU — PyTorch profiler или Nsight, на устройствах — послойный профайлер рантайма (например, `trtexec --dumpProfile` для TensorRT). Указывайте latency при том batch size, разрешении, точности и на том устройстве, с которыми выкатываете.
+
+h.backbone: { en: "Choosing a backbone for a device", ru: "Выбор backbone под устройство" }
+backbone.teaser: { en: "a latency budget on a target device: measure, don't trust FLOPs", ru: "бюджет latency на целевом устройстве: мерить, а не верить FLOPs" }
+backbone.body:
+  en: |
+    "It must run at 30 ms on a mid-range phone" is a typical Lead question. The answer is a process, not a model name.
+
+    1. **Write the budget down exactly.** p95 latency, not the mean. End to end: pre-processing, the model and post-processing such as NMS. Batch 1, on the real device (or the slowest one you support), after warm-up, and *sustained*: phones slow down when they get hot. Add the limits on memory, app size and power.
+    2. **Know the runtime and its operators.** TFLite (LiteRT), Core ML, TensorRT, ONNX Runtime, OpenVINO, ncnn. Check which ops run on the NPU or GPU. One unsupported op can fall back to the CPU and cost more than the rest of the network.
+    3. **Shortlist 3–5 families** around the budget: for example MobileNetV3, EfficientNet-Lite, ResNet-18/34, RegNet, MobileOne, or a hybrid such as FastViT. For detection, also the backbones of the detector families you consider.
+    4. **Measure, don't estimate.** Export each candidate to the target runtime and precision. Random weights are fine for latency. Run it on the device at a few input resolutions. This takes a day and removes most candidates.
+    5. **Train the 2–3 survivors on your data.** Plot accuracy against *measured* latency and pick the best point under the budget. Leave a margin, say 20%, for features you will add later.
+
+    **Levers, roughly from cheapest:** input resolution (compute scales with $H \cdot W$), a width multiplier $\alpha$ (compute scales roughly with $\alpha^2$, because both $C_{in}$ and $C_{out}$ shrink), INT8 quantisation, distillation from a big teacher, fewer layers, structured pruning.
+
+    **How to evaluate:**
+
+    - Measure accuracy on the **exported, quantised** model running in the target runtime, not on the PyTorch fp32 model.
+    - Use a test set that looks like production: the devices, lighting, motion blur and object sizes you will see.
+    - Slice the results. Small objects suffer first when you lower the resolution.
+    - Before full rollout, run a shadow test or A/B test on devices. Monitor latency percentiles and accuracy drift after launch.
+  ru: |
+    «Должно работать за 30 мс на телефоне среднего класса» — типичный вопрос для Lead. Ответ — это процесс, а не название модели.
+
+    1. **Точно запишите бюджет.** Latency p95, а не среднее. Сквозная: предобработка, модель и постобработка, например NMS. Batch 1, на реальном устройстве (или на самом медленном из поддерживаемых), после прогрева и *в длительной работе*: телефоны замедляются, когда нагреваются. Добавьте ограничения по памяти, размеру приложения и энергии.
+    2. **Знайте рантайм и его операции.** TFLite (LiteRT), Core ML, TensorRT, ONNX Runtime, OpenVINO, ncnn. Проверьте, какие операции выполняются на NPU или GPU. Одна неподдерживаемая операция может уйти на CPU и стоить больше всей остальной сети.
+    3. **Выберите 3–5 семейств** вокруг бюджета: например MobileNetV3, EfficientNet-Lite, ResNet-18/34, RegNet, MobileOne или гибрид вроде FastViT. Для детекции — ещё и backbone тех семейств детекторов, которые рассматриваете.
+    4. **Мерить, а не оценивать.** Экспортируйте каждого кандидата в целевой рантайм и точность. Для замера latency подойдут случайные веса. Запустите на устройстве на нескольких разрешениях входа. Это занимает день и отсеивает большинство кандидатов.
+    5. **Обучите 2–3 оставшихся на своих данных.** Постройте точность против *измеренной* latency и выберите лучшую точку внутри бюджета. Оставьте запас, скажем 20%, на функции, которые добавятся потом.
+
+    **Рычаги, примерно от самых дешёвых:** разрешение входа (вычисления растут как $H \cdot W$), множитель ширины (width multiplier) $\alpha$ (вычисления примерно как $\alpha^2$, потому что уменьшаются и $C_{in}$, и $C_{out}$), квантование в INT8, дистилляция из большой модели-учителя, меньше слоёв, структурный прунинг (structured pruning).
+
+    **Как оценивать:**
+
+    - Меряйте точность на **экспортированной, квантованной** модели в целевом рантайме, а не на PyTorch-модели в fp32.
+    - Тестовый набор должен быть похож на продакшен: те же устройства, освещение, смаз и размеры объектов.
+    - Смотрите срезы (slices). При снижении разрешения первыми страдают маленькие объекты.
+    - Перед полной выкаткой запустите теневой тест (shadow test) или A/B на устройствах. После запуска следите за перцентилями latency и дрейфом точности.
+vit.teaser: { en: "CNN or ViT: inductive bias, data, resolution and hardware", ru: "CNN или ViT: inductive bias, данные, разрешение и железо" }
+vit.body:
+  en: |
+    "Why not just use a ViT?" comes up in every CV system design. The honest answer depends on data, resolution and the device.
+
+    - **Inductive bias.** A CNN has locality and translation equivariance built in. A ViT (Dosovitskiy et al., 2020) cuts the image into patches, for example 16 × 16, and uses global self-attention between them. It has to learn these priors from data.
+    - **Data.** The original ViT did worse than ResNets of similar size when trained on ImageNet-1k alone, and better after pre-training on much bigger datasets (JFT-300M). DeiT (Touvron et al., 2021) showed that strong augmentation, regularisation and distillation make ImageNet-1k training work. Today strong pretrained ViT backbones (CLIP, DINOv2) are easy to get. So the real choice is often "fine-tune a pretrained ViT" against "fine-tune a pretrained CNN".
+    - **Resolution.** Self-attention cost grows with the square of the number of tokens. At 224 × 224 with 16 × 16 patches there are $14 \cdot 14 = 196$ tokens. At 448 × 448 there are $28 \cdot 28 = 784$, so 4× the tokens and $784^2 / 196^2 = 16$× the attention matrix. A CNN's cost grows only 4×. For dense tasks at high resolution people use windowed attention (Swin), hybrids, or CNNs.
+    - **Hardware.** Convolutions are supported and tuned everywhere, including INT8 on mobile NPUs and microcontrollers. Attention needs softmax, LayerNorm and large matmuls, sometimes with dynamic shapes. Support on older edge accelerators is weaker, and softmax and LayerNorm are harder to quantise to INT8. On server GPUs ViTs are mostly matmuls and run very well.
+    - **The gap has narrowed.** ConvNeXt (Liu et al., 2022) modernised a ResNet step by step (for example 7 × 7 depthwise kernels and LayerNorm) and matched Swin Transformers of similar size. Hybrids such as MobileViT and FastViT put convs early and attention late.
+
+    A rule of thumb: small data, an edge device or very high resolution → a pretrained CNN or hybrid. Lots of data, server GPUs, or a need for strong general features (retrieval, multimodal) → a ViT. Then test both on your data under the same latency budget.
+  ru: |
+    «Почему бы просто не взять ViT?» — звучит в каждом system design по CV. Честный ответ зависит от данных, разрешения и устройства.
+
+    - **Inductive bias (заложенные предположения).** В CNN встроены локальность и эквивариантность к сдвигу. ViT (Dosovitskiy et al., 2020) режет картинку на патчи, например 16 × 16, и использует глобальный self-attention между ними. Ему приходится выучивать эти предположения из данных.
+    - **Данные.** Исходный ViT проигрывал ResNet похожего размера при обучении только на ImageNet-1k и выигрывал после предобучения на намного бо́льших датасетах (JFT-300M). DeiT (Touvron et al., 2021) показал, что сильные аугментации, регуляризация и дистилляция позволяют обучаться на ImageNet-1k. Сегодня сильные предобученные ViT-backbone (CLIP, DINOv2) легко достать. Поэтому реальный выбор часто такой: «дообучить предобученный ViT» или «дообучить предобученную CNN».
+    - **Разрешение.** Стоимость self-attention растёт как квадрат числа токенов. При 224 × 224 и патчах 16 × 16 токенов $14 \cdot 14 = 196$. При 448 × 448 их $28 \cdot 28 = 784$: токенов в 4 раза больше, а матрица attention в $784^2 / 196^2 = 16$ раз больше. У CNN стоимость растёт только в 4 раза. Для плотных задач на высоком разрешении берут оконный attention (Swin), гибриды или CNN.
+    - **Железо.** Свёртки поддерживаются и оптимизированы везде, включая INT8 на мобильных NPU и микроконтроллерах. Attention нужны softmax, LayerNorm и большие матричные умножения, иногда с динамическими формами. Поддержка на старых edge-ускорителях слабее, а softmax и LayerNorm труднее квантовать в INT8. На серверных GPU ViT — это в основном матричные умножения, и они работают отлично.
+    - **Разрыв сократился.** ConvNeXt (Liu et al., 2022) шаг за шагом осовременил ResNet (например, depthwise ядра 7 × 7 и LayerNorm) и сравнялся со Swin Transformer похожего размера. Гибриды вроде MobileViT и FastViT ставят свёртки в начало, а attention — в конец.
+
+    Практическое правило: мало данных, edge-устройство или очень высокое разрешение → предобученная CNN или гибрид. Много данных, серверные GPU или нужны сильные общие признаки (поиск, мультимодальность) → ViT. Потом проверьте оба на своих данных при одном и том же бюджете latency.
+edge.teaser: { en: "INT8 quantisation and edge deployment of a CNN", ru: "квантование в INT8 и выкатка CNN на edge" }
+edge.body:
+  en: |
+    Most edge chips are fast only in INT8, so quantisation is part of choosing the model, not a last step.
+
+    - **What INT8 gives.** Weights take 4× less memory than fp32. For example, a ResNet-50 has about 25.6 million parameters: about 102 MB in fp32, about 26 MB in INT8. Integer units on NPUs, DSPs and GPUs also run much faster than float ones.
+    - **Post-training quantisation (PTQ).** Run a few hundred representative images through the model to find the range of every activation (*calibration*). Then store weights and activations as 8-bit integers with a scale. It is cheap. Large ResNet-style models often lose little. Compact models with depthwise convs tend to lose more.
+    - **Per-channel scales for weights.** Use one scale per output channel, not one per tensor. Depthwise weights vary a lot from channel to channel. With one scale per tensor, channels with small weights get rounded to almost nothing.
+    - **Fuse first.** Fold BatchNorm into the conv and fuse conv + BN + ReLU before quantising. MobileNets used ReLU6 partly because a bounded range is friendlier to low precision.
+    - **If PTQ loses too much:** find the sensitive layers by quantising one layer at a time or by comparing each layer's output in fp32 and INT8. Keep those layers in fp16 (mixed precision). Try better calibration, such as percentiles instead of min/max. If that is not enough, use **quantisation-aware training (QAT)**: fine-tune with simulated rounding, so the model learns to live with it.
+    - **Evaluate the real artefact.** Test the exact INT8 model in the device runtime, not a PyTorch simulation: runtimes fuse ops and round differently. Use the full validation set and slices (low light, small objects). Compare outputs with fp32 on a few images to catch a single broken layer.
+  ru: |
+    Большинство edge-чипов быстры только в INT8, поэтому квантование — часть выбора модели, а не последний шаг.
+
+    - **Что даёт INT8.** Веса занимают в 4 раза меньше памяти, чем в fp32. Например, у ResNet-50 около 25.6 млн параметров: около 102 МБ в fp32 и около 26 МБ в INT8. Целочисленные блоки на NPU, DSP и GPU ещё и работают намного быстрее, чем блоки для float.
+    - **Квантование после обучения (post-training quantisation, PTQ).** Прогоните через модель несколько сотен типичных картинок, чтобы найти диапазон каждой активации (*калибровка*). Потом храните веса и активации как 8-битные целые с масштабом (scale). Это дёшево. Большие модели в стиле ResNet часто теряют мало. Компактные модели с depthwise свёртками обычно теряют больше.
+    - **Масштаб по каналам для весов (per-channel).** Берите свой масштаб для каждого выходного канала, а не один на тензор. Веса depthwise сильно различаются от канала к каналу. С одним масштабом на тензор каналы с маленькими весами округляются почти в ноль.
+    - **Сначала слияние (fusion).** Вклейте BatchNorm в свёртку и слейте conv + BN + ReLU до квантования. MobileNet использовал ReLU6 отчасти потому, что ограниченный диапазон лучше переносит низкую точность.
+    - **Если PTQ теряет слишком много:** найдите чувствительные слои — квантуйте по одному слою или сравнивайте выход каждого слоя в fp32 и INT8. Оставьте эти слои в fp16 (mixed precision). Попробуйте калибровку получше, например перцентили вместо min/max. Если не хватает — **обучение с учётом квантования (quantisation-aware training, QAT)**: дообучение с имитацией округления, чтобы модель научилась с ним жить.
+    - **Оценивайте настоящий артефакт.** Тестируйте ровно ту INT8-модель в рантайме устройства, а не симуляцию в PyTorch: рантаймы по-разному сливают операции и округляют. Берите весь валидационный набор и срезы (слабый свет, маленькие объекты). Сравните выходы с fp32 на нескольких картинках, чтобы поймать один сломанный слой.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Output size is $(n - k)/s + 1$." This forgets padding and dilation and the floor. Use $\lfloor (n + 2p - d(k-1) - 1)/s \rfloor + 1$: 224 with $k = 7, s = 2, p = 3$ gives 112.
+    - "A conv layer has more parameters on bigger images." Parameters are $k^2 C_{in} C_{out} + C_{out}$, with no $H$ or $W$. Only the compute grows with $H \cdot W$.
+    - "A 3 × 3 kernel looks at one channel." Each kernel covers all $C_{in}$ channels (unless you use groups). A 3 × 3 layer on 64 channels has $3 \cdot 3 \cdot 64 = 576$ weights per output channel.
+    - "Ten 3 × 3 layers see most of the image." Without stride or dilation they see only $2 \cdot 10 + 1 = 21$ pixels across, and the effective field is smaller still.
+    - "Depthwise separable has 8–9× fewer FLOPs, so it is 8–9× faster." Depthwise layers are memory-bound. On GPUs the speed-up is often much smaller. Measure on the device.
+    - "CNNs are shift-invariant." Convolution is shift-*equivariant* at stride 1. Strides and pooling break even that, so a one-pixel shift can change the prediction. Invariance is only approximate, from pooling.
+    - Mixing up MACs and FLOPs. Many papers report multiply-adds and call them FLOPs. One MAC is 2 FLOPs, so two "FLOP" numbers can differ by 2× for the same model.
+  ru: |
+    - «Размер выхода — $(n - k)/s + 1$». Здесь забыты паддинг, dilation и округление вниз. Правильно: $\lfloor (n + 2p - d(k-1) - 1)/s \rfloor + 1$. Для 224 при $k = 7, s = 2, p = 3$ получается 112.
+    - «На больших картинках у conv-слоя больше параметров». Параметров $k^2 C_{in} C_{out} + C_{out}$, без $H$ и $W$. С $H \cdot W$ растут только вычисления.
+    - «Ядро 3 × 3 смотрит на один канал». Каждое ядро покрывает все $C_{in}$ каналов (если нет групп). У слоя 3 × 3 на 64 каналах $3 \cdot 3 \cdot 64 = 576$ весов на каждый выходной канал.
+    - «Десять слоёв 3 × 3 видят почти всю картинку». Без stride и dilation они видят всего $2 \cdot 10 + 1 = 21$ пиксель в поперечнике, а эффективное поле ещё меньше.
+    - «У depthwise separable в 8–9 раз меньше FLOPs, значит она в 8–9 раз быстрее». Depthwise слои упираются в память. На GPU ускорение часто намного меньше. Меряйте на устройстве.
+    - «CNN инвариантны к сдвигу». Свёртка *эквивариантна* к сдвигу при stride 1. Stride и пулинг ломают даже это, поэтому сдвиг на один пиксель может изменить предсказание. Инвариантность только приблизительная, от пулинга.
+    - Путать MACs и FLOPs. Многие статьи пишут умножения-сложения и называют их FLOPs. Один MAC — это 2 FLOPs, поэтому два числа «FLOPs» для одной модели могут различаться в 2 раза.

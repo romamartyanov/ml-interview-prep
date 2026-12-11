@@ -1,0 +1,612 @@
+# Question texts for convolution and receptive field. Structure (id, level, type): src/content/questions/convolution.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+conv-shapes.q: { en: "An RGB batch of shape (N, 3, 224, 224) goes through nn.Conv2d(3, 64, kernel_size=7, stride=2, padding=3, bias=False). What is the output shape? How many parameters and multiply-adds does the layer have?", ru: "Батч RGB формы (N, 3, 224, 224) проходит через nn.Conv2d(3, 64, kernel_size=7, stride=2, padding=3, bias=False). Какая форма выхода? Сколько у слоя параметров и умножений-сложений?" }
+conv-shapes.key_points:
+  en:
+    - "Output size = ⌊(224 + 2·3 − 6 − 1) / 2⌋ + 1 = ⌊223 / 2⌋ + 1 = 112, so (N, 64, 112, 112)"
+    - "Parameters = 7 · 7 · 3 · 64 = 9,408 (no bias)"
+    - "MACs per image = 112 · 112 · 9,408 ≈ 118 million ≈ 0.24 GFLOPs"
+    - "Parameters do not depend on the image size; compute grows with H · W"
+  ru:
+    - "Размер выхода = ⌊(224 + 2·3 − 6 − 1) / 2⌋ + 1 = ⌊223 / 2⌋ + 1 = 112, то есть (N, 64, 112, 112)"
+    - "Параметры = 7 · 7 · 3 · 64 = 9 408 (без bias)"
+    - "MACs на картинку = 112 · 112 · 9 408 ≈ 118 млн ≈ 0.24 GFLOPs"
+    - "Число параметров не зависит от размера картинки; вычисления растут с H · W"
+conv-shapes.answer:
+  en: |
+    **Output size**, per axis: $\lfloor (n + 2p - k) / s \rfloor + 1$ when dilation is 1. Here $\lfloor (224 + 6 - 7) / 2 \rfloor + 1 = \lfloor 223 / 2 \rfloor + 1 = 111 + 1 = 112$. The output is `(N, 64, 112, 112)`. This is the first layer of ResNet.
+
+    **Parameters:** each of the 64 kernels covers all 3 input channels, so it has $7 \cdot 7 \cdot 3 = 147$ weights. In total $147 \cdot 64 = 9{,}408$. There is no bias, because BatchNorm follows and would cancel it.
+
+    **Multiply-adds:** every output value needs 147 of them. There are $112 \cdot 112 \cdot 64 = 802{,}816$ output values per image. So $802{,}816 \cdot 147 = 118{,}013{,}952 \approx 118$ million MACs, about 0.24 GFLOPs.
+
+    Note the contrast: tiny in parameters, but not cheap in compute, because it runs at high resolution.
+  ru: |
+    **Размер выхода** по каждой оси: $\lfloor (n + 2p - k) / s \rfloor + 1$ при dilation 1. Здесь $\lfloor (224 + 6 - 7) / 2 \rfloor + 1 = \lfloor 223 / 2 \rfloor + 1 = 111 + 1 = 112$. Выход — `(N, 64, 112, 112)`. Это первый слой ResNet.
+
+    **Параметры:** каждое из 64 ядер покрывает все 3 входных канала, в нём $7 \cdot 7 \cdot 3 = 147$ весов. Всего $147 \cdot 64 = 9{,}408$. Смещения нет: дальше идёт BatchNorm, и он бы его сократил.
+
+    **Умножения-сложения:** на каждое значение выхода их 147. Значений выхода на картинку $112 \cdot 112 \cdot 64 = 802{,}816$. Итого $802{,}816 \cdot 147 = 118{,}013{,}952 \approx 118$ млн MACs, примерно 0.24 GFLOPs.
+
+    Обратите внимание на контраст: параметров мало, а вычисления не дешёвые, потому что слой работает на высоком разрешении.
+conv-shapes.follow_ups:
+  en: ["What is the output size for a 225 × 225 input?", "How do the numbers change with 128 output channels?"]
+  ru: ["Какой будет размер выхода для входа 225 × 225?", "Как изменятся числа при 128 выходных каналах?"]
+
+conv-why-images.q: { en: "Why do we use convolutions for images instead of fully connected layers?", ru: "Почему для картинок используют свёртки, а не полносвязные слои?" }
+conv-why-images.key_points:
+  en:
+    - "Locality: nearby pixels matter most, so each output looks at a small window"
+    - "Weight sharing: one kernel at every position, so far fewer parameters (150.5M for FC 224·224·3 → 1000 vs 1,728 for a 3×3 conv 3 → 64)"
+    - "Translation equivariance: shift the input, the feature map shifts; pooling adds rough invariance"
+    - "Stacked layers grow the receptive field: edges → textures → parts → objects"
+    - "An FC layer ignores the 2D structure and is tied to one input size"
+  ru:
+    - "Локальность: важнее всего соседние пиксели, поэтому каждый выход смотрит на маленькое окно"
+    - "Общие веса: одно ядро во всех позициях, поэтому параметров намного меньше (150.5 млн у FC 224·224·3 → 1000 против 1 728 у свёртки 3×3 с 3 на 64)"
+    - "Эквивариантность к сдвигу: вход сдвинулся — карта признаков сдвинулась; пулинг даёт примерную инвариантность"
+    - "Стек слоёв растит рецептивное поле: края → текстуры → части → объекты"
+    - "FC-слой игнорирует 2D-структуру и привязан к одному размеру входа"
+conv-why-images.answer:
+  en: |
+    Because convolutions build in three facts about images.
+
+    - **Locality.** A pixel is related most to its neighbours. So each output looks only at a small window, for example 3 × 3.
+    - **Weight sharing.** An edge is an edge anywhere in the image. So the same kernel is used at every position. This cuts parameters enormously. A fully connected layer from a $224 \times 224 \times 3$ image to only 1,000 units needs $150{,}528 \cdot 1000 \approx 150.5$ million weights. A 3 × 3 conv from 3 to 64 channels needs $3 \cdot 3 \cdot 3 \cdot 64 = 1{,}728$. Fewer parameters also means less overfitting.
+    - **Translation equivariance.** Shift the input, and the feature map shifts the same way. The model does not have to learn "cat at the top" and "cat at the bottom" separately. Pooling, and global pooling at the end, then make the answer roughly invariant to the position.
+
+    Stacking layers grows the receptive field, so the network builds a hierarchy: edges, then textures, then parts, then objects. A fully connected layer also throws away the 2D structure and works only at one input size.
+  ru: |
+    Потому что свёртки встраивают три факта о картинках.
+
+    - **Локальность.** Пиксель больше всего связан с соседями. Поэтому каждый выход смотрит только на маленькое окно, например 3 × 3.
+    - **Общие веса.** Край — это край в любом месте картинки. Поэтому во всех позициях используется одно и то же ядро. Это огромная экономия параметров. Полносвязному слою от картинки $224 \times 224 \times 3$ всего к 1000 нейронам нужно $150{,}528 \cdot 1000 \approx 150.5$ млн весов. Свёртке 3 × 3 с 3 каналов на 64 — $3 \cdot 3 \cdot 3 \cdot 64 = 1{,}728$. Меньше параметров — меньше переобучения.
+    - **Эквивариантность к сдвигу.** Сдвиньте вход — и карта признаков сдвинется так же. Модели не нужно отдельно учить «кот сверху» и «кот снизу». Пулинг и global pooling в конце делают ответ примерно инвариантным к положению.
+
+    Стек слоёв растит рецептивное поле, и сеть строит иерархию: края, потом текстуры, потом части, потом объекты. А полносвязный слой ещё и выбрасывает 2D-структуру и работает только с одним размером входа.
+conv-why-images.follow_ups:
+  en: ["Is a CNN really translation-invariant?", "When could a fully connected layer still make sense on images?"]
+  ru: ["CNN правда инвариантна к сдвигу?", "Когда полносвязный слой на картинках всё же имеет смысл?"]
+
+conv-two-3x3.q: { en: "Compare two stacked 3×3 conv layers with one 5×5 layer, C channels in and out: receptive field, parameters, expressiveness. Then: what is the receptive field of three 3×3 layers if the first has stride 2?", ru: "Сравните два слоя 3×3 подряд с одним слоем 5×5, C каналов на входе и выходе: рецептивное поле, параметры, выразительность. Потом: какое рецептивное поле у трёх слоёв 3×3, если у первого stride 2?" }
+conv-two-3x3.key_points:
+  en:
+    - "Both see 5×5: r = 1 + 2 + 2 = 5"
+    - "Parameters 18C² vs 25C², 28% fewer; with C = 64: 73,728 vs 102,400"
+    - "Two non-linearities instead of one; the price is depth (latency, activation memory)"
+    - "With stride: r = 1 + 2·1 = 3 (jump 2), 3 + 2·2 = 7, 7 + 2·2 = 11"
+  ru:
+    - "Оба видят 5×5: r = 1 + 2 + 2 = 5"
+    - "Параметры 18C² против 25C², на 28% меньше; при C = 64: 73 728 против 102 400"
+    - "Две нелинейности вместо одной; цена — глубина (latency, память на активации)"
+    - "Со stride: r = 1 + 2·1 = 3 (шаг 2), 3 + 2·2 = 7, 7 + 2·2 = 11"
+conv-two-3x3.answer:
+  en: |
+    **Receptive field.** Use $r_l = r_{l-1} + (k_l - 1) \cdot j_{l-1}$, where $j$ is the product of the strides so far. Two 3 × 3 layers: $1 + 2 + 2 = 5$. The same as one 5 × 5.
+
+    **Parameters** (no bias): two 3 × 3 layers have $2 \cdot 9 C^2 = 18 C^2$. One 5 × 5 has $25 C^2$. That is 28% fewer. With $C = 64$: $18 \cdot 4096 = 73{,}728$ against $25 \cdot 4096 = 102{,}400$. Compute scales the same way.
+
+    **Expressiveness.** There is a non-linearity between the two layers, so the stack can represent more functions than one linear 5 × 5 filter. The price: one more layer to run in sequence, and more activations to store in training.
+
+    **With stride 2 in the first layer:**
+
+    - Layer 1: $r = 1 + 2 \cdot 1 = 3$, jump $j = 2$.
+    - Layer 2: $r = 3 + 2 \cdot 2 = 7$.
+    - Layer 3: $r = 7 + 2 \cdot 2 = 11$.
+
+    So the stride makes every later layer add 4 pixels instead of 2.
+  ru: |
+    **Рецептивное поле.** Формула $r_l = r_{l-1} + (k_l - 1) \cdot j_{l-1}$, где $j$ — произведение всех stride до этого слоя. Два слоя 3 × 3: $1 + 2 + 2 = 5$. Столько же, сколько у одного 5 × 5.
+
+    **Параметры** (без bias): у двух слоёв 3 × 3 их $2 \cdot 9 C^2 = 18 C^2$. У одного 5 × 5 — $25 C^2$. На 28% меньше. При $C = 64$: $18 \cdot 4096 = 73{,}728$ против $25 \cdot 4096 = 102{,}400$. Вычисления меняются так же.
+
+    **Выразительность.** Между двумя слоями стоит нелинейность, поэтому стек может представить больше функций, чем один линейный фильтр 5 × 5. Цена: ещё один слой, который выполняется последовательно, и больше активаций, которые надо хранить при обучении.
+
+    **Со stride 2 в первом слое:**
+
+    - Слой 1: $r = 1 + 2 \cdot 1 = 3$, шаг $j = 2$.
+    - Слой 2: $r = 3 + 2 \cdot 2 = 7$.
+    - Слой 3: $r = 7 + 2 \cdot 2 = 11$.
+
+    Stride заставляет каждый следующий слой добавлять 4 пикселя вместо 2.
+conv-two-3x3.follow_ups:
+  en: ["Why did ConvNeXt go back to 7 × 7 kernels?", "Is the whole receptive field equally important?"]
+  ru: ["Почему ConvNeXt вернулся к ядрам 7 × 7?", "Всё ли рецептивное поле одинаково важно?"]
+
+conv-1x1.q: { en: "What does a 1×1 convolution do, and why is it useful?", ru: "Что делает свёртка 1×1 и зачем она нужна?" }
+conv-1x1.key_points:
+  en:
+    - "Looks at one pixel, all channels: a linear layer applied at every pixel; mixes channels, not space"
+    - "Equal to a matmul: (N·H·W, C_in) @ (C_in, C_out)"
+    - "Cheap channel change: ResNet-50 bottleneck 256 → 64 → 3×3 → 256: 69,632 weights vs 1,179,648 for two 3×3 at 256"
+    - "Pointwise part of depthwise separable convs; per-pixel class head in segmentation"
+  ru:
+    - "Смотрит на один пиксель, но на все каналы: линейный слой в каждом пикселе; смешивает каналы, не пространство"
+    - "Равна матричному умножению: (N·H·W, C_in) @ (C_in, C_out)"
+    - "Дешёвая смена числа каналов: bottleneck ResNet-50 256 → 64 → 3×3 → 256: 69 632 веса против 1 179 648 у двух 3×3 на 256"
+    - "Pointwise часть depthwise separable свёрток; классификатор по пикселям в сегментации"
+conv-1x1.answer:
+  en: |
+    A 1 × 1 conv looks at a single pixel but at all its channels. So it is a fully connected layer from $C_{in}$ to $C_{out}$, applied at every pixel with the same weights. It mixes channels and does not touch space. In code it is a matrix multiply: reshape the input to `(N·H·W, C_in)`, multiply by `(C_in, C_out)`, reshape back.
+
+    Uses:
+
+    - **Change the number of channels cheaply.** The ResNet-50 bottleneck goes 256 → 64 with a 1 × 1, does a 3 × 3 at 64, and goes back to 256 with a 1 × 1. Weights: $256 \cdot 64 + 9 \cdot 64^2 + 64 \cdot 256 = 69{,}632$. Two 3 × 3 convs at 256 channels would need $2 \cdot 9 \cdot 256^2 = 1{,}179{,}648$, about 17× more. Inception used 1 × 1 convs the same way before its 3 × 3 and 5 × 5 branches.
+    - **The pointwise step** of depthwise separable convs, which does all the channel mixing.
+    - **A per-pixel head**, for example features → class scores in segmentation.
+
+    With an activation after it, it also adds a non-linearity per pixel.
+  ru: |
+    Свёртка 1 × 1 смотрит на один пиксель, но на все его каналы. Значит, это полносвязный слой из $C_{in}$ в $C_{out}$, применённый в каждом пикселе с одними и теми же весами. Он смешивает каналы и не трогает пространство. В коде это матричное умножение: reshape входа в `(N·H·W, C_in)`, умножить на `(C_in, C_out)`, вернуть форму.
+
+    Зачем:
+
+    - **Дёшево менять число каналов.** Bottleneck в ResNet-50 сжимает 256 → 64 свёрткой 1 × 1, делает 3 × 3 на 64 и возвращает 256 свёрткой 1 × 1. Веса: $256 \cdot 64 + 9 \cdot 64^2 + 64 \cdot 256 = 69{,}632$. Двум свёрткам 3 × 3 на 256 каналах нужно $2 \cdot 9 \cdot 256^2 = 1{,}179{,}648$, примерно в 17 раз больше. Inception так же ставил 1 × 1 перед ветками 3 × 3 и 5 × 5.
+    - **Pointwise шаг** depthwise separable свёрток — он делает всё смешивание каналов.
+    - **Голова для каждого пикселя**, например признаки → оценки классов в сегментации.
+
+    С активацией после неё она ещё и добавляет нелинейность в каждом пикселе.
+conv-1x1.follow_ups:
+  en: ["Write a 1 × 1 conv with einsum.", "How is a 1 × 1 conv different from a linear layer on the flattened image?"]
+  ru: ["Напишите свёртку 1 × 1 через einsum.", "Чем свёртка 1 × 1 отличается от линейного слоя на развёрнутой картинке?"]
+
+conv-pool-vs-stride.q: { en: "Max pooling or a strided convolution for downsampling: what is the difference, and when would you use each?", ru: "Max pooling или свёртка со stride для уменьшения разрешения: в чём разница и когда что использовать?" }
+conv-pool-vs-stride.key_points:
+  en:
+    - "Max pooling: no parameters, keeps the strongest response, a little local shift invariance"
+    - "Strided conv: learns how to downsample, costs parameters and compute; ResNet uses it in its stages (max-pool only in the stem)"
+    - "Both skip pixels → aliasing; a one-pixel shift can change the output; blur before subsampling helps"
+    - "Global average pooling at the end: no FC on a fixed size, works at any input size"
+  ru:
+    - "Max pooling: без параметров, оставляет самый сильный отклик, немного локальной инвариантности к сдвигу"
+    - "Свёртка со stride: учится уменьшать, стоит параметров и вычислений; ResNet использует её в стадиях (max-pool только в stem)"
+    - "Оба пропускают пиксели → алиасинг; сдвиг на пиксель может изменить выход; помогает размытие перед прореживанием"
+    - "Global average pooling в конце: нет FC под фиксированный размер, работает при любом размере входа"
+conv-pool-vs-stride.answer:
+  en: |
+    Both halve the resolution (with stride 2). They differ in what they keep.
+
+    - **Max pooling** has no parameters. It keeps the strongest response in each window, so a feature can move a little inside the window without changing the output. That gives some local shift invariance. It is cheap and robust, but it throws away everything except the maximum.
+    - **A strided conv** learns how to downsample. It can keep a mix of information and change the number of channels at the same time. It costs parameters and compute. ResNet uses max pooling only once, in the stem, and downsamples later stages with stride-2 convs.
+
+    Both skip pixels, so neither is truly shift-invariant: a one-pixel shift of the input can change the prediction (this is *aliasing*). Blurring before subsampling reduces it (Zhang, ICML 2019).
+
+    In practice: strided convs inside the backbone, maybe pooling in the stem, and **global average pooling** at the end, so the head does not depend on the input size.
+  ru: |
+    Оба уменьшают разрешение вдвое (при stride 2). Разница в том, что они сохраняют.
+
+    - **Max pooling** без параметров. Он оставляет самый сильный отклик в каждом окне, поэтому признак может немного сдвинуться внутри окна без изменения выхода. Это даёт немного локальной инвариантности к сдвигу. Дёшево и надёжно, но выбрасывает всё, кроме максимума.
+    - **Свёртка со stride** учится уменьшать разрешение. Она может сохранить смесь информации и заодно поменять число каналов. Стоит параметров и вычислений. ResNet использует max pooling только один раз, в stem, а дальше уменьшает разрешение свёртками со stride 2.
+
+    Оба пропускают пиксели, поэтому ни один не инвариантен к сдвигу по-настоящему: сдвиг входа на один пиксель может изменить предсказание (это *алиасинг*, aliasing). Размытие перед прореживанием это уменьшает (Zhang, ICML 2019).
+
+    На практике: свёртки со stride внутри backbone, может быть пулинг в stem и **global average pooling** в конце, чтобы голова не зависела от размера входа.
+conv-pool-vs-stride.follow_ups:
+  en: ["Why might average pooling be better than max pooling in some places?", "How would you test whether your model is stable to small shifts?"]
+  ru: ["Почему в некоторых местах average pooling лучше, чем max pooling?", "Как проверить, устойчива ли модель к маленьким сдвигам?"]
+
+conv-fc-shape-bug.q: { en: "A hand-written VGG-style classifier trained at 224×224 crashes at 256×256 with “mat1 and mat2 shapes cannot be multiplied”. A U-Net crashes in torch.cat for some input sizes. What is going on, and how do you fix both?", ru: "Самописный классификатор в стиле VGG, обученный на 224×224, падает на 256×256 с ошибкой «mat1 and mat2 shapes cannot be multiplied». U-Net падает в torch.cat на некоторых размерах входа. Что происходит и как починить оба случая?" }
+conv-fc-shape-bug.key_points:
+  en:
+    - "Flatten size depends on H and W: 7·7·512 = 25,088 at 224, 8·8·512 = 32,768 at 256"
+    - "Fix: global average pooling (AdaptiveAvgPool2d) before the FC, or always resize the input"
+    - "U-Net: floor in downsampling (25 → 12) then upsampling ×2 (24) does not match the skip (25)"
+    - "Fix: pad the input to a multiple of 2^(number of downsamplings), or resize/crop the skip"
+  ru:
+    - "Размер после flatten зависит от H и W: 7·7·512 = 25 088 при 224, 8·8·512 = 32 768 при 256"
+    - "Исправление: global average pooling (AdaptiveAvgPool2d) перед FC или всегда ресайзить вход"
+    - "U-Net: округление вниз при уменьшении (25 → 12), потом увеличение ×2 (24) не совпадает со skip (25)"
+    - "Исправление: дополнить вход до кратного 2^(число уменьшений) или подогнать skip ресайзом/обрезкой"
+conv-fc-shape-bug.answer:
+  en: |
+    Both bugs come from spatial sizes changing with the input.
+
+    **The classifier.** The conv part works at any size, but `flatten` turns the last feature map into a vector whose length depends on H and W. VGG-16 downsamples 5 times by 2. At 224 the last map is $7 \times 7 \times 512$, so the first FC layer expects $25{,}088$ inputs. At 256 the map is $8 \times 8 \times 512 = 32{,}768$, and the matrix multiply fails. Fixes: put global average pooling (or `nn.AdaptiveAvgPool2d`) before the FC layer, so its input is always $C$ numbers; or always resize inputs to the training size.
+
+    **The U-Net.** Each stride-2 step floors odd sizes. Say a map is 25 × 25. Downsampling gives $\lfloor 25/2 \rfloor = 12$. Upsampling by 2 gives 24, but the skip connection is still 25, so `torch.cat` fails. With 4 downsamplings the input must be a multiple of $2^4 = 16$. Fixes: pad the input up to a multiple of 16 and crop the output back; or interpolate (or crop) the upsampled map to the skip's size before concatenating.
+
+    A quick check for any model: run a dummy input of each size you expect and print the shapes after every block.
+  ru: |
+    Оба бага — из-за того, что пространственные размеры меняются вместе со входом.
+
+    **Классификатор.** Свёрточная часть работает с любым размером, но `flatten` превращает последнюю карту признаков в вектор, длина которого зависит от H и W. VGG-16 уменьшает разрешение 5 раз вдвое. При 224 последняя карта $7 \times 7 \times 512$, и первый FC-слой ждёт $25{,}088$ входов. При 256 карта $8 \times 8 \times 512 = 32{,}768$, и матричное умножение падает. Исправления: поставить global average pooling (или `nn.AdaptiveAvgPool2d`) перед FC, чтобы на входе всегда было $C$ чисел; или всегда ресайзить вход к размеру обучения.
+
+    **U-Net.** Каждый шаг со stride 2 округляет нечётные размеры вниз. Пусть карта 25 × 25. После уменьшения $\lfloor 25/2 \rfloor = 12$. После увеличения вдвое — 24, а skip-связь осталась 25, и `torch.cat` падает. При 4 уменьшениях вход должен быть кратен $2^4 = 16$. Исправления: дополнить вход паддингом до кратного 16 и обрезать выход обратно; или интерполировать (или обрезать) увеличенную карту до размера skip перед конкатенацией.
+
+    Быстрая проверка для любой модели: прогоните пустой вход каждого ожидаемого размера и напечатайте формы после каждого блока.
+conv-fc-shape-bug.follow_ups:
+  en: ["Why does a model with global pooling still get worse when tested at a very different resolution?"]
+  ru: ["Почему модель с global pooling всё равно хуже работает на сильно другом разрешении?"]
+
+# ---------------- Senior ----------------
+conv-depthwise.q: { en: "A 3×3 conv maps 256 → 256 channels on a 28×28 map. Compute parameters and MACs for a standard conv and for a depthwise separable one. What ratio do you get, and would you expect that speed-up on a GPU?", ru: "Свёртка 3×3 переводит 256 → 256 каналов на карте 28×28. Посчитайте параметры и MACs для обычной свёртки и для depthwise separable. Какое получается отношение и ждёте ли вы такого ускорения на GPU?" }
+conv-depthwise.key_points:
+  en:
+    - "Standard: 9·256·256 = 589,824 params; × 784 positions ≈ 462M MACs"
+    - "Separable: 9·256 + 256·256 = 67,840 params; ≈ 53M MACs"
+    - "Ratio 0.115 = 1/256 + 1/9, about 8.7× fewer; can never beat 9× for 3×3"
+    - "Not on a GPU: the depthwise part is memory-bound (≈ 4.5 FLOPs/byte vs ~150 needed), pointwise is a GEMM"
+  ru:
+    - "Обычная: 9·256·256 = 589 824 параметра; × 784 позиции ≈ 462 млн MACs"
+    - "Separable: 9·256 + 256·256 = 67 840 параметров; ≈ 53 млн MACs"
+    - "Отношение 0.115 = 1/256 + 1/9, примерно в 8.7 раза меньше; для 3×3 никогда не больше 9×"
+    - "На GPU — нет: depthwise часть упирается в память (≈ 4.5 FLOPs/байт при нужных ~150), pointwise — это GEMM"
+conv-depthwise.answer:
+  en: |
+    The map has $28 \cdot 28 = 784$ positions.
+
+    **Standard 3 × 3:** $9 \cdot 256 \cdot 256 = 589{,}824$ weights. MACs: $784 \cdot 589{,}824 = 462{,}422{,}016 \approx 462$ million.
+
+    **Depthwise separable:**
+
+    - Depthwise: $9 \cdot 256 = 2{,}304$ weights.
+    - Pointwise 1 × 1: $256 \cdot 256 = 65{,}536$ weights.
+    - Total $67{,}840$. MACs: $784 \cdot 67{,}840 = 53{,}186{,}560 \approx 53$ million.
+
+    **Ratio:** $67{,}840 / 589{,}824 \approx 0.115$, which matches $1/C_{out} + 1/k^2 = 1/256 + 1/9 \approx 0.0039 + 0.111$. About 8.7× fewer. With 3 × 3 kernels it can never beat 9×.
+
+    **On a GPU, no.** The depthwise step does $2 \cdot 9 = 18$ FLOPs per output value and moves about 4 bytes per value in fp16 (read one, write one). That is about 4.5 FLOPs per byte. A GPU like the A100 needs roughly 150 FLOPs per byte to be compute-bound. So the depthwise layer waits for memory and takes much longer than its FLOPs suggest. The pointwise step is a plain matrix multiply and runs well. So expect a real GPU speed-up well below 8.7×, and measure it. On mobile CPUs and NPUs that are built for these blocks, the gain is closer to the FLOP ratio.
+  ru: |
+    На карте $28 \cdot 28 = 784$ позиции.
+
+    **Обычная 3 × 3:** $9 \cdot 256 \cdot 256 = 589{,}824$ веса. MACs: $784 \cdot 589{,}824 = 462{,}422{,}016 \approx 462$ млн.
+
+    **Depthwise separable:**
+
+    - Depthwise: $9 \cdot 256 = 2{,}304$ веса.
+    - Pointwise 1 × 1: $256 \cdot 256 = 65{,}536$ весов.
+    - Итого $67{,}840$. MACs: $784 \cdot 67{,}840 = 53{,}186{,}560 \approx 53$ млн.
+
+    **Отношение:** $67{,}840 / 589{,}824 \approx 0.115$, что совпадает с $1/C_{out} + 1/k^2 = 1/256 + 1/9 \approx 0.0039 + 0.111$. Примерно в 8.7 раза меньше. С ядрами 3 × 3 больше 9× не получится никогда.
+
+    **На GPU — нет.** Depthwise шаг делает $2 \cdot 9 = 18$ FLOPs на значение выхода и гоняет около 4 байт на значение в fp16 (одно прочитать, одно записать). Это примерно 4.5 FLOPs на байт. GPU вроде A100 нужно примерно 150 FLOPs на байт, чтобы упираться в вычисления. Значит, depthwise слой ждёт память и работает намного дольше, чем обещают его FLOPs. Pointwise шаг — обычное матричное умножение и работает хорошо. Поэтому реальное ускорение на GPU будет заметно меньше 8.7×, его надо замерить. На мобильных CPU и NPU, которые сделаны под такие блоки, выигрыш ближе к отношению FLOPs.
+conv-depthwise.follow_ups:
+  en: ["What does MobileNetV2's inverted residual block change?", "How do grouped convolutions sit between the two?"]
+  ru: ["Что меняет блок inverted residual в MobileNetV2?", "Где между ними находятся групповые свёртки?"]
+
+conv-flops-latency.q: { en: "You replaced a ResNet-50 backbone with an EfficientNet-style model that has about 10× fewer FLOPs. On your server GPU, latency at batch 1 barely changed, and training throughput dropped. Why, and how do you check?", ru: "Вы заменили backbone ResNet-50 на модель в стиле EfficientNet, у которой примерно в 10 раз меньше FLOPs. На серверной GPU latency при batch 1 почти не изменилась, а скорость обучения упала. Почему и как это проверить?" }
+conv-flops-latency.key_points:
+  en:
+    - "Depthwise convs are memory-bound: few FLOPs per byte, so time ≠ FLOPs"
+    - "Many small layers at batch 1: kernel launch overhead dominates; element-wise ops (SiLU, squeeze-and-excitation) move whole tensors"
+    - "Training: more activation memory (expanded channels) → smaller batch → lower throughput"
+    - "Check with the profiler: per-layer time, GPU utilisation, memory-bound kernels; try channels_last + AMP, CUDA graphs or TensorRT"
+    - "If the target is a GPU, pick GPU-friendly designs (ResNet/RegNet/RepVGG-style); FLOPs are the wrong metric"
+  ru:
+    - "Depthwise свёртки упираются в память: мало FLOPs на байт, поэтому время ≠ FLOPs"
+    - "Много маленьких слоёв при batch 1: доминируют накладные расходы на запуск ядер; поэлементные операции (SiLU, squeeze-and-excitation) гоняют целые тензоры"
+    - "Обучение: больше памяти на активации (расширенные каналы) → меньше батч → ниже скорость"
+    - "Проверка профайлером: время по слоям, загрузка GPU, ядра, упёршиеся в память; попробовать channels_last + AMP, CUDA graphs или TensorRT"
+    - "Если цель — GPU, берите дружественные к GPU архитектуры (в стиле ResNet/RegNet/RepVGG); FLOPs — не та метрика"
+conv-flops-latency.answer:
+  en: |
+    FLOPs count maths, but on a GPU this model is limited by memory and overhead, not maths.
+
+    1. **Depthwise convs are memory-bound.** A 3 × 3 depthwise layer does about 4.5 FLOPs per byte it moves in fp16. A modern GPU needs on the order of 100+ FLOPs per byte to be busy. So these layers take far longer than their FLOPs suggest.
+    2. **Many small kernels at batch 1.** The model has many thin layers plus element-wise ops (SiLU, squeeze-and-excitation, residual adds). Each is a separate kernel launch that moves a whole tensor and does little maths. At batch 1, launch overhead and memory traffic dominate.
+    3. **Training is slower** because the expanded channels in inverted residual blocks create large activations. They limit the batch size, and saving and reading them costs memory bandwidth.
+
+    **How to check:** run the PyTorch profiler (or Nsight Systems). Look at time per layer, GPU utilisation, and gaps between kernels. If depthwise and element-wise kernels take most of the time while the FLOP-heavy 1 × 1 convs are fast, that confirms it.
+
+    **What to try:** `channels_last` with mixed precision, CUDA graphs or TensorRT to cut launch overhead and fuse element-wise ops, and a larger batch if the product allows it. If the target really is a server GPU, choose a GPU-friendly family (ResNet, RegNet, RepVGG-style plain 3 × 3 convs) and compare models by measured latency, not FLOPs.
+  ru: |
+    FLOPs считают математику, а на GPU эту модель ограничивают память и накладные расходы, а не математика.
+
+    1. **Depthwise свёртки упираются в память.** Depthwise слой 3 × 3 делает около 4.5 FLOPs на каждый байт, который гоняет в fp16. Современной GPU нужно порядка 100+ FLOPs на байт, чтобы быть загруженной. Поэтому эти слои работают намного дольше, чем обещают их FLOPs.
+    2. **Много маленьких ядер при batch 1.** В модели много тонких слоёв и поэлементных операций (SiLU, squeeze-and-excitation, residual-сложения). Каждая — отдельный запуск ядра, который гоняет целый тензор и почти не считает. При batch 1 доминируют накладные расходы на запуск и трафик памяти.
+    3. **Обучение медленнее**, потому что расширенные каналы в блоках inverted residual создают большие активации. Они ограничивают размер батча, а их сохранение и чтение съедает пропускную способность памяти.
+
+    **Как проверить:** запустите PyTorch profiler (или Nsight Systems). Смотрите время по слоям, загрузку GPU и паузы между ядрами. Если основное время уходит на depthwise и поэлементные ядра, а тяжёлые по FLOPs свёртки 1 × 1 быстрые, — гипотеза подтверждена.
+
+    **Что попробовать:** `channels_last` с mixed precision, CUDA graphs или TensorRT, чтобы срезать накладные расходы и слить поэлементные операции, и батч побольше, если продукт позволяет. Если цель действительно серверная GPU, берите дружественное к GPU семейство (ResNet, RegNet, простые свёртки 3 × 3 в стиле RepVGG) и сравнивайте модели по измеренной latency, а не по FLOPs.
+conv-flops-latency.follow_ups:
+  en: ["Would the same swap help on a phone CPU?", "How does CUDA graph capture reduce latency?"]
+  ru: ["Поможет ли такая замена на CPU телефона?", "Как захват CUDA graph уменьшает latency?"]
+
+conv-im2col.q: { en: "How does a framework actually compute a convolution on a GPU?", ru: "Как фреймворк на самом деле считает свёртку на GPU?" }
+conv-im2col.key_points:
+  en:
+    - "im2col: windows → columns (C_in·k², H_out·W_out); weights (C_out, C_in·k²); one GEMM"
+    - "Memory blow-up ≈ k² at stride 1 → implicit GEMM builds tiles on the fly"
+    - "Winograd for 3×3, stride 1: 16 multiplies instead of 36 per 2×2 tile; FFT for large kernels"
+    - "cuDNN chooses among algorithms; cudnn.benchmark times them per shape"
+    - "Tensor Cores prefer NHWC (channels_last); BN folded into the conv at inference"
+  ru:
+    - "im2col: окна → столбцы (C_in·k², H_out·W_out); веса (C_out, C_in·k²); один GEMM"
+    - "Раздувание памяти ≈ k² при stride 1 → implicit GEMM собирает плитки на лету"
+    - "Winograd для 3×3 при stride 1: 16 умножений вместо 36 на плитку 2×2; FFT для больших ядер"
+    - "cuDNN выбирает из нескольких алгоритмов; cudnn.benchmark замеряет их для каждой формы"
+    - "Tensor Cores предпочитают NHWC (channels_last); BN вклеивается в свёртку на инференсе"
+conv-im2col.answer:
+  en: |
+    It turns the convolution into a matrix multiply, because matrix multiply (GEMM) is the most optimised routine on every chip.
+
+    - **im2col + GEMM.** Copy each $C_{in} \times k \times k$ window into a column: a matrix of shape $(C_{in} k^2,\ H_{out} W_{out})$. Reshape the weights to $(C_{out},\ C_{in} k^2)$. One GEMM gives $(C_{out},\ H_{out} W_{out})$, which is the output.
+    - **The memory cost.** At stride 1 every input value is copied about $k^2$ times, so a 3 × 3 layer's column matrix is about 9× the input. GPU libraries use *implicit GEMM*: they build small tiles of the column matrix in on-chip memory and never store it whole.
+    - **Faster algorithms.** Winograd computes a 2 × 2 output tile of a 3 × 3 conv with 16 multiplies instead of 36, at stride 1, with a bit more rounding error. FFT-based convolution pays off for large kernels.
+    - **Algorithm choice.** cuDNN has several algorithms per layer and picks one by heuristics. With `torch.backends.cudnn.benchmark = True`, PyTorch times them on the first call for each input shape and caches the winner. Good for fixed shapes, bad when shapes change every batch.
+    - **Layout.** Tensor Core kernels work in NHWC. A model in NCHW may pay for transposes, so `channels_last` often helps with mixed precision.
+    - **At inference**, BatchNorm is folded into the conv weights and bias, and conv + activation are fused into one kernel.
+  ru: |
+    Он превращает свёртку в матричное умножение, потому что матричное умножение (GEMM) — самая оптимизированная операция на любом чипе.
+
+    - **im2col + GEMM.** Скопируйте каждое окно $C_{in} \times k \times k$ в столбец: получится матрица формы $(C_{in} k^2,\ H_{out} W_{out})$. Веса переложите в $(C_{out},\ C_{in} k^2)$. Один GEMM даёт $(C_{out},\ H_{out} W_{out})$ — это и есть выход.
+    - **Цена по памяти.** При stride 1 каждое значение входа копируется примерно $k^2$ раз, поэтому матрица столбцов для слоя 3 × 3 примерно в 9 раз больше входа. Библиотеки на GPU используют *implicit GEMM*: собирают маленькие плитки матрицы столбцов в памяти на чипе и никогда не хранят её целиком.
+    - **Более быстрые алгоритмы.** Winograd считает плитку выхода 2 × 2 для свёртки 3 × 3 за 16 умножений вместо 36, при stride 1 и с чуть большей ошибкой округления. Свёртка через FFT окупается для больших ядер.
+    - **Выбор алгоритма.** У cuDNN несколько алгоритмов на слой, и он выбирает по эвристикам. С `torch.backends.cudnn.benchmark = True` PyTorch замеряет их при первом вызове для каждой формы входа и запоминает победителя. Хорошо для фиксированных форм, плохо, если формы меняются каждый батч.
+    - **Раскладка.** Ядра на Tensor Cores работают в NHWC. Модель в NCHW может платить за транспонирования, поэтому `channels_last` часто помогает в mixed precision.
+    - **На инференсе** BatchNorm вклеивается в веса и смещение свёртки, а свёртка с активацией сливаются в одно ядро.
+conv-im2col.follow_ups:
+  en: ["Derive the folded weights and bias for conv + BatchNorm.", "Why can Winograd hurt in int8?"]
+  ru: ["Выведите вклеенные веса и смещение для свёртки + BatchNorm.", "Почему Winograd может навредить в int8?"]
+
+conv-checkerboard.q: { en: "Your segmentation decoder (or a GAN generator) produces a faint grid pattern in its outputs. What is the likely cause, and how do you fix it?", ru: "Декодер сегментации (или генератор GAN) даёт на выходе слабый узор-сетку. Какая вероятная причина и как это исправить?" }
+conv-checkerboard.key_points:
+  en:
+    - "Transposed conv with kernel size not divisible by stride → uneven overlap of the stamps (e.g. k = 3, s = 2: 2 taps vs 1)"
+    - "Even k divisible by s can still learn the pattern"
+    - "Check: feed a constant image, look at intermediate maps or the spectrum for a period-s pattern"
+    - "Fix: resize (nearest / bilinear) + 3×3 conv; or pixel shuffle with a careful init"
+  ru:
+    - "Транспонированная свёртка, где размер ядра не делится на stride → неравномерное перекрытие штампов (например, k = 3, s = 2: 2 отвода против 1)"
+    - "Даже при k, кратном s, узор может выучиться"
+    - "Проверка: подать постоянную картинку, посмотреть промежуточные карты или спектр на период s"
+    - "Исправление: ресайз (nearest / bilinear) + свёртка 3×3; или pixel shuffle с аккуратной инициализацией"
+conv-checkerboard.answer:
+  en: |
+    This is most likely the **checkerboard artifact** of transposed convolutions (Odena, Dumoulin and Olah, Distill 2016).
+
+    **Cause.** A transposed conv "stamps" the kernel onto the output for each input pixel, $s$ pixels apart, and overlapping stamps add up. If the kernel size is not divisible by the stride, the overlap is uneven. With $k = 3, s = 2$ in 1D, even output positions get two kernel taps and odd ones get one. In 2D this gives a grid with period $s$. Even when $k$ is divisible by $s$, the learned weights can still produce it.
+
+    **Check.** Feed a constant image and look at the decoder's intermediate maps: a periodic pattern with period equal to the stride is the sign. The 2D Fourier spectrum of the outputs also shows peaks at that frequency.
+
+    **Fix:**
+
+    - Replace each transposed conv with **resize + conv**: nearest or bilinear upsampling, then a 3 × 3 conv. This is the usual fix.
+    - Or use **pixel shuffle**: a conv predicts $s^2 C$ channels, then `nn.PixelShuffle(s)` rearranges them. Initialise it so it starts as nearest-neighbour upsampling, otherwise it can show the same pattern.
+    - At minimum, use a kernel size divisible by the stride (for example $k = 4, s = 2$).
+  ru: |
+    Скорее всего, это **шахматный артефакт (checkerboard artifact)** транспонированных свёрток (Odena, Dumoulin и Olah, Distill 2016).
+
+    **Причина.** Транспонированная свёртка «штампует» ядро в выход для каждого пикселя входа, через $s$ пикселей, а перекрывающиеся штампы складываются. Если размер ядра не делится на stride, перекрытие неравномерное. При $k = 3, s = 2$ в 1D чётные позиции выхода получают два отвода ядра, а нечётные — один. В 2D получается сетка с периодом $s$. Даже если $k$ делится на $s$, обученные веса всё равно могут её дать.
+
+    **Проверка.** Подайте постоянную картинку и посмотрите на промежуточные карты декодера: периодический узор с периодом, равным stride, — это признак. В двумерном спектре Фурье выходов тоже видны пики на этой частоте.
+
+    **Исправление:**
+
+    - Замените каждую транспонированную свёртку на **ресайз + свёртку**: увеличение ближайшим соседом или билинейно, потом свёртка 3 × 3. Это обычное решение.
+    - Или **pixel shuffle**: свёртка предсказывает $s^2 C$ каналов, потом `nn.PixelShuffle(s)` их переставляет. Инициализируйте так, чтобы в начале это было увеличение ближайшим соседом, иначе может появиться тот же узор.
+    - Как минимум возьмите размер ядра, кратный stride (например, $k = 4, s = 2$).
+conv-checkerboard.follow_ups:
+  en: ["What output size does nn.ConvTranspose2d(k=3, s=2, p=1) give, and how do you get exactly 2×?"]
+  ru: ["Какой размер выхода даёт nn.ConvTranspose2d(k=3, s=2, p=1) и как получить ровно 2×?"]
+
+conv-grow-rf.q: { en: "Your segmentation model confuses classes that need wide context (for example road vs pavement in the middle of a large area). How can you increase the receptive field, and what does each option cost?", ru: "Модель сегментации путает классы, для которых нужен широкий контекст (например, дорога и тротуар посреди большой области). Как увеличить рецептивное поле и чего стоит каждый вариант?" }
+conv-grow-rf.key_points:
+  en:
+    - "The effective field is much smaller than the theoretical one; measure it with input gradients first"
+    - "More downsampling: cheap and fast growth, but loses detail → needs decoder and skip connections"
+    - "Dilated convs: keep resolution and parameters; compute stays high; same dilation repeated leaves holes (use 1-2-4 or ASPP as in DeepLab)"
+    - "Bigger (depthwise) kernels: parameters grow with k²; ConvNeXt uses 7×7 depthwise"
+    - "Global context: global pooling branch, squeeze-and-excitation, attention; deeper stacks grow r only linearly"
+  ru:
+    - "Эффективное поле намного меньше теоретического; сначала измерьте его градиентами по входу"
+    - "Больше уменьшений разрешения: дёшево и быстрый рост, но теряются детали → нужны декодер и skip-связи"
+    - "Свёртки с dilation: сохраняют разрешение и параметры; вычисления остаются большими; одинаковая dilation подряд оставляет дыры (берите 1-2-4 или ASPP, как в DeepLab)"
+    - "Большие (depthwise) ядра: параметры растут как k²; ConvNeXt использует depthwise 7×7"
+    - "Глобальный контекст: ветка global pooling, squeeze-and-excitation, attention; более глубокий стек растит r только линейно"
+conv-grow-rf.answer:
+  en: |
+    First, check that context is really the problem. The *effective* receptive field is much smaller than the formula says (Luo et al., 2016). Measure it: backpropagate from one output pixel to the input and average the gradient maps. If the bright area is much smaller than the regions the model confuses, context is the problem.
+
+    Options and their costs:
+
+    - **Downsample more or earlier.** The field grows fast, because every later layer works with a bigger jump. It is also cheaper. The cost is lost detail at boundaries and on small objects, so you need a decoder with skip connections.
+    - **Dilated (atrous) convs.** Grow the field at full resolution with the same number of parameters. DeepLab uses them, plus ASPP (parallel branches with different dilations). The cost: compute stays high because maps stay large. Repeating the same dilation leaves holes (gridding), so use growing rates like 1-2-4.
+    - **Bigger kernels**, usually depthwise, for example 7 × 7 as in ConvNeXt. Parameters and compute grow with $k^2$, but cheaply in depthwise form.
+    - **More layers.** Without strides the field grows only linearly, by $(k - 1)$ per layer, and latency grows too.
+    - **Global context.** A global-pooling branch, squeeze-and-excitation, or a few attention layers on a coarse map. These see the whole image at once, at the cost of extra compute and sometimes weaker edge-device support.
+
+    Then compare the options on the confused classes, not only on overall mIoU.
+  ru: |
+    Сначала проверьте, что проблема правда в контексте. *Эффективное* рецептивное поле намного меньше, чем по формуле (Luo et al., 2016). Измерьте его: сделайте backprop от одного пикселя выхода до входа и усредните карты градиентов. Если яркая область намного меньше областей, которые модель путает, — дело в контексте.
+
+    Варианты и их цена:
+
+    - **Уменьшать разрешение сильнее или раньше.** Поле растёт быстро, потому что каждый следующий слой работает с бо́льшим шагом. И это дешевле. Цена — потерянные детали на границах и маленьких объектах, поэтому нужен декодер со skip-связями.
+    - **Свёртки с dilation (atrous).** Растят поле на полном разрешении при том же числе параметров. DeepLab использует их, плюс ASPP (параллельные ветки с разной dilation). Цена: вычисления остаются большими, потому что карты остаются большими. Одинаковая dilation подряд оставляет дыры (gridding), поэтому берите растущие значения вроде 1-2-4.
+    - **Большие ядра**, обычно depthwise, например 7 × 7, как в ConvNeXt. Параметры и вычисления растут как $k^2$, но в depthwise форме это дёшево.
+    - **Больше слоёв.** Без stride поле растёт только линейно, на $(k - 1)$ за слой, а latency тоже растёт.
+    - **Глобальный контекст.** Ветка global pooling, squeeze-and-excitation или несколько слоёв attention на грубой карте. Они видят всю картинку сразу, ценой дополнительных вычислений и иногда более слабой поддержки на edge-устройствах.
+
+    Потом сравните варианты на путаемых классах, а не только по общему mIoU.
+conv-grow-rf.follow_ups:
+  en: ["Why does stacking the same dilation leave holes?", "How would you add context without hurting small-object accuracy?"]
+  ru: ["Почему одинаковая dilation подряд оставляет дыры?", "Как добавить контекст, не испортив точность на маленьких объектах?"]
+
+# ---------------- Lead ----------------
+conv-backbone-budget.q: { en: "Design the model choice for a shelf-scanning app: detect products on a mid-range Android phone, offline, within 50 ms per frame. How do you pick the backbone, and how do you prove the choice works?", ru: "Спроектируйте выбор модели для приложения, которое сканирует полки: детекция товаров на Android-телефоне среднего класса, офлайн, не дольше 50 мс на кадр. Как выбрать backbone и как доказать, что выбор работает?" }
+conv-backbone-budget.key_points:
+  en:
+    - "Pin the budget: p95, end to end (pre-processing + model + NMS), batch 1, on the slowest supported device, sustained (thermal throttling)"
+    - "Runtime and operator support first (TFLite/LiteRT on NPU/GPU, fallbacks to CPU)"
+    - "Shortlist 3–5 families; export with random weights; measure latency vs resolution on the device; drop most candidates in a day"
+    - "Train 2–3 survivors; accuracy vs measured latency; keep ~20% margin; levers: resolution, width, INT8, distillation"
+    - "Evaluate the exported INT8 model on production-like data, sliced by object size, then a shadow / staged rollout with latency monitoring"
+  ru:
+    - "Зафиксировать бюджет: p95, сквозной (предобработка + модель + NMS), batch 1, на самом медленном поддерживаемом устройстве, в длительной работе (троттлинг от нагрева)"
+    - "Сначала рантайм и поддержка операций (TFLite/LiteRT на NPU/GPU, откаты на CPU)"
+    - "Шорт-лист из 3–5 семейств; экспорт со случайными весами; замер latency от разрешения на устройстве; за день отсеять большинство"
+    - "Обучить 2–3 оставшихся; точность против измеренной latency; запас ~20%; рычаги: разрешение, ширина, INT8, дистилляция"
+    - "Оценивать экспортированную INT8-модель на данных как в продакшене, со срезами по размеру объектов, потом теневой / поэтапный запуск с мониторингом latency"
+conv-backbone-budget.answer:
+  en: |
+    **1. Pin the requirement.** 50 ms at p95, end to end: camera frame → resize and normalise → model → decode boxes and NMS. Batch 1. On the slowest phone we support, measured after warm-up and during several minutes of use, because phones throttle when hot. Also the limits on app size and memory. Accuracy target: for example recall on small products at a given precision.
+
+    **2. Fix the runtime first.** On Android that is usually TFLite / LiteRT with a GPU or NPU delegate. Check which ops the delegate supports. One unsupported op can fall back to the CPU and cost more than the whole backbone. This rules out some architectures before any training.
+
+    **3. Shortlist and measure.** Take 3–5 families that fit the budget on paper: MobileNetV3, EfficientNet-Lite, MobileOne, a small YOLO-family detector, maybe a hybrid like FastViT. Export each with random weights in INT8 and fp16, and measure on the device at 2–3 resolutions. This takes about a day and usually removes most of them. FLOPs do not predict this ranking well.
+
+    **4. Train the survivors.** Train 2–3 on our data, ideally with distillation from a large server model. Plot accuracy against measured latency. Pick the best point under the budget with about 20% margin. The main levers are input resolution (compute scales with $H \cdot W$), width, and INT8.
+
+    **5. Prove it.** Measure accuracy on the exported, quantised model in the real runtime, on a test set from real shelves and real phones (lighting, blur, angle). Slice by product size and category. Then ship to a small share of users in shadow mode or a staged rollout, and monitor p95 latency per device model, crash rate and scan success.
+
+    **Team and order:** one engineer on the device benchmark harness from day one; the model work goes in parallel. Stop searching when the Pareto front stops moving.
+  ru: |
+    **1. Зафиксировать требование.** 50 мс на p95, сквозное время: кадр с камеры → ресайз и нормализация → модель → декодирование боксов и NMS. Batch 1. На самом медленном поддерживаемом телефоне, после прогрева и в течение нескольких минут работы, потому что нагретые телефоны троттлят. Плюс ограничения на размер приложения и память. Цель по точности: например, recall на маленьких товарах при заданной precision.
+
+    **2. Сначала определиться с рантаймом.** На Android это обычно TFLite / LiteRT с делегатом на GPU или NPU. Проверьте, какие операции делегат поддерживает. Одна неподдерживаемая операция может уйти на CPU и стоить больше всего backbone. Это отсекает часть архитектур ещё до обучения.
+
+    **3. Шорт-лист и замеры.** Возьмите 3–5 семейств, которые по бумагам влезают в бюджет: MobileNetV3, EfficientNet-Lite, MobileOne, маленький детектор семейства YOLO, может быть гибрид вроде FastViT. Экспортируйте каждого со случайными весами в INT8 и fp16 и замерьте на устройстве на 2–3 разрешениях. Это примерно день, и обычно отсеивается большинство. FLOPs плохо предсказывают такой рейтинг.
+
+    **4. Обучить оставшихся.** Обучите 2–3 на наших данных, лучше с дистилляцией из большой серверной модели. Постройте точность против измеренной latency. Выберите лучшую точку внутри бюджета с запасом около 20%. Главные рычаги — разрешение входа (вычисления растут как $H \cdot W$), ширина и INT8.
+
+    **5. Доказать.** Меряйте точность на экспортированной, квантованной модели в реальном рантайме, на тестовом наборе с реальных полок и реальных телефонов (освещение, смаз, угол). Смотрите срезы по размеру и категории товара. Потом выкатите небольшой доле пользователей в теневом режиме или поэтапно и следите за p95 latency по моделям устройств, частотой падений и успешностью сканов.
+
+    **Команда и порядок:** один инженер с первого дня делает стенд для замеров на устройствах; работа над моделью идёт параллельно. Прекращайте поиск, когда граница Парето перестаёт двигаться.
+conv-backbone-budget.follow_ups:
+  en: ["The fastest candidate misses small products. What do you change first?", "How do you handle the spread between high-end and low-end phones?"]
+  ru: ["Самый быстрый кандидат пропускает маленькие товары. Что меняете в первую очередь?", "Как быть с разбросом между дорогими и дешёвыми телефонами?"]
+
+conv-cnn-vs-vit.q: { en: "A team wants to replace the production CNN with a ViT. You have 80k labelled images, a server GPU for training, and inference on an edge NPU in a car camera. What do you decide, and how?", ru: "Команда хочет заменить CNN в продакшене на ViT. У вас 80 тыс. размеченных картинок, серверная GPU для обучения и инференс на edge-NPU в автомобильной камере. Что решаете и как?" }
+conv-cnn-vs-vit.key_points:
+  en:
+    - "Inductive bias: CNN has locality / equivariance built in; ViT learns it and needs more data or strong pretraining"
+    - "80k images: fine-tune a pretrained model either way; plain ViT from scratch is a bad idea"
+    - "NPU: check op support and INT8 for softmax / LayerNorm / attention first; fallbacks kill latency"
+    - "Resolution: attention cost ∝ tokens²; doubling the side → 16× attention matrix"
+    - "Time-boxed bake-off: deployability first, then accuracy on slices at equal latency; consider hybrids"
+  ru:
+    - "Inductive bias: в CNN встроены локальность и эквивариантность; ViT их выучивает и требует больше данных или сильного предобучения"
+    - "80 тыс. картинок: в любом случае дообучать предобученную модель; ViT с нуля — плохая идея"
+    - "NPU: сначала проверить поддержку операций и INT8 для softmax / LayerNorm / attention; откаты на CPU убивают latency"
+    - "Разрешение: стоимость attention ∝ токены²; удвоение стороны → матрица attention в 16 раз больше"
+    - "Ограниченный по времени bake-off: сначала разворачиваемость, потом точность на срезах при равной latency; рассмотреть гибриды"
+conv-cnn-vs-vit.answer:
+  en: |
+    I would not decide on architecture taste. I would run a short, staged comparison where the device decides first.
+
+    **What we know:**
+
+    - **Data.** 80k images is modest. A ViT learns locality and shift equivariance from data, while a CNN has them built in. The original ViT needed very large pretraining to beat ResNets. So both options must start from a strong pretrained backbone; a plain ViT from scratch is out.
+    - **Device.** Car NPUs are usually strongest at INT8 convolutions. Attention needs softmax, LayerNorm and large matmuls. These may be unsupported, run in fp16, or fall back to the CPU, and they are harder to quantise.
+    - **Resolution.** Attention cost grows with the square of the token count. Going from 224 to 448 with 16 × 16 patches means 196 → 784 tokens and a 16× larger attention matrix. Car cameras need high resolution for distant objects.
+
+    **The plan (2–3 weeks):**
+
+    1. **Deployability first (days).** Export the current CNN, a ViT and a hybrid (for example a FastViT-like or conv-stem model) to the NPU toolchain in INT8. Measure latency and check every op runs on the NPU. Anything that misses the budget stops here.
+    2. **Accuracy at equal latency.** Fine-tune the survivors on the 80k images. Compare at the same latency, on the slices that matter: night, rain, distant and small objects, rare classes.
+    3. **Decide.** Switch only if the gain is clear on those slices, the quantised model holds it on the device, and the team can maintain the new toolchain.
+
+    A likely outcome: the CNN or a hybrid wins on this device, while a ViT is useful as a teacher for distillation on the server.
+  ru: |
+    Я бы не решал по вкусу к архитектурам. Я бы провёл короткое поэтапное сравнение, где первым решает устройство.
+
+    **Что мы знаем:**
+
+    - **Данные.** 80 тыс. картинок — немного. ViT выучивает локальность и эквивариантность к сдвигу из данных, а в CNN они встроены. Исходному ViT было нужно очень большое предобучение, чтобы обогнать ResNet. Поэтому оба варианта должны стартовать с сильного предобученного backbone; ViT с нуля отпадает.
+    - **Устройство.** Автомобильные NPU обычно сильнее всего в INT8-свёртках. Attention нужны softmax, LayerNorm и большие матричные умножения. Они могут не поддерживаться, работать в fp16 или уходить на CPU, и их труднее квантовать.
+    - **Разрешение.** Стоимость attention растёт как квадрат числа токенов. Переход с 224 на 448 при патчах 16 × 16 — это 196 → 784 токена и матрица attention в 16 раз больше. Автомобильным камерам нужно высокое разрешение для далёких объектов.
+
+    **План (2–3 недели):**
+
+    1. **Сначала разворачиваемость (дни).** Экспортируйте текущую CNN, ViT и гибрид (например, в духе FastViT или с conv-stem) в тулчейн NPU в INT8. Замерьте latency и проверьте, что все операции идут на NPU. Всё, что не влезает в бюджет, останавливается здесь.
+    2. **Точность при равной latency.** Дообучите оставшихся на 80 тыс. картинок. Сравнивайте при одинаковой latency, на важных срезах: ночь, дождь, далёкие и маленькие объекты, редкие классы.
+    3. **Решение.** Переходить, только если выигрыш явный на этих срезах, квантованная модель сохраняет его на устройстве и команда может поддерживать новый тулчейн.
+
+    Вероятный итог: на этом устройстве выиграет CNN или гибрид, а ViT пригодится как учитель для дистилляции на сервере.
+conv-cnn-vs-vit.follow_ups:
+  en: ["What would change your decision towards the ViT?", "How would you distil a ViT teacher into the CNN?"]
+  ru: ["Что изменило бы ваше решение в пользу ViT?", "Как дистиллировать ViT-учителя в CNN?"]
+
+conv-int8-drop.q: { en: "After INT8 post-training quantisation, a MobileNet-based detector lost 5 mAP points on the device. The fp32 model is fine. How do you find and fix the cause?", ru: "После квантования в INT8 после обучения (PTQ) детектор на MobileNet потерял 5 пунктов mAP на устройстве. Модель в fp32 в порядке. Как найти и исправить причину?" }
+conv-int8-drop.key_points:
+  en:
+    - "First rule out the pipeline: same pre-processing (RGB/BGR, normalisation, resize) on device as in eval; compare fp32 in the same runtime"
+    - "Per-tensor weight scales on depthwise layers → switch to per-channel"
+    - "Calibration: representative images, enough of them, percentile instead of min/max for outlier activations"
+    - "Per-layer sensitivity (fp32 vs INT8 outputs layer by layer); keep sensitive layers (first conv, box head) in fp16"
+    - "BN folded and conv+BN+ReLU fused; if still short → QAT; always evaluate the on-device artefact"
+  ru:
+    - "Сначала исключить пайплайн: та же предобработка (RGB/BGR, нормализация, ресайз) на устройстве, что и при оценке; сравнить fp32 в том же рантайме"
+    - "Масштаб весов на тензор в depthwise слоях → перейти на масштаб по каналам"
+    - "Калибровка: типичные картинки, достаточно много, перцентили вместо min/max при выбросах в активациях"
+    - "Чувствительность по слоям (выходы fp32 и INT8 слой за слоем); чувствительные слои (первая свёртка, голова боксов) оставить в fp16"
+    - "BN вклеен, conv+BN+ReLU слиты; если не хватает → QAT; всегда оценивать артефакт на устройстве"
+conv-int8-drop.answer:
+  en: |
+    Split the problem: is it quantisation, or is it the deployment pipeline?
+
+    1. **Rule out the pipeline.** Run the fp32 (or fp16) model in the *same device runtime* on the same images. If it also drops, the bug is not INT8: check pre-processing (RGB vs BGR, mean/std, resize and letterbox), output decoding and score thresholds.
+    2. **Check the weight scales.** MobileNets have depthwise convs whose weights vary a lot between channels. With one scale per tensor, small channels round to almost zero. Use **per-channel** weight quantisation. This alone often fixes most of the drop.
+    3. **Check calibration.** Were the calibration images like production (night, blur, the real camera)? Were there enough, a few hundred? Activation outliers stretch min/max ranges and waste precision, so try percentile or entropy calibration.
+    4. **Find sensitive layers.** Compare each layer's output in fp32 and INT8 on the same input (for example the signal-to-quantisation-noise ratio), or quantise one layer at a time. Often the first conv, the last layers and the box-regression head are the worst. Keep them in fp16 (mixed precision).
+    5. **Check fusion.** BatchNorm must be folded and conv + BN + activation fused before quantisation. Unbounded activations are harder than ReLU6.
+    6. **If still short, use QAT.** Fine-tune for a few epochs with simulated INT8 rounding.
+
+    After each step, measure mAP on the device with the real artefact, plus slices (small objects lose most). Set a release bar, for example within 1 point of fp32.
+  ru: |
+    Разделите проблему: дело в квантовании или в пайплайне развёртывания?
+
+    1. **Исключить пайплайн.** Запустите модель в fp32 (или fp16) в *том же рантайме на устройстве* на тех же картинках. Если она тоже проседает, дело не в INT8: проверьте предобработку (RGB или BGR, mean/std, ресайз и letterbox), декодирование выхода и пороги score.
+    2. **Проверить масштабы весов.** В MobileNet есть depthwise свёртки, у которых веса сильно различаются между каналами. С одним масштабом на тензор маленькие каналы округляются почти в ноль. Используйте квантование весов **по каналам (per-channel)**. Часто одно это убирает бо́льшую часть просадки.
+    3. **Проверить калибровку.** Похожи ли калибровочные картинки на продакшен (ночь, смаз, настоящая камера)? Хватило ли их, несколько сотен? Выбросы в активациях растягивают диапазон min/max и тратят точность — попробуйте калибровку по перцентилям или по энтропии.
+    4. **Найти чувствительные слои.** Сравните выход каждого слоя в fp32 и INT8 на одном входе (например, отношение сигнал / шум квантования) или квантуйте по одному слою. Часто хуже всего первая свёртка, последние слои и голова регрессии боксов. Оставьте их в fp16 (mixed precision).
+    5. **Проверить слияние.** BatchNorm должен быть вклеен, а conv + BN + активация слиты до квантования. Неограниченные активации переносят квантование хуже, чем ReLU6.
+    6. **Если всё ещё мало — QAT.** Дообучите несколько эпох с имитацией округления INT8.
+
+    После каждого шага меряйте mAP на устройстве на настоящем артефакте, плюс срезы (больше всего теряют маленькие объекты). Задайте планку для релиза, например не хуже fp32 больше чем на 1 пункт.
+conv-int8-drop.follow_ups:
+  en: ["When is QAT worth its cost over PTQ?", "How would you monitor quantisation problems after release?"]
+  ru: ["Когда QAT стоит своих затрат по сравнению с PTQ?", "Как следить за проблемами квантования после релиза?"]
+
+conv-speedup-estimate.q: { en: "Your detector runs at 640×640 in 40 ms on the target device; you need 20 ms. Estimate what input 448×448 and a 0.75 width multiplier would each give. Why might your estimate be wrong?", ru: "Детектор работает на 640×640 за 40 мс на целевом устройстве, а нужно 20 мс. Оцените, что дадут вход 448×448 и множитель ширины 0.75 по отдельности. Почему оценка может оказаться неверной?" }
+conv-speedup-estimate.key_points:
+  en:
+    - "Conv compute ∝ H·W: (448/640)² = 0.49 → ~19.6 ms if latency followed FLOPs"
+    - "Width α scales C_in and C_out: 0.75² ≈ 0.56 → ~22.5 ms; both together ≈ 0.28 → ~11 ms"
+    - "Wrong because: fixed costs (pre/post-processing, NMS, launch overhead), memory-bound layers, hardware prefers channel counts in multiples of 8/16"
+    - "Accuracy: a 32-px object becomes 22.4 px at 448; small objects suffer first"
+    - "Measure both on the device in a day before retraining"
+  ru:
+    - "Вычисления свёрток ∝ H·W: (448/640)² = 0.49 → ~19.6 мс, если бы latency следовала FLOPs"
+    - "Ширина α уменьшает и C_in, и C_out: 0.75² ≈ 0.56 → ~22.5 мс; вместе ≈ 0.28 → ~11 мс"
+    - "Неверно потому, что: фиксированные затраты (пред/постобработка, NMS, запуск ядер), слои, упёршиеся в память, железо любит число каналов, кратное 8/16"
+    - "Точность: объект в 32 пикселя станет 22.4 пикселя при 448; маленькие объекты страдают первыми"
+    - "Замерить оба варианта на устройстве за день, до переобучения"
+conv-speedup-estimate.answer:
+  en: |
+    **Resolution.** Conv compute is proportional to $H \cdot W$. $(448 / 640)^2 = 0.7^2 = 0.49$. If latency followed FLOPs: $40 \cdot 0.49 \approx 19.6$ ms. Just under the target.
+
+    **Width 0.75.** A width multiplier shrinks both $C_{in}$ and $C_{out}$, so compute scales roughly with $\alpha^2 = 0.5625$: $40 \cdot 0.5625 = 22.5$ ms. Not enough alone. Both together: $0.49 \cdot 0.5625 \approx 0.28$, so about 11 ms.
+
+    **Why the estimate may be wrong:**
+
+    - **Fixed costs don't shrink.** Pre-processing, NMS and kernel launches take the same time. If they are 8 ms of the 40, the resolution change gives about $8 + 32 \cdot 0.49 \approx 23.7$ ms, which misses the target.
+    - **Memory-bound layers** (depthwise, element-wise) do not scale with FLOPs.
+    - **Smaller maps use the hardware less well.** There is less parallel work per layer.
+    - **Channel counts matter.** NPUs and Tensor Cores like multiples of 8 or 16. A 0.75 multiplier can give awkward counts and slow kernels.
+
+    **Accuracy risk.** At 448 every object is 0.7× as big: a 32-pixel product becomes 22.4 pixels. Small objects suffer first.
+
+    **What I'd do:** export both variants with random weights and measure on the device in a day. Then retrain only the winner, and check small-object recall on a slice.
+  ru: |
+    **Разрешение.** Вычисления свёрток пропорциональны $H \cdot W$. $(448 / 640)^2 = 0.7^2 = 0.49$. Если бы latency следовала FLOPs: $40 \cdot 0.49 \approx 19.6$ мс. Чуть ниже цели.
+
+    **Ширина 0.75.** Множитель ширины уменьшает и $C_{in}$, и $C_{out}$, поэтому вычисления масштабируются примерно как $\alpha^2 = 0.5625$: $40 \cdot 0.5625 = 22.5$ мс. Одного этого мало. Оба вместе: $0.49 \cdot 0.5625 \approx 0.28$, то есть около 11 мс.
+
+    **Почему оценка может быть неверной:**
+
+    - **Фиксированные затраты не уменьшаются.** Предобработка, NMS и запуски ядер занимают то же время. Если из 40 мс на них приходится 8, смена разрешения даст около $8 + 32 \cdot 0.49 \approx 23.7$ мс — мимо цели.
+    - **Слои, упёршиеся в память** (depthwise, поэлементные), не масштабируются с FLOPs.
+    - **Маленькие карты хуже загружают железо.** На каждом слое меньше параллельной работы.
+    - **Число каналов важно.** NPU и Tensor Cores любят числа, кратные 8 или 16. Множитель 0.75 может дать неудобные числа и медленные ядра.
+
+    **Риск для точности.** При 448 каждый объект в 0.7 раза меньше: товар в 32 пикселя становится 22.4 пикселя. Маленькие объекты страдают первыми.
+
+    **Что бы я сделал:** экспортировал оба варианта со случайными весами и замерил на устройстве за день. Потом переобучил только победителя и проверил recall на маленьких объектах на отдельном срезе.
+conv-speedup-estimate.follow_ups:
+  en: ["Which would you try first, and why?", "How would distillation help keep accuracy at the smaller size?"]
+  ru: ["Что попробуете первым и почему?", "Как дистилляция поможет сохранить точность на меньшем размере?"]
