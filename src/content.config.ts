@@ -23,6 +23,8 @@ export const VIZ = [
   "BnTrainEval",
   "PatchifyExplorer",
   "PosEmbedSimilarity",
+  "ConvStepper",
+  "ReceptiveFieldExplorer",
 ] as const;
 
 export type Block =
