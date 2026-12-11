@@ -4,6 +4,8 @@
 
 **Prepare for ML engineer interviews in computer vision and LLMs at Mid, Senior and Lead depth.**
 
+### [▶ Open the site](https://romamartyanov.github.io/ml-interview-prep/)
+
 Interactive explainers · step-by-step visualisations · interview questions with model answers · numpy drills in the browser · spaced repetition · English and Russian
 
 ![Astro](https://img.shields.io/badge/Astro-5-BC52EE?logo=astro&logoColor=white)
