@@ -73,3 +73,16 @@ All text lives in the localization table under `src/i18n/`. Content files hold o
 5. Run `npm test && npm run i18n && npm run build`, then take screenshots in both languages, light and dark, at desktop and 375px width.
 
 To find vault notes for `vault.picks`, search `src/data/vault-index.json` by title or summary.
+
+## Deploying to GitHub Pages
+
+`.github/workflows/deploy.yml` builds and publishes the site on every push to `main`. One-time setup: repo **Settings → Pages → Source: GitHub Actions**.
+
+The workflow builds with `SITE_URL` and `SITE_BASE` (the site lives under `/ml-interview-prep/`) and `VAULT_LINKS=hide`. Locally both are unset and the site lives at `/`. To try the GitHub layout locally:
+
+```sh
+SITE_BASE=/ml-interview-prep npm run build
+SITE_BASE=/ml-interview-prep npx astro preview   # http://localhost:4321/ml-interview-prep/
+```
+
+In code, build links with `href(lang, path)` or `withBase(path)` from `src/i18n/locales.ts`, never with a bare `/…` path.

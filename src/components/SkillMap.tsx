@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fmt } from "../i18n/locales";
+import { fmt, href, type Locale } from "../i18n/locales";
 import { LEVELS, TRACKS, type Level, type Track } from "../lib/levels";
 import type { Labels } from "./Review";
 import { loadAll } from "../lib/progress";
@@ -48,7 +48,7 @@ export default function SkillMap({ rows, weak, t, labels, legendHtml, lang }: { 
                 <tr key={tr}><td colSpan={4} style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--muted)", paddingTop: 14 }}>{labels.track[tr]}</td></tr>,
                 ...rs.map((r) => (
                   <tr key={r.id}>
-                    <td><a href={`/${lang}/c/${r.id}/`}>{r.title}</a></td>
+                    <td><a href={href(lang as Locale, `/c/${r.id}/`)}>{r.title}</a></td>
                     {LEVELS.map((l) => cell(r.byLevel[l], l))}
                   </tr>
                 )),

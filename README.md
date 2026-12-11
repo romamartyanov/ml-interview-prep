@@ -12,6 +12,7 @@ Interactive explainers · step-by-step visualisations · interview questions wit
 ![Pyodide](https://img.shields.io/badge/Pyodide-numpy_in_the_browser-3776AB?logo=python&logoColor=white)
 ![Languages](https://img.shields.io/badge/languages-EN_%7C_RU-2ea44f)
 ![Static](https://img.shields.io/badge/backend-none_(static)-555)
+![License: MIT](https://img.shields.io/badge/license-MIT-yellow)
 
 <img src="docs/screenshots/home.png" alt="Home page: concept cards grouped by track, with the Mid / Senior / Lead depth dial in the header" width="900">
 
@@ -140,3 +141,7 @@ docs/            style guide, content workflow, agent briefs, developer notes
 ```
 
 Developer notes (checks, adding a concept, translations): [`docs/DEVELOPING.md`](docs/DEVELOPING.md). The required process for new topics: [`docs/CONTENT_WORKFLOW.md`](docs/CONTENT_WORKFLOW.md).
+
+## License
+
+[MIT](LICENSE)
