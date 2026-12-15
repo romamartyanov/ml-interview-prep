@@ -29,6 +29,8 @@ export const VIZ = [
   "SpeculativeStepper",
   "BitLayoutExplorer",
   "QuantizeRow",
+  "BlockExplorer",
+  "TransformerCostCalc",
 ] as const;
 
 export type Block =

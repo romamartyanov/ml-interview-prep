@@ -1,0 +1,722 @@
+# Text of the transformer concept page. Page structure: src/content/concepts/llm/transformer.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Writing rules: docs/STYLE.md (plain language, short sentences).
+
+title: { en: "The transformer", ru: "Трансформер (transformer)" }
+summary:
+  en: "The whole architecture around attention: embeddings, position, the block of attention + feed-forward with residuals and norms, the output head. What it costs, and what changed since 2017 to make it faster and cheaper."
+  ru: "Вся архитектура вокруг attention: эмбеддинги, позиции, блок из attention + feed-forward с residual и нормализацией, выходная голова. Сколько это стоит и что изменили с 2017 года, чтобы стало быстрее и дешевле."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A transformer turns a list of tokens into a list of vectors, improves those vectors step by step, and at the end predicts something for each position. In an LLM, that something is the next token.
+
+    The model has three parts:
+
+    1. **Embeddings.** Each token id becomes a vector of size $d$ (the *model width*), and position information is added.
+    2. **A stack of $N$ identical blocks.** Each block has two sub-layers:
+       - **attention**: each token looks at other tokens and takes what it needs from them. This is the only place where tokens exchange information;
+       - **feed-forward network (FFN)**: a small two-layer MLP that processes each token on its own.
+
+       Each sub-layer is wrapped in a **residual connection** (add the input back) and a **normalization**.
+    3. **Output head.** A linear layer turns each final vector into one score per vocabulary token.
+
+    An everyday picture: a team edits a document in rounds. In each round, everyone first reads the others' notes (attention). Then each person thinks alone (FFN). They write their conclusions as extra notes on their own page, without erasing it (residual). After $N$ rounds, each page holds everything needed to answer.
+
+    Why it won over RNNs: all tokens are processed **in parallel** during training, and any token can reach any other in **one step**. The price: attention compares every token with every other one, so its cost grows with the square of the context length.
+
+    Attention itself (Q, K, V, softmax, masks, heads) is on the [self-attention page](../self-attention/). This page is about everything around it.
+  ru: |
+    Трансформер превращает список токенов в список векторов, шаг за шагом улучшает эти векторы и в конце что-то предсказывает для каждой позиции. В LLM это «что-то» — следующий токен.
+
+    В модели три части:
+
+    1. **Эмбеддинги.** Каждый id токена превращается в вектор размера $d$ (*ширина модели*), и к нему добавляется информация о позиции.
+    2. **Стопка из $N$ одинаковых блоков.** В каждом блоке два подслоя:
+       - **attention**: каждый токен смотрит на другие токены и берёт у них то, что ему нужно. Это единственное место, где токены обмениваются информацией;
+       - **feed-forward сеть (FFN)**: маленький двухслойный MLP, который обрабатывает каждый токен по отдельности.
+
+       Каждый подслой обёрнут в **residual-связь** (прибавить вход обратно) и **нормализацию**.
+    3. **Выходная голова (output head).** Линейный слой превращает каждый финальный вектор в оценку для каждого токена словаря.
+
+    Бытовая картинка: команда правит документ по кругам. В каждом круге все сначала читают заметки остальных (attention). Потом каждый думает сам (FFN). Выводы каждый дописывает на свою страницу, ничего не стирая (residual). Через $N$ кругов на каждой странице есть всё, что нужно для ответа.
+
+    Почему он победил RNN: при обучении все токены обрабатываются **параллельно**, и любой токен достаёт до любого другого **за один шаг**. Цена: attention сравнивает каждый токен с каждым, поэтому его стоимость растёт как квадрат длины контекста.
+
+    Сам attention (Q, K, V, softmax, маски, головы) разобран на [странице про self-attention](../self-attention/). Эта страница — про всё, что вокруг него.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.pieces: { en: "The pieces, in order", ru: "Детали по порядку" }
+pieces.body:
+  en: |
+    **1. Tokens → embeddings.** A tokenizer turns text into integer ids. The embedding is a table of shape $V \times d$, where $V$ is the vocabulary size. Each id selects one row. For GPT-2 small, $V$ = 50,257 and $d$ = 768, so the table alone has 50,257 × 768 ≈ 38.6M parameters.
+
+    **2. Attention (3-line recap).** Each token makes a query, a key and a value. Its output is a weighted average of all values, with weights from softmax(query · keys / $\sqrt{d_k}$). In a decoder, a causal mask hides future tokens, and several heads do this in parallel on slices of the vector. Details: [self-attention](../self-attention/).
+
+    **3. Feed-forward network (FFN).** The same small MLP is applied to each token separately:
+
+    $$
+    \mathrm{FFN}(x) = W_2\,\phi(W_1 x)
+    $$
+
+    In words: widen the vector from $d$ to $d_\text{ff}$ (usually $4d$), apply a nonlinearity $\phi$, and project back to $d$. The 2017 model used ReLU. GPT-2 and BERT use GELU, a smooth version of ReLU. Modern LLMs use SwiGLU (see the Senior block below). Attention mixes information *between* tokens. The FFN processes it *within* each token. About two thirds of a block's parameters are in the FFN.
+
+    **4. Residual connection + normalization.** Each sub-layer adds its output to its input: $x \leftarrow x + \mathrm{SubLayer}(x)$. A normalization ([LayerNorm or RMSNorm](../../core/normalization/)) keeps the scale of the numbers under control. The residual connection gives gradients a direct path from the loss to the first layer, so deep stacks train. Where exactly the norm goes (before or after) matters a lot; see *pre-norm vs post-norm* below.
+
+    **5. The residual stream.** It helps to see the vector $x$ that flows through the model as a shared memory. Its size is $d$ per token, and it never changes shape. Every sub-layer *reads* from it (through a norm) and *writes* to it by adding. Nothing is overwritten. This is why blocks are easy to stack, and why you can study what each layer adds.
+
+    **6. Stack $N$ blocks.** The block keeps the shape $(n, d)$, so blocks go one after another. Each has its own weights. GPT-2 small has 12 blocks; Llama 2 7B has 32.
+
+    **7. Output head.** After the last block (and a final norm in pre-norm models), a $d \times V$ matrix gives $V$ scores (*logits*) per position. Softmax turns them into probabilities. Many models reuse the embedding table as this matrix (**weight tying**): the score of token $j$ is the dot product of the final vector with row $j$ of the embedding table. This saves $V \times d$ parameters: 38.6M in GPT-2 small, a third of the model. The 2017 model and GPT-2 tie; Llama 2 7B and Llama 3 8B do not.
+  ru: |
+    **1. Токены → эмбеддинги.** Токенизатор превращает текст в целые числа (id). Эмбеддинг — это таблица формы $V \times d$, где $V$ — размер словаря. Каждый id выбирает одну строку. У GPT-2 small $V$ = 50 257 и $d$ = 768, так что одна эта таблица — 50 257 × 768 ≈ 38,6M параметров.
+
+    **2. Attention (напоминание в 3 строки).** Каждый токен создаёт query, key и value. Его выход — взвешенное среднее всех values с весами softmax(query · keys / $\sqrt{d_k}$). В декодере каузальная маска (causal mask) прячет будущие токены, и несколько голов делают это параллельно на кусках вектора. Подробно: [self-attention](../self-attention/).
+
+    **3. Feed-forward сеть (FFN).** Один и тот же маленький MLP применяется к каждому токену отдельно:
+
+    $$
+    \mathrm{FFN}(x) = W_2\,\phi(W_1 x)
+    $$
+
+    Словами: расширить вектор с $d$ до $d_\text{ff}$ (обычно $4d$), применить нелинейность $\phi$ и спроецировать обратно в $d$. В модели 2017 года была ReLU. В GPT-2 и BERT — GELU, гладкая версия ReLU. В современных LLM — SwiGLU (см. блок Senior ниже). Attention смешивает информацию *между* токенами. FFN обрабатывает её *внутри* каждого токена. Примерно две трети параметров блока — в FFN.
+
+    **4. Residual-связь + нормализация.** Каждый подслой прибавляет свой выход к своему входу: $x \leftarrow x + \mathrm{SubLayer}(x)$. Нормализация ([LayerNorm или RMSNorm](../../core/normalization/)) держит масштаб чисел под контролем. Residual-связь даёт градиентам прямой путь от loss к первому слою, поэтому глубокие стопки обучаются. Где именно стоит нормализация (до или после), очень важно; см. *pre-norm и post-norm* ниже.
+
+    **5. Residual stream.** Вектор $x$, который течёт через модель, удобно представлять как общую память. Его размер — $d$ на токен, и форма никогда не меняется. Каждый подслой *читает* из него (через нормализацию) и *пишет* в него прибавлением. Ничего не перезаписывается. Поэтому блоки легко ставить друг на друга и можно изучать, что добавляет каждый слой.
+
+    **6. Стопка из $N$ блоков.** Блок сохраняет форму $(n, d)$, поэтому блоки идут один за другим. У каждого свои веса. В GPT-2 small 12 блоков, в Llama 2 7B — 32.
+
+    **7. Выходная голова.** После последнего блока (и финальной нормализации в pre-norm моделях) матрица $d \times V$ даёт $V$ оценок (*логитов*) на каждую позицию. Softmax превращает их в вероятности. Многие модели используют таблицу эмбеддингов как эту матрицу (**weight tying**, связанные веса): оценка токена $j$ — скалярное произведение финального вектора на строку $j$ таблицы эмбеддингов. Это экономит $V \times d$ параметров: 38,6M в GPT-2 small, треть модели. Модель 2017 года и GPT-2 связывают веса; Llama 2 7B и Llama 3 8B — нет.
+
+h.position: { en: "Why position information is needed", ru: "Зачем нужна информация о позиции" }
+position.body:
+  en: |
+    Attention alone is **order-blind**. It compares every token with every other token, but nothing in the formula says which token came first. Shuffle the input tokens, and the outputs are shuffled the same way, with the same values. So "dog bites man" and "man bites dog" would look alike. (A causal mask leaks a little order information, but every mainstream model still adds position explicitly.)
+
+    Three common ways to add it:
+
+    - **Sinusoidal (2017).** Add a fixed vector to each embedding, built from sine and cosine waves of different frequencies: $PE_{(p,\,2i)} = \sin(p / 10000^{2i/d})$, $PE_{(p,\,2i+1)} = \cos(p / 10000^{2i/d})$. No parameters. In words: each pair of dimensions is a clock that ticks at its own speed, so together they encode the position $p$.
+    - **Learned absolute.** A trained table with one vector per position, added to the embedding (BERT, GPT-2). Simple, but the model knows nothing about positions beyond the table size (512 in BERT, 1,024 in GPT-2).
+    - **RoPE, rotary position embedding** (Llama, Mistral, Qwen and most current LLMs). Nothing is added to the embeddings. Instead, inside every attention layer, each query and key is **rotated** by an angle proportional to its position. The dot product of two rotated vectors then depends only on the **distance** between the positions. So the model sees relative positions, which generalise better. RoPE has no parameters and works with the KV cache. The Senior block below covers how to stretch it to longer contexts.
+  ru: |
+    Сам по себе attention **не видит порядка**. Он сравнивает каждый токен с каждым, но в формуле ничего не говорит, какой токен был первым. Перемешайте входные токены — выходы перемешаются так же, с теми же значениями. Значит, «собака кусает человека» и «человек кусает собаку» выглядели бы одинаково. (Каузальная маска немного выдаёт порядок, но все основные модели всё равно добавляют позицию явно.)
+
+    Три распространённых способа:
+
+    - **Синусоидальный (sinusoidal, 2017).** К каждому эмбеддингу прибавляется фиксированный вектор из синусов и косинусов разных частот: $PE_{(p,\,2i)} = \sin(p / 10000^{2i/d})$, $PE_{(p,\,2i+1)} = \cos(p / 10000^{2i/d})$. Параметров нет. Словами: каждая пара измерений — это часы со своей скоростью, и вместе они кодируют позицию $p$.
+    - **Обученные абсолютные (learned absolute).** Обучаемая таблица, по вектору на позицию, прибавляется к эмбеддингу (BERT, GPT-2). Просто, но о позициях дальше размера таблицы модель ничего не знает (512 у BERT, 1 024 у GPT-2).
+    - **RoPE, rotary position embedding** (Llama, Mistral, Qwen и большинство современных LLM). К эмбеддингам ничего не прибавляют. Вместо этого внутри каждого слоя attention каждый query и key **поворачивается** на угол, пропорциональный его позиции. Тогда скалярное произведение двух повёрнутых векторов зависит только от **расстояния** между позициями. Модель видит относительные позиции, а они лучше обобщаются. У RoPE нет параметров, и он работает с KV cache. Как растянуть его на более длинный контекст — в блоке Senior ниже.
+
+h.families: { en: "Encoder, decoder, or both", ru: "Энкодер, декодер или оба" }
+families.body:
+  en: |
+    The same block is used in three layouts. They differ in the attention mask and in what the model is trained to do.
+
+    <div class="table-wrap">
+
+    | Layout | Attention | Trained to | Examples | Good for |
+    |---|---|---|---|---|
+    | **Encoder-only** | bidirectional: every token sees every token | fill in masked tokens (masked language modelling) | BERT, RoBERTa; [ViT](../../cv/vit-patching/) for images | classification, tagging, embeddings for search |
+    | **Decoder-only** | causal: a token sees only earlier tokens | predict the next token | GPT family, Llama, Mistral, Qwen | text generation, chat, code; any task phrased as a prompt |
+    | **Encoder-decoder** | encoder bidirectional; decoder causal + **cross-attention** to the encoder | map an input sequence to an output sequence | the 2017 translation model, T5, Whisper | translation, summarisation, speech-to-text |
+
+    </div>
+
+    **Cross-attention** is the link in an encoder-decoder. Its queries come from the decoder, and its keys and values come from the encoder's output. So each decoder layer has three sub-layers: causal self-attention, cross-attention and the FFN.
+
+    The 2017 model ("Attention Is All You Need") was an encoder-decoder for translation: 6 encoder and 6 decoder layers, $d$ = 512, 8 heads, $d_\text{ff}$ = 2,048. Today most LLMs are **decoder-only**. One reason: one simple objective (next token) works on any text, scales well, and any task can be written as a prompt. Generation with a KV cache is also simple. Encoders are still the usual choice for embeddings and classification. Transformers also run [diffusion models](../../gen/dit-flow-matching/) for images and video.
+  ru: |
+    Один и тот же блок используют в трёх схемах. Они различаются маской attention и тем, чему модель учится.
+
+    <div class="table-wrap">
+
+    | Схема | Attention | Учится | Примеры | Для чего |
+    |---|---|---|---|---|
+    | **Encoder-only** | двунаправленный: каждый токен видит все | восстанавливать скрытые токены (masked language modelling) | BERT, RoBERTa; [ViT](../../cv/vit-patching/) для картинок | классификация, разметка токенов, эмбеддинги для поиска |
+    | **Decoder-only** | каузальный: токен видит только предыдущие | предсказывать следующий токен | семейство GPT, Llama, Mistral, Qwen | генерация текста, чат, код; любая задача в виде промпта |
+    | **Encoder-decoder** | энкодер двунаправленный; декодер каузальный + **cross-attention** к энкодеру | переводить одну последовательность в другую | модель 2017 года для перевода, T5, Whisper | перевод, суммаризация, речь в текст |
+
+    </div>
+
+    **Cross-attention** связывает энкодер и декодер. Его queries приходят из декодера, а keys и values — из выхода энкодера. Поэтому в каждом слое декодера три подслоя: каузальный self-attention, cross-attention и FFN.
+
+    Модель 2017 года («Attention Is All You Need») была encoder-decoder для перевода: 6 слоёв энкодера и 6 слоёв декодера, $d$ = 512, 8 голов, $d_\text{ff}$ = 2 048. Сегодня большинство LLM — **decoder-only**. Одна из причин: одна простая цель (следующий токен) работает на любом тексте, хорошо масштабируется, а любую задачу можно записать как промпт. Генерация с KV cache тоже простая. Для эмбеддингов и классификации по-прежнему обычно берут энкодеры. Трансформеры также работают внутри [диффузионных моделей](../../gen/dit-flow-matching/) для картинок и видео.
+
+h.train: { en: "Training vs inference", ru: "Обучение и инференс" }
+train.body:
+  en: |
+    A decoder-only LLM is trained and used in different ways. Interviewers check that you know both.
+
+    **Training: all positions at once.** Take a text of $n + 1$ tokens. Feed the first $n$, and ask position $i$ to predict token $i + 1$. The causal mask makes sure position $i$ sees only tokens $0 \dots i$, so it cannot copy the answer. One forward pass gives $n$ predictions in parallel. The loss is the average cross-entropy over them. This is called *teacher forcing*: each position gets the true previous tokens, not the model's own guesses.
+
+    **Inference: one token at a time** (*autoregressive* generation).
+
+    1. **Prefill:** run the whole prompt in one pass, like training. Keep the keys and values of every layer in the [KV cache](../kv-cache/).
+    2. **Decode:** take the logits of the last position, pick a token with a [decoding rule](../decoding/) (greedy, temperature, top-p…), append it, and run one more pass for just that token. Repeat.
+
+    Why generation cannot be parallel like training: token $t + 1$ depends on which token the model chose at step $t$, and that is not known in advance. So a 500-token answer needs 500 sequential passes. This is the main reason LLM serving is slow and why so much work goes into [inference optimization](../inference-optimization/).
+
+    Encoder-only models like BERT are trained differently: hide about 15% of tokens and predict them from both sides. They do not generate text.
+  ru: |
+    Decoder-only LLM обучают и используют по-разному. На интервью проверяют, что вы знаете оба режима.
+
+    **Обучение: все позиции сразу.** Берём текст из $n + 1$ токенов. Подаём первые $n$ и просим позицию $i$ предсказать токен $i + 1$. Каузальная маска гарантирует, что позиция $i$ видит только токены $0 \dots i$ и не может списать ответ. Один прямой проход даёт $n$ предсказаний параллельно. Loss — средняя cross-entropy по ним. Это называется *teacher forcing*: каждая позиция получает настоящие предыдущие токены, а не догадки модели.
+
+    **Инференс: по одному токену** (*авторегрессионная* генерация).
+
+    1. **Prefill:** весь промпт проходит за один проход, как при обучении. Keys и values каждого слоя сохраняются в [KV cache](../kv-cache/).
+    2. **Decode:** берём логиты последней позиции, выбираем токен [правилом декодирования](../decoding/) (greedy, temperature, top-p…), дописываем его и делаем ещё один проход только для него. Повторяем.
+
+    Почему генерацию нельзя распараллелить, как обучение: токен $t + 1$ зависит от того, какой токен модель выбрала на шаге $t$, а это заранее неизвестно. Поэтому ответ из 500 токенов — это 500 последовательных проходов. Это главная причина, почему сервинг LLM медленный и почему столько работы уходит в [оптимизацию инференса](../inference-optimization/).
+
+    Encoder-only модели вроде BERT обучают иначе: прячут около 15% токенов и предсказывают их по контексту с обеих сторон. Текст они не генерируют.
+
+h.math: { en: "Parameters and FLOPs, with numbers", ru: "Параметры и FLOPs в цифрах" }
+math.body:
+  en: |
+    **Parameters per block ≈ 12·d².** Count the weight matrices of one block (ignore biases and norms, they are tiny):
+
+    - attention: $W_Q, W_K, W_V, W_O$, each $d \times d$ → $4d^2$;
+    - FFN with $d_\text{ff} = 4d$: $W_1$ is $d \times 4d$ and $W_2$ is $4d \times d$ → $8d^2$.
+
+    $$
+    N \approx 12\,L\,d^2 + V d \;(+\,V d \text{ if the head is not tied})
+    $$
+
+    In words: 12 times the number of layers times the width squared, plus the embedding table.
+
+    **Worked example 1: GPT-2 small** ($L$ = 12, $d$ = 768, $V$ = 50,257, 1,024 positions, tied head).
+
+    - One block: 12 × 768² = 7,077,888. With biases and LayerNorms: 7,087,872.
+    - 12 blocks: 12 × 7,087,872 = 85.05M.
+    - Token embeddings 50,257 × 768 = 38.60M; position table 1,024 × 768 = 0.79M.
+    - Total: 85.05 + 38.60 + 0.79 + a final LayerNorm ≈ **124.4M**. That is the "124M" GPT-2. A third of it is the embedding table.
+
+    **Worked example 2: Llama 2 7B** ($L$ = 32, $d$ = 4,096, SwiGLU FFN with $d_\text{ff}$ = 11,008, $V$ = 32,000, separate head, no biases).
+
+    - Attention: 4 × 4,096² = 67.1M. FFN: 3 × 4,096 × 11,008 = 135.3M. Per block: 202.4M ≈ 12.06·d².
+    - 32 blocks: 6.48B. Embeddings + head: 2 × 32,000 × 4,096 = 0.26B.
+    - Total ≈ **6.74B**, the published size.
+
+    Sanity check on a big model: GPT-3 has $L$ = 96 and $d$ = 12,288. 12 × 96 × 12,288² ≈ 174B, close to the reported 175B.
+
+    **FLOPs per token ≈ 2N forward, 6N training.** Multiplying a vector by a $d_\text{in} \times d_\text{out}$ matrix takes $d_\text{in} \cdot d_\text{out}$ multiply-adds, which is 2 FLOPs per weight. So the forward pass costs about **2N FLOPs per token**. The backward pass costs about twice the forward (gradients for activations and for weights). So training costs about **6N FLOPs per token**, and a whole run costs $C \approx 6ND$ for $D$ training tokens. For Llama 2 7B: forward ≈ 2 × 6.7B ≈ 13.5 GFLOPs per token.
+
+    **Where the compute goes: $O(n\,d^2)$ vs $O(n^2 d)$.** For one layer and a sequence of $n$ tokens:
+
+    - projections and FFN: 2 FLOPs × $12d^2$ weights × $n$ tokens = $24\,n\,d^2$. Linear in $n$.
+    - attention scores $QK^\top$ and the weighted sum $AV$: $2n^2 d$ each, $4\,n^2 d$ together. Quadratic in $n$.
+
+    They are equal when $4n^2 d = 24 n d^2$, so at **$n = 6d$**. A causal mask lets fast kernels skip about half of the score table, which moves the point to roughly $12d$. Below it, the weight matmuls dominate; above it, attention does.
+
+    - GPT-2 small: $6d$ = 4,608 tokens, more than its 1,024-token context. Attention is a small share.
+    - A $d$ = 4,096 model (7B class): $6d$ = 24,576 tokens. At 4k context attention is about 14% of the FLOPs for a new token; at 128k it is over 80%.
+
+    This counts FLOPs only. The memory problem of the $n \times n$ table is separate, and FlashAttention solves it (see the [self-attention page](../self-attention/)). Try both in the calculator below.
+  ru: |
+    **Параметры на блок ≈ 12·d².** Посчитаем матрицы весов одного блока (bias и нормализации не считаем, они крошечные):
+
+    - attention: $W_Q, W_K, W_V, W_O$, каждая $d \times d$ → $4d^2$;
+    - FFN с $d_\text{ff} = 4d$: $W_1$ размера $d \times 4d$ и $W_2$ размера $4d \times d$ → $8d^2$.
+
+    $$
+    N \approx 12\,L\,d^2 + V d \;(+\,V d \text{ if the head is not tied})
+    $$
+
+    Словами: 12, умножить на число слоёв и на квадрат ширины, плюс таблица эмбеддингов (и ещё $Vd$, если голова не связана с эмбеддингом).
+
+    **Пример 1: GPT-2 small** ($L$ = 12, $d$ = 768, $V$ = 50 257, 1 024 позиции, связанная голова).
+
+    - Один блок: 12 × 768² = 7 077 888. С bias и LayerNorm: 7 087 872.
+    - 12 блоков: 12 × 7 087 872 = 85,05M.
+    - Эмбеддинги токенов 50 257 × 768 = 38,60M; таблица позиций 1 024 × 768 = 0,79M.
+    - Итого: 85,05 + 38,60 + 0,79 + финальный LayerNorm ≈ **124,4M**. Это и есть GPT-2 «на 124M». Треть модели — таблица эмбеддингов.
+
+    **Пример 2: Llama 2 7B** ($L$ = 32, $d$ = 4 096, FFN со SwiGLU и $d_\text{ff}$ = 11 008, $V$ = 32 000, отдельная голова, без bias).
+
+    - Attention: 4 × 4 096² = 67,1M. FFN: 3 × 4 096 × 11 008 = 135,3M. На блок: 202,4M ≈ 12,06·d².
+    - 32 блока: 6,48B. Эмбеддинги + голова: 2 × 32 000 × 4 096 = 0,26B.
+    - Итого ≈ **6,74B**, как в публикации.
+
+    Проверка на большой модели: у GPT-3 $L$ = 96 и $d$ = 12 288. 12 × 96 × 12 288² ≈ 174B — близко к заявленным 175B.
+
+    **FLOPs на токен ≈ 2N на прямом проходе, 6N при обучении.** Умножение вектора на матрицу $d_\text{in} \times d_\text{out}$ — это $d_\text{in} \cdot d_\text{out}$ умножений-сложений, то есть 2 FLOPs на вес. Поэтому прямой проход стоит около **2N FLOPs на токен**. Обратный проход стоит примерно вдвое больше прямого (градиенты по активациям и по весам). Значит, обучение стоит около **6N FLOPs на токен**, а весь запуск — $C \approx 6ND$, где $D$ — число обучающих токенов. Для Llama 2 7B: прямой проход ≈ 2 × 6,7B ≈ 13,5 GFLOPs на токен.
+
+    **Куда уходят вычисления: $O(n\,d^2)$ против $O(n^2 d)$.** Для одного слоя и последовательности из $n$ токенов:
+
+    - проекции и FFN: 2 FLOPs × $12d^2$ весов × $n$ токенов = $24\,n\,d^2$. Линейно по $n$.
+    - оценки attention $QK^\top$ и взвешенная сумма $AV$: по $2n^2 d$, вместе $4\,n^2 d$. Квадратично по $n$.
+
+    Они равны, когда $4n^2 d = 24 n d^2$, то есть при **$n = 6d$**. Каузальная маска позволяет быстрым ядрам пропускать примерно половину таблицы оценок, и точка сдвигается примерно к $12d$. Ниже неё доминируют умножения на веса, выше — attention.
+
+    - GPT-2 small: $6d$ = 4 608 токенов, больше его контекста в 1 024. Доля attention маленькая.
+    - Модель с $d$ = 4 096 (класс 7B): $6d$ = 24 576 токенов. При контексте 4k attention — около 14% FLOPs на новый токен, при 128k — больше 80%.
+
+    Здесь считаются только FLOPs. Проблема памяти под таблицу $n \times n$ — отдельная, и её решает FlashAttention (см. [страницу про self-attention](../self-attention/)). Попробуйте оба эффекта в калькуляторе ниже.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    A GPT-2-style decoder in PyTorch: pre-norm, GELU FFN, learned positions, tied head.
+
+    ```python
+    import torch, torch.nn as nn, torch.nn.functional as F
+
+    class Block(nn.Module):
+        def __init__(self, d, n_heads):
+            super().__init__()
+            self.h = n_heads
+            self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+            self.qkv = nn.Linear(d, 3 * d)               # W_Q, W_K, W_V in one matrix
+            self.proj = nn.Linear(d, d)                  # W_O
+            self.ffn = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+
+        def attn(self, x):                               # x: (B, n, d)
+            B, n, d = x.shape
+            q, k, v = self.qkv(x).split(d, dim=-1)
+            q, k, v = (t.view(B, n, self.h, -1).transpose(1, 2) for t in (q, k, v))  # (B, h, n, d_h)
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            return self.proj(y.transpose(1, 2).reshape(B, n, d))
+
+        def forward(self, x):
+            x = x + self.attn(self.ln1(x))               # pre-norm: normalise the branch input,
+            x = x + self.ffn(self.ln2(x))                # the residual stream itself is left alone
+            return x
+
+    class GPT(nn.Module):
+        def __init__(self, vocab, d, n_heads, n_layers, max_len):
+            super().__init__()
+            self.tok = nn.Embedding(vocab, d)
+            self.pos = nn.Embedding(max_len, d)          # learned positions; Llama uses RoPE instead
+            self.blocks = nn.ModuleList(Block(d, n_heads) for _ in range(n_layers))
+            self.ln_f = nn.LayerNorm(d)                  # final norm, needed with pre-norm
+            self.head = nn.Linear(d, vocab, bias=False)
+            self.head.weight = self.tok.weight           # weight tying
+
+        def forward(self, ids):                          # ids: (B, n)
+            x = self.tok(ids) + self.pos(torch.arange(ids.size(1), device=ids.device))
+            for block in self.blocks:
+                x = block(x)
+            return self.head(self.ln_f(x))               # logits: (B, n, vocab)
+
+    # training step: position i predicts token i + 1
+    logits = model(ids[:, :-1])
+    loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), ids[:, 1:].reshape(-1))
+    ```
+
+    Things to notice:
+
+    - The labels are the inputs **shifted by one**. Forgetting the shift, or the causal mask, gives a near-zero training loss and a model that cannot generate.
+    - With `GPT(50257, 768, 12, 12, 1024)` this has 124.4M parameters, the same as GPT-2 small.
+    - PyTorch's ready-made `nn.TransformerEncoderLayer` is **post-norm with ReLU** by default (`norm_first=False`, `activation="relu"`). Pass `norm_first=True` for pre-norm.
+  ru: |
+    Декодер в стиле GPT-2 на PyTorch: pre-norm, FFN с GELU, обученные позиции, связанная голова.
+
+    ```python
+    import torch, torch.nn as nn, torch.nn.functional as F
+
+    class Block(nn.Module):
+        def __init__(self, d, n_heads):
+            super().__init__()
+            self.h = n_heads
+            self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+            self.qkv = nn.Linear(d, 3 * d)               # W_Q, W_K, W_V одной матрицей
+            self.proj = nn.Linear(d, d)                  # W_O
+            self.ffn = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+
+        def attn(self, x):                               # x: (B, n, d)
+            B, n, d = x.shape
+            q, k, v = self.qkv(x).split(d, dim=-1)
+            q, k, v = (t.view(B, n, self.h, -1).transpose(1, 2) for t in (q, k, v))  # (B, h, n, d_h)
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            return self.proj(y.transpose(1, 2).reshape(B, n, d))
+
+        def forward(self, x):
+            x = x + self.attn(self.ln1(x))               # pre-norm: нормализуем вход ветки,
+            x = x + self.ffn(self.ln2(x))                # а сам residual stream не трогаем
+            return x
+
+    class GPT(nn.Module):
+        def __init__(self, vocab, d, n_heads, n_layers, max_len):
+            super().__init__()
+            self.tok = nn.Embedding(vocab, d)
+            self.pos = nn.Embedding(max_len, d)          # обученные позиции; в Llama вместо них RoPE
+            self.blocks = nn.ModuleList(Block(d, n_heads) for _ in range(n_layers))
+            self.ln_f = nn.LayerNorm(d)                  # финальная нормализация, нужна при pre-norm
+            self.head = nn.Linear(d, vocab, bias=False)
+            self.head.weight = self.tok.weight           # weight tying
+
+        def forward(self, ids):                          # ids: (B, n)
+            x = self.tok(ids) + self.pos(torch.arange(ids.size(1), device=ids.device))
+            for block in self.blocks:
+                x = block(x)
+            return self.head(self.ln_f(x))               # логиты: (B, n, vocab)
+
+    # шаг обучения: позиция i предсказывает токен i + 1
+    logits = model(ids[:, :-1])
+    loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), ids[:, 1:].reshape(-1))
+    ```
+
+    На что обратить внимание:
+
+    - Метки — это входы, **сдвинутые на один**. Если забыть сдвиг или каузальную маску, loss на обучении будет почти нулевым, а генерировать модель не сможет.
+    - С `GPT(50257, 768, 12, 12, 1024)` здесь 124,4M параметров, как у GPT-2 small.
+    - Готовый `nn.TransformerEncoderLayer` в PyTorch по умолчанию — **post-norm с ReLU** (`norm_first=False`, `activation="relu"`). Для pre-norm передайте `norm_first=True`.
+
+h.modern: { en: "From the 2017 block to a modern LLM block", ru: "От блока 2017 года к блоку современной LLM" }
+modern.intro:
+  en: |
+    The block in today's LLMs is close to the 2017 one, with a few small changes. Each change makes training more stable or the model cheaper. A typical modern block (Llama-style) is: pre-norm with RMSNorm, RoPE, grouped-query attention, a SwiGLU FFN, and no biases.
+  ru: |
+    Блок современных LLM близок к блоку 2017 года, но с несколькими небольшими изменениями. Каждое делает обучение стабильнее или модель дешевле. Типичный современный блок (как в Llama): pre-norm с RMSNorm, RoPE, grouped-query attention, FFN со SwiGLU и без bias.
+modern.teaser: { en: "pre-norm vs post-norm, RMSNorm, SwiGLU (and why 8/3·d), no biases, tied embeddings, the comparison table", ru: "pre-norm vs post-norm, RMSNorm, SwiGLU (и почему 8/3·d), без bias, связанные эмбеддинги, сравнительная таблица" }
+modern.body:
+  en: |
+    An interviewer will ask *why* each change was made, not only *what* changed.
+
+    **Post-norm (2017) vs pre-norm.**
+
+    - Post-norm: $x \leftarrow \mathrm{Norm}(x + F(x))$. The norm sits on the residual stream itself.
+    - Pre-norm: $x \leftarrow x + F(\mathrm{Norm}(x))$. Only the branch input is normalised. The stream is a clean sum of all sub-layer outputs, and a final norm sits before the head.
+
+    Why pre-norm trains more stably: in post-norm, every gradient that flows back through the stream passes through a norm in every layer. Xiong et al. (2020) showed that at initialisation post-norm has large gradients near the output layers. So it needs a learning-rate warm-up, and deep stacks often diverge. In pre-norm, the identity path from the loss to the first layer is untouched, gradients are well-behaved, and warm-up becomes much less critical. GPT-2 already moved to pre-norm. The cost: in pre-norm the stream keeps growing with depth, and late layers add relatively little. Some work reports slightly better final quality for well-tuned post-norm. That is why there are hybrids such as DeepNorm or extra norms around sub-layers. For a new model, pre-norm is the safe default.
+
+    **RMSNorm instead of LayerNorm.** RMSNorm divides by the root mean square, $x / \sqrt{\mathrm{mean}(x^2) + \varepsilon} \cdot \gamma$. It does not subtract the mean and has no bias. It is a bit cheaper and works as well in practice. Llama, Mistral and Gemma use it; T5 used an equivalent form. Details: [normalization](../../core/normalization/).
+
+    **SwiGLU FFN.** Instead of $W_2\,\mathrm{GELU}(W_1 x)$, use a gated unit (Shazeer, 2020):
+
+    $$
+    \mathrm{FFN}(x) = W_\text{down}\big(\mathrm{SiLU}(W_\text{gate}\,x) \odot W_\text{up}\,x\big)
+    $$
+
+    In words: two projections up, one passed through SiLU, multiplied element by element, then one projection down. The gate lets each hidden unit decide how much passes. In Shazeer's experiments it gave better quality for the same parameters and compute.
+
+    **Why the hidden size is about 8/3·d.** SwiGLU has **three** matrices instead of two. To keep the FFN at $8d^2$ parameters: $3 \cdot d \cdot d_\text{ff} = 8d^2$, so $d_\text{ff} = \tfrac{8}{3}d$. Llama rounds this up to a multiple of 256: for $d$ = 4,096, $\tfrac{8}{3} \times 4096 \approx 10{,}923 \to$ **11,008**. Later models choose $d_\text{ff}$ more freely (Llama 3 8B uses 14,336 = 3.5·d).
+
+    **No biases.** PaLM removed biases from the dense layers and norms and reported better training stability at large scale. Llama has no biases either. The parameter saving is tiny; stability is the reason.
+
+    **Tied embeddings.** Sharing the input embedding and the output head saves $V \cdot d$ parameters. For small models with big vocabularies this is a large share: in a $d$ = 2,048 model with a 128k vocabulary, one table is 128,256 × 2,048 ≈ 263M parameters. For large models the share is small, and many large models keep a separate head.
+
+    <div class="table-wrap">
+
+    | Part | 2017 Transformer (base) | GPT-2 (2019) | Llama-style (2023+) |
+    |---|---|---|---|
+    | Layout | encoder-decoder | decoder-only | decoder-only |
+    | Norm | LayerNorm, post-norm | LayerNorm, pre-norm + final norm | RMSNorm, pre-norm + final norm |
+    | Position | sinusoidal, added to embeddings | learned table, added | RoPE on q and k in every layer |
+    | FFN | ReLU, $4d$ | GELU, $4d$ | SwiGLU, about $\tfrac{8}{3}d$ or more |
+    | Attention | multi-head (MHA) | MHA | GQA (Llama 2 70B, all Llama 3); MHA in Llama 2 7B |
+    | Biases | yes | yes | none |
+    | Output head | tied to the embeddings | tied | separate in Llama 2 7B and Llama 3 8B |
+
+    </div>
+
+    **MHA → MQA → GQA.** In multi-query attention (MQA) all query heads share one key head and one value head. In grouped-query attention (GQA) groups of query heads share one K/V head, for example 32 query heads and 8 KV heads in Llama 3 8B. This makes the [KV cache](../kv-cache/) 4× smaller than MHA and decoding faster, with quality close to MHA. GQA does not reduce the attention-score FLOPs: every query head still scores every key. The full comparison, including MLA, is on the [self-attention page](../self-attention/#variants).
+  ru: |
+    Интервьюер спросит, *зачем* сделано каждое изменение, а не только *что* изменилось.
+
+    **Post-norm (2017) и pre-norm.**
+
+    - Post-norm: $x \leftarrow \mathrm{Norm}(x + F(x))$. Нормализация стоит прямо на residual stream.
+    - Pre-norm: $x \leftarrow x + F(\mathrm{Norm}(x))$. Нормализуется только вход ветки. Stream — чистая сумма выходов всех подслоёв, а перед головой стоит финальная нормализация.
+
+    Почему pre-norm обучается стабильнее: в post-norm каждый градиент, который идёт назад по stream, проходит через нормализацию в каждом слое. Xiong и др. (2020) показали, что при инициализации у post-norm большие градиенты у слоёв рядом с выходом. Поэтому ему нужен прогрев (warm-up) learning rate, и глубокие стопки часто расходятся. В pre-norm прямой путь от loss до первого слоя не тронут, градиенты ведут себя хорошо, и warm-up становится гораздо менее критичным. GPT-2 уже перешла на pre-norm. Цена: в pre-norm stream растёт с глубиной, и поздние слои добавляют относительно мало. Некоторые работы сообщают, что хорошо настроенный post-norm даёт чуть лучшее итоговое качество. Поэтому есть гибриды, например DeepNorm или дополнительные нормализации вокруг подслоёв. Для новой модели pre-norm — безопасный выбор по умолчанию.
+
+    **RMSNorm вместо LayerNorm.** RMSNorm делит на среднеквадратичное значение: $x / \sqrt{\mathrm{mean}(x^2) + \varepsilon} \cdot \gamma$. Среднее не вычитается, bias нет. Это немного дешевле и на практике работает не хуже. Его используют Llama, Mistral и Gemma; в T5 была равносильная форма. Подробнее: [нормализация](../../core/normalization/).
+
+    **FFN со SwiGLU.** Вместо $W_2\,\mathrm{GELU}(W_1 x)$ используется блок с затвором (gated unit, Shazeer, 2020):
+
+    $$
+    \mathrm{FFN}(x) = W_\text{down}\big(\mathrm{SiLU}(W_\text{gate}\,x) \odot W_\text{up}\,x\big)
+    $$
+
+    Словами: две проекции вверх, одна проходит через SiLU, они поэлементно перемножаются, потом одна проекция вниз. Затвор позволяет каждому скрытому нейрону решать, сколько пропустить. В экспериментах Shazeer это дало лучшее качество при тех же параметрах и вычислениях.
+
+    **Почему скрытый размер около 8/3·d.** В SwiGLU **три** матрицы вместо двух. Чтобы в FFN осталось $8d^2$ параметров: $3 \cdot d \cdot d_\text{ff} = 8d^2$, значит $d_\text{ff} = \tfrac{8}{3}d$. Llama округляет вверх до числа, кратного 256: для $d$ = 4 096 получается $\tfrac{8}{3} \times 4096 \approx 10\,923 \to$ **11 008**. Более поздние модели выбирают $d_\text{ff}$ свободнее (у Llama 3 8B — 14 336 = 3,5·d).
+
+    **Без bias.** В PaLM убрали bias из полносвязных слоёв и нормализаций и сообщили о более стабильном обучении на большом масштабе. В Llama bias тоже нет. Экономия параметров крошечная; причина — стабильность.
+
+    **Связанные эмбеддинги.** Общая матрица для входного эмбеддинга и выходной головы экономит $V \cdot d$ параметров. Для маленьких моделей с большим словарём это большая доля: в модели с $d$ = 2 048 и словарём 128k одна таблица — 128 256 × 2 048 ≈ 263M параметров. У больших моделей эта доля мала, и многие большие модели держат голову отдельно.
+
+    <div class="table-wrap">
+
+    | Часть | Transformer 2017 (base) | GPT-2 (2019) | Как в Llama (2023+) |
+    |---|---|---|---|
+    | Схема | encoder-decoder | decoder-only | decoder-only |
+    | Нормализация | LayerNorm, post-norm | LayerNorm, pre-norm + финальная | RMSNorm, pre-norm + финальная |
+    | Позиция | синусоиды, прибавляются к эмбеддингам | обученная таблица, прибавляется | RoPE для q и k в каждом слое |
+    | FFN | ReLU, $4d$ | GELU, $4d$ | SwiGLU, около $\tfrac{8}{3}d$ или больше |
+    | Attention | multi-head (MHA) | MHA | GQA (Llama 2 70B, все Llama 3); MHA в Llama 2 7B |
+    | Bias | есть | есть | нет |
+    | Выходная голова | связана с эмбеддингами | связана | отдельная в Llama 2 7B и Llama 3 8B |
+
+    </div>
+
+    **MHA → MQA → GQA.** В multi-query attention (MQA) все query-головы делят одну голову ключей и одну голову значений. В grouped-query attention (GQA) группы query-голов делят одну K/V-голову: например, 32 query-головы и 8 KV-голов в Llama 3 8B. Это делает [KV cache](../kv-cache/) в 4 раза меньше, чем при MHA, и ускоряет decode, а качество близко к MHA. FLOPs на оценки attention GQA не уменьшает: каждая query-голова всё равно сравнивается с каждым ключом. Полное сравнение, включая MLA, — на [странице про self-attention](../self-attention/#variants).
+
+h.rope: { en: "RoPE and longer context", ru: "RoPE и длинный контекст" }
+rope.teaser: { en: "how RoPE encodes relative position, and how position interpolation, NTK scaling and YaRN stretch it", ru: "как RoPE кодирует относительную позицию и как position interpolation, NTK-масштабирование и YaRN его растягивают" }
+rope.body:
+  en: |
+    "Our model was trained at 4k and we need 32k" is a common interview scenario. You need to know why it breaks and the usual fixes.
+
+    **How RoPE works.** Split each query and key vector (size $d_h$) into pairs of numbers. Treat each pair as a point on a plane, and rotate it by the angle $p \cdot \theta_i$, where $p$ is the token's position and $i$ is the pair index:
+
+    $$
+    \theta_i = b^{-2i/d_h}, \qquad b = 10{,}000 \text{ (original RoPE, Llama 2)}
+    $$
+
+    In words: early pairs rotate fast (they track fine, local order), late pairs rotate slowly (they track long distances). Rotating $q$ by angle $m\theta$ and $k$ by $n\theta$ gives a dot product that depends only on $m - n$. So the attention score sees **relative position**. Values are not rotated. There are no parameters.
+
+    **Why longer context breaks it.** At positions beyond training, the slow pairs reach angles the model never saw. The attention scores become unpredictable, and quality drops sharply instead of slowly.
+
+    **The usual fixes** (all need some testing; most need a short fine-tune on long texts):
+
+    - **Position interpolation** (Chen et al., 2023). Squeeze positions: use $p \cdot L_\text{train}/L_\text{new}$. Every angle stays in the trained range. The paper extended Llama models up to 32k with a short fine-tune (about 1,000 steps). The cost: the fast pairs also get squeezed, so nearby tokens become harder to tell apart.
+    - **NTK-aware scaling.** Increase the base $b$ instead. The fast pairs barely change and the slow pairs stretch. It works somewhat even without fine-tuning.
+    - **YaRN** (Peng et al., 2023). Treat frequency bands differently: keep the fast pairs, interpolate the slow ones, and add a small temperature to the attention scores. It needs less fine-tuning data than plain interpolation.
+    - **Train with a larger base from the start.** Llama 3 uses $b$ = 500,000. Long-context versions then add a stage of training on long documents.
+
+    An alternative to RoPE is **ALiBi** (used in BLOOM and MPT). It uses no position embedding at all and subtracts a penalty proportional to the distance from each attention score.
+
+    **How to check the result:** test retrieval and reasoning at several lengths and positions in the context (RULER-style tasks), not only needle-in-a-haystack. Also check that short-context quality did not drop.
+  ru: |
+    «Модель обучена на 4k, а нам нужно 32k» — частый сценарий на интервью. Нужно знать, почему это ломается и как это обычно чинят.
+
+    **Как работает RoPE.** Разбиваем вектор каждого query и key (размера $d_h$) на пары чисел. Каждую пару считаем точкой на плоскости и поворачиваем на угол $p \cdot \theta_i$, где $p$ — позиция токена, а $i$ — номер пары:
+
+    $$
+    \theta_i = b^{-2i/d_h}, \qquad b = 10{,}000 \text{ (original RoPE, Llama 2)}
+    $$
+
+    Словами: первые пары вращаются быстро (они следят за точным, локальным порядком), последние — медленно (они следят за большими расстояниями). Если повернуть $q$ на угол $m\theta$, а $k$ на $n\theta$, их скалярное произведение зависит только от $m - n$. Значит, оценка attention видит **относительную позицию**. Values не поворачиваются. Параметров нет. База $b$ = 10 000 — в исходном RoPE и в Llama 2.
+
+    **Почему длинный контекст это ломает.** На позициях дальше обучения медленные пары доходят до углов, которых модель никогда не видела. Оценки attention становятся непредсказуемыми, и качество падает резко, а не плавно.
+
+    **Обычные решения** (все нужно проверять; большинству нужно короткое дообучение на длинных текстах):
+
+    - **Position interpolation** (Chen и др., 2023). Сжимаем позиции: берём $p \cdot L_\text{train}/L_\text{new}$. Все углы остаются в обученном диапазоне. В статье модели Llama растянули до 32k коротким дообучением (около 1 000 шагов). Цена: быстрые пары тоже сжимаются, и соседние токены труднее различить.
+    - **NTK-aware масштабирование.** Вместо этого увеличиваем базу $b$. Быстрые пары почти не меняются, а медленные растягиваются. Отчасти работает даже без дообучения.
+    - **YaRN** (Peng и др., 2023). Разные полосы частот обрабатываются по-разному: быстрые пары не трогаем, медленные интерполируем и добавляем небольшую температуру к оценкам attention. Нужно меньше данных для дообучения, чем при простой интерполяции.
+    - **Сразу обучать с большей базой.** В Llama 3 $b$ = 500 000. Версии с длинным контекстом потом проходят отдельный этап обучения на длинных документах.
+
+    Альтернатива RoPE — **ALiBi** (используется в BLOOM и MPT). Там вообще нет позиционного эмбеддинга: из каждой оценки attention вычитается штраф, пропорциональный расстоянию.
+
+    **Как проверить результат:** тестируйте поиск и рассуждение на разных длинах и в разных местах контекста (задачи в стиле RULER), а не только needle-in-a-haystack. И проверьте, что качество на коротком контексте не упало.
+
+h.where: { en: "Where memory and time go", ru: "Куда уходят память и время" }
+where.teaser: { en: "training vs inference: weights, optimizer state, activations, logits, KV cache, and what limits speed", ru: "обучение и инференс: веса, состояние оптимизатора, активации, логиты, KV cache и что ограничивает скорость" }
+where.body:
+  en: |
+    "Why does a 7B model not fit for training on one 80 GB GPU, when it fits for inference?" You should be able to answer with numbers.
+
+    **Training memory** (7B model, bf16 mixed precision, Adam):
+
+    - **Weights, gradients, optimizer state:** about 16 bytes per parameter. That is 2 (bf16 weights) + 2 (bf16 gradients) + 4 (fp32 master copy) + 4 + 4 (Adam's two moments). For 7B: 7 × 10⁹ × 16 = **112 GB** before any activations. So training needs the state sharded across GPUs (ZeRO / FSDP).
+    - **Activations:** what the forward pass keeps for the backward pass. They grow with batch × sequence length × $d$ × layers. Naive attention also stores the $n \times n$ weights; FlashAttention removes that part. *Activation checkpointing* stores less and recomputes the rest in the backward pass. That costs roughly one extra forward pass, about a third more compute.
+    - **Logits:** $n \times V$ numbers per sequence. With $n$ = 8,192 and $V$ = 128,256 in fp32: 8,192 × 128,256 × 4 bytes ≈ 4.2 GB for **one** sequence. Fused or chunked cross-entropy avoids storing them all.
+
+    **Training time** ≈ $6ND$ FLOPs (plus attention at long context). Example: Llama 2 7B on 2T tokens is 6 × 6.7 × 10⁹ × 2 × 10¹² ≈ 8 × 10²² FLOPs. Meta reported about 184k A100 GPU-hours for it. That gives 8 × 10²² / (184,320 × 3,600 s) ≈ 120 TFLOP/s per GPU, roughly 40% of the A100's 312 TFLOP/s bf16 peak. This ratio is the *model FLOPs utilisation* (MFU), and 30–50% is typical.
+
+    **Inference memory:**
+
+    - **Weights:** 2 bytes per parameter in bf16. 7B → about 13.5 GB. [Quantization](../quantization/) to 8 or 4 bits cuts this 2–4×.
+    - **KV cache:** grows with context × number of users, and at long context it is often larger than the weights. See [KV cache](../kv-cache/).
+    - No gradients, no optimizer state, and almost no activations to keep.
+
+    **Inference time:**
+
+    - **Prefill** is like a training forward pass: about $2N$ FLOPs per prompt token, plus attention. It is limited by compute.
+    - **Decode** produces one token per pass. Each step reads all the weights and the whole KV cache to do little maths. It is limited by memory bandwidth. Batching many users shares the weight reads. Details: [KV cache](../kv-cache/) and [inference optimization](../inference-optimization/).
+  ru: |
+    «Почему модель 7B не влезает для обучения на одну GPU на 80 GB, хотя для инференса влезает?» На это нужно уметь ответить цифрами.
+
+    **Память при обучении** (модель 7B, mixed precision в bf16, Adam):
+
+    - **Веса, градиенты, состояние оптимизатора:** около 16 байт на параметр. Это 2 (веса в bf16) + 2 (градиенты в bf16) + 4 (мастер-копия в fp32) + 4 + 4 (два момента Adam). Для 7B: 7 × 10⁹ × 16 = **112 GB** ещё до активаций. Поэтому при обучении состояние делят между GPU (ZeRO / FSDP).
+    - **Активации:** то, что прямой проход сохраняет для обратного. Растут с batch × длина последовательности × $d$ × число слоёв. Наивный attention ещё и хранит веса $n \times n$; FlashAttention убирает эту часть. *Activation checkpointing* хранит меньше, а остальное пересчитывает на обратном проходе. Это стоит примерно ещё одного прямого прохода, то есть около трети дополнительных вычислений.
+    - **Логиты:** $n \times V$ чисел на последовательность. При $n$ = 8 192 и $V$ = 128 256 в fp32: 8 192 × 128 256 × 4 байта ≈ 4,2 GB на **одну** последовательность. Fused или chunked cross-entropy не хранит их все сразу.
+
+    **Время обучения** ≈ $6ND$ FLOPs (плюс attention на длинном контексте). Пример: Llama 2 7B на 2T токенов — это 6 × 6,7 × 10⁹ × 2 × 10¹² ≈ 8 × 10²² FLOPs. Meta сообщила примерно о 184 тысячах GPU-часов A100. Получается 8 × 10²² / (184 320 × 3 600 с) ≈ 120 TFLOP/s на GPU, примерно 40% от пиковых 312 TFLOP/s у A100 в bf16. Это отношение называют *model FLOPs utilisation* (MFU), и 30–50% — типичное значение.
+
+    **Память при инференсе:**
+
+    - **Веса:** 2 байта на параметр в bf16. 7B → около 13,5 GB. [Квантизация](../quantization/) до 8 или 4 бит уменьшает это в 2–4 раза.
+    - **KV cache:** растёт с контекстом × числом пользователей и на длинном контексте часто больше весов. См. [KV cache](../kv-cache/).
+    - Нет градиентов, нет состояния оптимизатора и почти не нужно хранить активации.
+
+    **Время инференса:**
+
+    - **Prefill** похож на прямой проход при обучении: около $2N$ FLOPs на токен промпта плюс attention. Упирается в вычисления.
+    - **Decode** выдаёт один токен за проход. Каждый шаг читает все веса и весь KV cache, а считает мало. Упирается в пропускную способность памяти. Batching многих пользователей делит чтение весов. Подробнее: [KV cache](../kv-cache/) и [оптимизация инференса](../inference-optimization/).
+
+h.bugs: { en: "What breaks, and how to find it", ru: "Что ломается и как это найти" }
+bugs.teaser: { en: "suspiciously low loss, loss spikes, NaNs, and the tests that catch them", ru: "подозрительно низкий loss, всплески loss, NaN и тесты, которые это ловят" }
+bugs.body:
+  en: |
+    Transformer bugs rarely crash. The loss just looks a bit wrong. Know the symptoms.
+
+    - **Training loss far too low, generation is garbage.** The model sees the future. Causes: no causal mask, a mask applied on the wrong axis, or labels not shifted by one. Check: change token $j$ in the input and confirm that the outputs at positions before $j$ do not change.
+    - **Loss spikes or divergence at scale.** Common causes: a post-norm stack without warm-up, a learning rate that is too high, or a few huge activations or attention logits (with fp16 they overflow). What to watch: gradient norm per layer, the largest attention logit, the output-logit scale. Fixes used in practice: bf16 instead of fp16, gradient clipping, lower peak learning rate, a norm on queries and keys (*QK-norm*, used for example in ViT-22B), and an auxiliary *z-loss* that keeps the softmax normaliser near zero (PaLM). PaLM also restarted from a checkpoint before a spike and skipped the batches around it.
+    - **Works at batch 1, wrong in a padded batch.** A missing padding mask, or position ids that ignore left padding.
+    - **Quality drops after a context-length change.** Positions beyond training (see RoPE above), or a learned position table that is too short and gets indexed out of range.
+    - **Exported model gives different logits.** A different norm epsilon, GELU approximation (`tanh` vs exact), RoPE layout (interleaved pairs vs two halves), or a tied head that was untied when saving.
+
+    **Three tests that catch most of these:** overfit one small batch to near-zero loss (shows the model can learn at all); the causality test above; and compare logits with a reference implementation (for example Hugging Face) on the same weights, layer by layer.
+  ru: |
+    Баги в трансформере редко роняют программу. Просто loss выглядит немного не так. Знайте симптомы.
+
+    - **Loss на обучении слишком низкий, а генерация — мусор.** Модель видит будущее. Причины: нет каузальной маски, маска по не той оси или метки не сдвинуты на один. Проверка: поменяйте токен $j$ на входе и убедитесь, что выходы на позициях до $j$ не изменились.
+    - **Всплески loss или расхождение на большом масштабе.** Частые причины: post-norm стопка без warm-up, слишком большой learning rate или несколько огромных активаций и логитов attention (в fp16 они переполняются). За чем следить: норма градиента по слоям, самый большой логит attention, масштаб выходных логитов. Что делают на практике: bf16 вместо fp16, обрезка градиента (gradient clipping), меньший пиковый learning rate, нормализация queries и keys (*QK-norm*, например в ViT-22B) и дополнительный *z-loss*, который держит нормировку softmax около нуля (PaLM). В PaLM ещё перезапускались с чекпоинта до всплеска и пропускали batch рядом с ним.
+    - **На batch из одного примера всё верно, а в batch с паддингом — нет.** Нет маски паддинга или номера позиций не учитывают паддинг слева.
+    - **Качество упало после смены длины контекста.** Позиции дальше обучения (см. RoPE выше) или слишком короткая таблица обученных позиций, к которой обращаются за её пределами.
+    - **Экспортированная модель даёт другие логиты.** Другой epsilon в нормализации, другое приближение GELU (`tanh` или точная), другая раскладка RoPE (пары подряд или две половины) или голова, которую при сохранении отвязали от эмбеддинга.
+
+    **Три теста, которые ловят почти всё это:** переобучить один маленький batch до почти нулевого loss (модель вообще может учиться); тест на каузальность выше; сравнить логиты с эталонной реализацией (например, Hugging Face) на тех же весах, слой за слоем.
+
+h.faster: { en: "What changed since 2017 to make it faster and cheaper", ru: "Что изменили с 2017 года, чтобы стало быстрее и дешевле" }
+faster.intro:
+  en: |
+    The core idea has not changed. The savings come from cheaper attention, a smaller KV cache, fewer active parameters per token, and fewer bits per number. The short list every candidate should know:
+
+    - **FlashAttention:** the same exact attention, computed in tiles inside fast on-chip memory. Much less memory traffic, no $n \times n$ table in GPU memory.
+    - **GQA / MQA:** fewer key and value heads → a smaller [KV cache](../kv-cache/) → faster decoding and more users per GPU.
+    - **Sliding-window (local) attention:** each token attends only to the last $W$ tokens in some or all layers, so cost and cache stop growing with context.
+    - **Mixture of experts (MoE):** many FFNs, but each token uses only a few. Total parameters grow; compute per token does not.
+    - **Quantization:** weights and KV cache in 8 or 4 bits instead of 16. See [quantization](../quantization/).
+    - **Serving tricks:** paged KV cache, prefix caching, continuous batching, [speculative decoding](../decoding/). See [inference optimization](../inference-optimization/).
+  ru: |
+    Основная идея не изменилась. Экономия идёт из более дешёвого attention, меньшего KV cache, меньшего числа активных параметров на токен и меньшего числа бит на число. Короткий список, который должен знать каждый кандидат:
+
+    - **FlashAttention:** тот же точный attention, но посчитанный блоками (tiles) в быстрой памяти внутри чипа. Гораздо меньше обмена с памятью и нет таблицы $n \times n$ в памяти GPU.
+    - **GQA / MQA:** меньше голов ключей и значений → меньше [KV cache](../kv-cache/) → быстрее decode и больше пользователей на GPU.
+    - **Скользящее окно (sliding window, локальный attention):** в части слоёв или во всех токен смотрит только на последние $W$ токенов, и стоимость с кэшем перестают расти с контекстом.
+    - **Mixture of experts (MoE):** много FFN, но каждый токен использует только несколько. Общее число параметров растёт, а вычисления на токен — нет.
+    - **Квантизация:** веса и KV cache в 8 или 4 битах вместо 16. См. [квантизацию](../quantization/).
+    - **Приёмы сервинга:** paged KV cache, prefix caching, continuous batching, [speculative decoding](../decoding/). См. [оптимизацию инференса](../inference-optimization/).
+faster.teaser: { en: "what each improvement saves (FLOPs, memory or bandwidth), MoE numbers, long-context options, what it costs", ru: "что экономит каждое улучшение (FLOPs, память или пропускную способность), цифры MoE, варианты для длинного контекста и их цена" }
+faster.body:
+  en: |
+    At Lead level the follow-up is "which of these would you use for *our* problem?" So know what each one saves. A change that saves FLOPs does not help a step limited by memory bandwidth, and the other way round.
+
+    <div class="table-wrap">
+
+    | Change | What it saves | What it costs | Where it helps |
+    |---|---|---|---|
+    | FlashAttention (2022), FA-2, FA-3 | memory traffic; $n \times n$ memory → $O(n)$. FLOPs stay the same | nothing for quality (exact); needs supported hardware | training and prefill, long sequences |
+    | GQA / MQA / MLA | KV-cache size and bandwidth (4–8× and more vs MHA) | must be in the trained model; MQA can lose quality | decode at long context and high concurrency |
+    | Sliding window / local + a few global layers | attention FLOPs and KV cache bounded by the window $W$ | weaker long-range recall in the local layers | long context. Mistral 7B: $W$ = 4,096. Gemma 3: 5 local layers (window 1,024) per global one |
+    | Mixture of experts in the FFN | FLOPs per token: compute follows **active**, not total, parameters | memory holds **all** experts; routing, load balancing and communication between GPUs | large-scale serving and training with many GPUs |
+    | Quantization (weights, KV cache) | memory and bandwidth, 2–4× | some quality risk, more at 4 bits and long context | decode, small GPUs, on-device |
+    | Paged KV cache, prefix caching, continuous batching | wasted memory, repeated prefill, idle GPU time | engineering only; no quality change | any serving system |
+    | Speculative decoding | sequential decode steps | a draft model or extra heads; gain depends on acceptance rate | latency at low batch |
+    | Smaller models trained on more tokens | inference cost for the same quality | more training compute | any product with high traffic |
+
+    </div>
+
+    **MoE in numbers.** Mixtral 8x7B has 8 expert FFNs per layer, and a router sends each token to 2 of them. Total: about 46.7B parameters. Active per token: about 12.9B. So it computes like a 13B dense model, but you must hold 47B parameters in memory: about 94 GB in bf16, more than one 80 GB GPU. DeepSeek-V3 goes further: 671B total, 37B active. MoE trades memory for compute. It suits large serving clusters with big batches. It is a poor fit for a phone, where memory is the limit.
+
+    **The last point in the table is easy to miss.** The Chinchilla paper (2022) found that, for a fixed training budget, the best model has roughly 20 training tokens per parameter. Products care about inference cost too. So recent open models train small models on far more tokens than that: Llama 3 8B saw over 15T tokens, almost 2,000 per parameter. Extra training compute is paid once; cheaper inference pays off on every request.
+
+    **Long-context options, roughly from safest to most radical:**
+
+    1. Exact attention + FlashAttention + GQA + RoPE scaling + long-context training. Most current LLMs do this.
+    2. Mix local (sliding-window) and global layers. The KV cache shrinks a lot, and global layers keep long-range recall.
+    3. Sparse attention patterns, where each token attends to a chosen subset of positions.
+    4. Linear attention or state-space models (SSMs) such as Mamba. They keep a fixed-size state instead of a growing KV cache, so cost is linear in length and memory is constant during generation. Studies show that pure SSMs are weaker at copying and retrieving exact text from far back. That is why **hybrids**, with mostly SSM or linear layers and a few attention layers, are the popular version (Jamba is one example).
+
+    Moving down the list makes long context cheaper, but you have to measure long-range recall more carefully.
+  ru: |
+    На уровне Lead следующий вопрос — «что из этого вы бы взяли для *нашей* задачи?». Поэтому знайте, что экономит каждое решение. Изменение, которое экономит FLOPs, не поможет шагу, который упирается в пропускную способность памяти, и наоборот.
+
+    <div class="table-wrap">
+
+    | Изменение | Что экономит | Чем платим | Где помогает |
+    |---|---|---|---|
+    | FlashAttention (2022), FA-2, FA-3 | обмен с памятью; память $n \times n$ → $O(n)$. FLOPs те же | ничем по качеству (точный); нужно поддерживаемое железо | обучение и prefill, длинные последовательности |
+    | GQA / MQA / MLA | размер KV cache и чтение из памяти (в 4–8 раз и больше по сравнению с MHA) | должно быть в обученной модели; MQA может терять качество | decode на длинном контексте и при многих пользователях |
+    | Скользящее окно / локальные + несколько глобальных слоёв | FLOPs attention и KV cache ограничены окном $W$ | хуже дальнее вспоминание в локальных слоях | длинный контекст. Mistral 7B: $W$ = 4 096. Gemma 3: 5 локальных слоёв (окно 1 024) на один глобальный |
+    | Mixture of experts в FFN | FLOPs на токен: вычисления идут по **активным**, а не по всем параметрам | в памяти **все** эксперты; маршрутизация, балансировка нагрузки, обмен между GPU | сервинг и обучение в большом масштабе на многих GPU |
+    | Квантизация (веса, KV cache) | память и чтение из неё, в 2–4 раза | риск по качеству, больше в 4 битах и на длинном контексте | decode, маленькие GPU, on-device |
+    | Paged KV cache, prefix caching, continuous batching | потерянная память, повторный prefill, простой GPU | только инженерная работа; качество не меняется | любая система сервинга |
+    | Speculative decoding | число последовательных шагов decode | черновая модель или дополнительные головы; выигрыш зависит от доли принятых токенов | latency при маленьком batch |
+    | Маленькие модели, обученные на большем числе токенов | цена инференса при том же качестве | больше вычислений на обучение | любой продукт с большим трафиком |
+
+    </div>
+
+    **MoE в цифрах.** В Mixtral 8x7B на каждом слое 8 FFN-экспертов, и роутер (router) отправляет каждый токен в 2 из них. Всего около 46,7B параметров. Активных на токен — около 12,9B. Значит, вычисления как у плотной (dense) модели на 13B, но в памяти нужно держать 47B параметров: около 94 GB в bf16, больше одной GPU на 80 GB. DeepSeek-V3 идёт дальше: 671B всего, 37B активных. MoE меняет память на вычисления. Он подходит большим кластерам для сервинга с большими batch. И плохо подходит для телефона, где ограничение — память.
+
+    **Последнюю строку таблицы легко пропустить.** Статья Chinchilla (2022) показала: при фиксированном бюджете на обучение лучшая модель получает примерно 20 обучающих токенов на параметр. Но продуктам важна и цена инференса. Поэтому современные открытые модели учат маленькие модели на гораздо большем числе токенов: Llama 3 8B видела больше 15T токенов, почти 2 000 на параметр. Дополнительные вычисления на обучение оплачиваются один раз, а дешёвый инференс окупается на каждом запросе.
+
+    **Варианты для длинного контекста, примерно от самого надёжного к самому радикальному:**
+
+    1. Точный attention + FlashAttention + GQA + масштабирование RoPE + обучение на длинных текстах. Так делает большинство современных LLM.
+    2. Смешать локальные (со скользящим окном) и глобальные слои. KV cache сильно уменьшается, а глобальные слои сохраняют дальнее вспоминание.
+    3. Разреженные (sparse) схемы attention, где каждый токен смотрит на выбранное подмножество позиций.
+    4. Linear attention или state-space модели (SSM), например Mamba. Они хранят состояние фиксированного размера вместо растущего KV cache, поэтому стоимость линейна по длине, а память при генерации постоянна. Исследования показывают, что чистые SSM хуже копируют и достают точный текст издалека. Поэтому популярна версия-**гибрид**: в основном слои SSM или linear, и несколько слоёв attention (один из примеров — Jamba).
+
+    Чем ниже по списку, тем дешевле длинный контекст, но тем тщательнее нужно мерить дальнее вспоминание.
+
+h.choose: { en: "Choosing an architecture under a budget", ru: "Выбор архитектуры под бюджет" }
+choose.teaser: { en: "a step-by-step way to pick model size, attention type, MoE or dense, and context length for a latency or memory budget", ru: "пошаговый способ выбрать размер модели, тип attention, MoE или dense и длину контекста под бюджет latency или памяти" }
+choose.body:
+  en: |
+    A typical Lead question: "We need an assistant with 32k context, p95 latency under 2 s, on our GPUs. What architecture?" Show a process, not a favourite model.
+
+    **1. Write down the workload.** Prompt length, answer length, users at once, the latency target (time to first token and per output token), hardware, and whether you train from scratch or adapt an open model. Most teams adapt an open model, so the real choice is *which* model and *how to serve it*.
+
+    **2. Do the memory sums.** Weights = parameters × bytes. KV cache = per-token size × context × concurrent users (see [KV cache](../kv-cache/)). If the cache dominates, prefer a model with GQA or MLA, sliding-window layers, or an fp8 cache. If the weights dominate, use quantization or a smaller model.
+
+    **3. Do the compute sums.** Prefill ≈ $2N$ × prompt tokens + attention, and it sets time to first token. Decode is bounded by bytes read per step ÷ memory bandwidth, and it sets the time per output token. At long prompts, check the $n$ vs $6d$ rule: if attention dominates, FlashAttention and windowed layers matter more than a smaller FFN.
+
+    **4. Pick the family by the constraint.**
+
+    - **Memory-bound device (phone, one small GPU):** a small dense model, GQA, tied embeddings, 4-bit weights. Not MoE: it needs all experts in memory.
+    - **Large cluster, high traffic, cost per token matters:** MoE gives more quality per FLOP. Plan for expert parallelism and load balancing.
+    - **Very long context:** a GQA model with long-context training first; a model with local + global layers if the cache is still too big; a hybrid SSM model only if you control training and can test long-range recall.
+    - **Classification, retrieval, embeddings:** a small encoder is often cheaper and just as good as an LLM.
+
+    **5. Check cheaply before you commit.** Benchmark 2–3 candidate models on your own prompts and on the target hardware: quality on your eval set, time to first token and time per output token at the target concurrency, and memory headroom. If you train, run small-scale ablations with the same number of tokens and compare loss at matched compute before scaling up.
+
+    **6. Name the risks.** Quantization and context extension can hurt quality in ways short benchmarks miss: slice evals by context length. MoE adds engineering for serving. A custom architecture loses the ecosystem of tuned kernels and engines.
+  ru: |
+    Типичный вопрос на Lead: «Нужен ассистент с контекстом 32k и p95 latency меньше 2 с на наших GPU. Какая архитектура?» Покажите процесс, а не любимую модель.
+
+    **1. Опишите нагрузку.** Длина промпта, длина ответа, сколько пользователей одновременно, цель по latency (время до первого токена и на каждый следующий), железо, и учите вы с нуля или адаптируете открытую модель. Большинство команд адаптируют открытую модель, так что реальный выбор — *какую* модель взять и *как её сервить*.
+
+    **2. Посчитайте память.** Веса = параметры × байты. KV cache = размер на токен × контекст × число одновременных пользователей (см. [KV cache](../kv-cache/)). Если доминирует кэш — берите модель с GQA или MLA, слоями со скользящим окном или кэш в fp8. Если доминируют веса — квантизация или модель поменьше.
+
+    **3. Посчитайте вычисления.** Prefill ≈ $2N$ × токены промпта + attention, он задаёт время до первого токена. Decode ограничен байтами, прочитанными за шаг ÷ пропускная способность памяти, он задаёт время на выходной токен. Для длинных промптов проверьте правило $n$ против $6d$: если доминирует attention, FlashAttention и слои с окном важнее, чем меньший FFN.
+
+    **4. Выберите семейство по ограничению.**
+
+    - **Устройство с ограниченной памятью (телефон, одна маленькая GPU):** маленькая плотная модель, GQA, связанные эмбеддинги, веса в 4 битах. Не MoE: ему нужны все эксперты в памяти.
+    - **Большой кластер, много трафика, важна цена токена:** MoE даёт больше качества на FLOP. Запланируйте expert parallelism и балансировку нагрузки.
+    - **Очень длинный контекст:** сначала модель с GQA и обучением на длинном контексте; модель с локальными + глобальными слоями, если кэш всё ещё велик; гибридная модель с SSM — только если вы управляете обучением и умеете проверять дальнее вспоминание.
+    - **Классификация, поиск, эмбеддинги:** маленький энкодер часто дешевле и не хуже LLM.
+
+    **5. Дёшево проверьте до того, как вкладываться.** Прогоните 2–3 модели-кандидата на своих промптах и на целевом железе: качество на своём наборе для оценки, время до первого токена и на выходной токен при целевой нагрузке, запас по памяти. Если обучаете сами, сделайте маленькие абляции на одинаковом числе токенов и сравните loss при равных вычислениях, прежде чем масштабировать.
+
+    **6. Назовите риски.** Квантизация и расширение контекста могут портить качество так, что короткие бенчмарки этого не видят: разбивайте оценку по длине контекста. MoE добавляет инженерной работы для сервинга. Своя архитектура теряет экосистему готовых оптимизированных ядер и движков.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Most parameters are in attention." In a standard block the FFN has 8d² of the 12d² parameters, two thirds.
+    - "Attention is the main cost at any length." Below n ≈ 6d the weight matmuls cost more. For a 7B-class model at 4k context, attention is about 14% of the FLOPs for a new token.
+    - "Attention knows word order." It is order-blind; position must be added, as embeddings or with RoPE inside attention.
+    - "Training also generates one token at a time." Training predicts all positions in one pass with a causal mask and shifted labels. Only inference is sequential.
+    - "Pre-norm and post-norm are the same thing in a different place." Post-norm normalises the residual stream itself and needs warm-up; pre-norm keeps a clean identity path and needs a final norm.
+    - "SwiGLU makes the FFN bigger." Its hidden size is cut to about 8/3·d, so it keeps about 8d² parameters.
+    - "A 47B MoE costs as much as a 47B dense model." Compute per token follows the active parameters (about 13B for Mixtral), but memory must hold all 47B.
+  ru: |
+    - «Больше всего параметров в attention». В стандартном блоке у FFN 8d² из 12d² параметров — две трети.
+    - «Attention — главная статья расходов на любой длине». При n меньше примерно 6d умножения на веса стоят дороже. Для модели класса 7B на контексте 4k attention — около 14% FLOPs на новый токен.
+    - «Attention знает порядок слов». Он не видит порядка; позицию нужно добавить — эмбеддингами или через RoPE внутри attention.
+    - «Обучение тоже генерирует по одному токену». При обучении все позиции предсказываются за один проход с каузальной маской и сдвинутыми метками. Последовательный только инференс.
+    - «Pre-norm и post-norm — одно и то же, просто в другом месте». Post-norm нормализует сам residual stream, и ему нужен warm-up; pre-norm сохраняет чистый прямой путь, и ему нужна финальная нормализация.
+    - «SwiGLU делает FFN больше». Его скрытый размер уменьшают примерно до 8/3·d, поэтому параметров остаётся около 8d².
+    - «MoE на 47B стоит как плотная модель на 47B». Вычисления на токен идут по активным параметрам (около 13B у Mixtral), но в памяти нужно держать все 47B.

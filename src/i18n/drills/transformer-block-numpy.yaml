@@ -1,0 +1,59 @@
+# Text of the transformer-block-numpy drill. Code and tests: src/content/drills/transformer-block-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "A transformer decoder block in numpy", ru: "Блок декодера трансформера на numpy" }
+body:
+  en: |
+    Write the forward pass of one **pre-norm, Llama-style decoder block** with **numpy only**, plus a parameter counter. Interviewers use this to check that you know where the residuals go, how heads are split, and that the mask makes the block causal.
+
+    Shapes: `x` is `(T, d_model)`. Every weight is used as `x @ W`, so a weight has shape `(d_in, d_out)`.
+
+    1. `rms_norm(x, weight, eps=1e-6)`: $x / \sqrt{\text{mean}(x^2) + \varepsilon} \cdot w$ over the last axis.
+    2. `swiglu_ffn(x, w_gate, w_up, w_down)`: $(\mathrm{SiLU}(x W_\text{gate}) \odot x W_\text{up})\, W_\text{down}$, where $\mathrm{SiLU}(z) = z \cdot \sigma(z)$.
+    3. `causal_self_attention(x, wq, wk, wv, wo, n_heads)`:
+       - project to Q, K, V; split the feature axis into `n_heads` heads of size `d_model // n_heads`;
+       - scores $QK^\top / \sqrt{d_h}$ per head; mask the future **before** softmax (a token sees itself and earlier tokens);
+       - stable softmax over the keys, mix the values, join the heads back to `(T, d_model)`, multiply by `wo`.
+    4. `decoder_block(x, params)`: $h = x + \mathrm{Attn}(\mathrm{RMSNorm}_1(x))$, then $\text{out} = h + \mathrm{FFN}(\mathrm{RMSNorm}_2(h))$. `params` is a dict with keys `norm1, wq, wk, wv, wo, n_heads, norm2, w_gate, w_up, w_down`. Do not change `x` in place.
+    5. `count_params(d_model, n_heads, d_ff, vocab, n_layers, n_kv_heads=None, tied=False)`: the parameter count of a whole Llama-style model without biases.
+       - per layer: $W_Q$ and $W_O$ are $d \times d$; $W_K$ and $W_V$ are $d \times (n_\text{kv} \cdot d_h)$; three FFN matrices of $d \times d_\text{ff}$; two RMSNorm weights of size $d$;
+       - plus the token embedding ($V \times d$), the final RMSNorm ($d$), and the output head ($V \times d$) unless `tied`;
+       - `n_kv_heads=None` means plain multi-head attention ($n_\text{kv} = n_\text{heads}$).
+       - Check: `count_params(4096, 32, 11008, 32000, 32)` must give 6,738,415,616, the size of Llama 2 7B.
+
+    The hidden tests check shapes, a reference implementation, **causality** (changing a later token must not change earlier outputs), the **residual path** (with all projection weights zero the block returns `x`), and the parameter counts.
+
+    **Stretch (Senior):** add RoPE to `q` and `k` before the scores, and GQA (fewer K/V heads, each shared by a group of query heads). Which shapes change, and does the causality test still pass?
+  ru: |
+    Напишите прямой проход одного **pre-norm блока декодера в стиле Llama** **только на numpy** и счётчик параметров. Это проверяют, чтобы понять, знаете ли вы, где стоят residual-связи, как делятся головы и что делает блок каузальным.
+
+    Размерности: `x` — `(T, d_model)`. Каждый вес применяется как `x @ W`, поэтому у веса форма `(d_in, d_out)`.
+
+    1. `rms_norm(x, weight, eps=1e-6)`: $x / \sqrt{\text{mean}(x^2) + \varepsilon} \cdot w$ по последней оси.
+    2. `swiglu_ffn(x, w_gate, w_up, w_down)`: $(\mathrm{SiLU}(x W_\text{gate}) \odot x W_\text{up})\, W_\text{down}$, где $\mathrm{SiLU}(z) = z \cdot \sigma(z)$.
+    3. `causal_self_attention(x, wq, wk, wv, wo, n_heads)`:
+       - проекции в Q, K, V; ось признаков делится на `n_heads` голов размера `d_model // n_heads`;
+       - оценки $QK^\top / \sqrt{d_h}$ для каждой головы; будущее маскируется **до** softmax (токен видит себя и предыдущие);
+       - устойчивый softmax по ключам, смешивание values, склейка голов обратно в `(T, d_model)`, умножение на `wo`.
+    4. `decoder_block(x, params)`: $h = x + \mathrm{Attn}(\mathrm{RMSNorm}_1(x))$, затем $\text{out} = h + \mathrm{FFN}(\mathrm{RMSNorm}_2(h))$. `params` — словарь с ключами `norm1, wq, wk, wv, wo, n_heads, norm2, w_gate, w_up, w_down`. Не меняйте `x` на месте (in place).
+    5. `count_params(d_model, n_heads, d_ff, vocab, n_layers, n_kv_heads=None, tied=False)`: число параметров всей модели в стиле Llama без bias.
+       - на слой: $W_Q$ и $W_O$ размера $d \times d$; $W_K$ и $W_V$ размера $d \times (n_\text{kv} \cdot d_h)$; три матрицы FFN $d \times d_\text{ff}$; два веса RMSNorm размера $d$;
+       - плюс эмбеддинг токенов ($V \times d$), финальный RMSNorm ($d$) и выходная голова ($V \times d$), если не `tied`;
+       - `n_kv_heads=None` значит обычный multi-head attention ($n_\text{kv} = n_\text{heads}$).
+       - Проверка: `count_params(4096, 32, 11008, 32000, 32)` должен дать 6 738 415 616 — размер Llama 2 7B.
+
+    Скрытые тесты проверяют размерности, совпадение с эталоном, **каузальность** (изменение более позднего токена не меняет ранние выходы), **residual-путь** (если все веса проекций нулевые, блок возвращает `x`) и подсчёт параметров.
+
+    **Со звёздочкой (Senior):** добавьте RoPE к `q` и `k` перед оценками и GQA (меньше K/V-голов, каждую делит группа query-голов). Какие размерности меняются и проходит ли тест на каузальность?
+
+test.test_rms_norm: { en: "rms_norm: hand example [3, 4] → [0.849, 1.131]; matches a reference; keeps the shape", ru: "rms_norm: пример [3, 4] → [0.849, 1.131]; совпадает с эталоном; форма сохраняется" }
+test.test_swiglu: { en: "swiglu_ffn: (silu(x·W_gate) ⊙ x·W_up)·W_down, shape (T, d)", ru: "swiglu_ffn: (silu(x·W_gate) ⊙ x·W_up)·W_down, форма (T, d)" }
+test.test_attention_shape_one_head: { en: "attention, 1 head: output shape (T, d) and matches a reference", ru: "attention, 1 голова: форма выхода (T, d) и совпадение с эталоном" }
+test.test_attention_heads: { en: "attention, 4 heads: heads split along the feature axis, scaled by √(head size)", ru: "attention, 4 головы: деление на головы по оси признаков, масштаб √(размер головы)" }
+test.test_attention_first_token: { en: "the first token can only see itself: its output is (x₀·W_V)·W_O", ru: "первый токен видит только себя: его выход — (x₀·W_V)·W_O" }
+test.test_attention_causal: { en: "changing a future token does not change earlier outputs", ru: "изменение будущего токена не меняет ранние выходы" }
+test.test_attention_stable: { en: "large scores do not overflow (stable softmax)", ru: "большие оценки не переполняются (устойчивый softmax)" }
+test.test_block_residual_identity: { en: "with all projection weights zero, the block returns x unchanged (residual path)", ru: "при нулевых весах проекций блок возвращает x без изменений (residual-путь)" }
+test.test_block_reference: { en: "decoder_block matches a pre-norm reference: x + attn(norm(x)), then h + ffn(norm(h))", ru: "decoder_block совпадает с pre-norm эталоном: x + attn(norm(x)), затем h + ffn(norm(h))" }
+test.test_block_causal: { en: "the whole block is causal and does not modify its input in place", ru: "весь блок каузальный и не меняет вход на месте" }
+test.test_count_params: { en: "count_params: Llama 2 7B = 6,738,415,616; Llama 3 8B (8 KV heads) = 8,030,261,248; tying removes vocab × d", ru: "count_params: Llama 2 7B = 6 738 415 616; Llama 3 8B (8 KV-голов) = 8 030 261 248; связывание убирает vocab × d" }
