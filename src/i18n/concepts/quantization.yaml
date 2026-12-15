@@ -1,0 +1,856 @@
+# Text of the quantization concept page. Page structure: src/content/concepts/llm/quantization.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Quantization: number formats, methods and GPU support", ru: "Квантизация: форматы чисел, методы и поддержка в GPU" }
+summary:
+  en: "How many bits a number takes, how integers and floats (FP32 down to FP4) are stored, how quantization maps weights to a small grid with a scale, why it makes LLMs cheaper and faster, the main methods (GPTQ, AWQ, SmoothQuant, FP8), and which formats each GPU generation runs natively, from Volta to Blackwell."
+  ru: "Сколько бит занимает число, как хранятся целые числа и числа с плавающей точкой (от FP32 до FP4), как квантизация переводит веса на маленькую сетку с масштабом, почему это делает LLM дешевле и быстрее, основные методы (GPTQ, AWQ, SmoothQuant, FP8) и какие форматы каждое поколение GPU считает аппаратно, от Volta до Blackwell."
+
+# ---------------------------------------------------------------- idea
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Every number in a model is stored in a fixed number of bits. This is its **bit width**. A weight in FP32 takes 32 bits (4 bytes). In BF16 or FP16 it takes 16 bits (2 bytes). In INT8 or FP8 it takes 8 bits, and in INT4 or FP4 it takes 4 bits (half a byte).
+
+    **Quantization** stores weights (and sometimes activations and the KV cache) in fewer bits than the model was trained in. Fewer bits means fewer possible values. So each number is rounded to the nearest value on a coarse grid. A **scale** stretches that grid to fit the real numbers.
+
+    Think of a ruler. A ruler with millimetre marks measures well. A ruler with only 16 marks is cheap to carry, but every length is rounded to the nearest mark. If you choose where the marks go for each small piece of the job, the rounding hurts much less.
+
+    Why it pays off:
+
+    - **Memory.** A 7B model takes 14 GB in BF16 and about 3.6 GB in 4 bits. It fits on a smaller GPU, or leaves more room for the KV cache and more users.
+    - **Speed.** When an LLM generates text, each step reads all the weights from GPU memory. Fewer bytes to read means more tokens per second.
+    - **Faster maths.** If the GPU has hardware for the low-precision format (INT8, FP8, FP4 tensor cores), the matrix multiplications themselves also run faster.
+
+    The price is **rounding error**. Good quantization puts the error where the model does not care. The rest of this page shows how.
+  ru: |
+    Каждое число в модели хранится в фиксированном числе бит. Это его **разрядность (bit width)**. Вес в FP32 занимает 32 бита (4 байта). В BF16 или FP16 — 16 бит (2 байта). В INT8 или FP8 — 8 бит, а в INT4 или FP4 — 4 бита (полбайта).
+
+    **Квантизация (quantization)** — это хранение весов (а иногда активаций и KV cache) в меньшем числе бит, чем при обучении. Меньше бит — меньше возможных значений. Поэтому каждое число округляется до ближайшего значения на грубой сетке. **Масштаб (scale)** растягивает эту сетку под реальные числа.
+
+    Представьте линейку. Линейкой с миллиметровыми делениями удобно мерить точно. Линейку всего с 16 делениями легко носить, но каждая длина округляется до ближайшего деления. Если для каждого небольшого куска работы выбирать, где стоят деления, округление вредит гораздо меньше.
+
+    Зачем это нужно:
+
+    - **Память.** Модель на 7B занимает 14 GB в BF16 и около 3,6 GB в 4 битах. Она влезает в GPU поменьше или оставляет больше места под KV cache и пользователей.
+    - **Скорость.** Когда LLM генерирует текст, каждый шаг читает все веса из памяти GPU. Меньше байт на чтение — больше токенов в секунду.
+    - **Более быстрая математика.** Если у GPU есть аппаратная поддержка формата с низкой точностью (тензорные ядра для INT8, FP8, FP4), то и сами умножения матриц идут быстрее.
+
+    Цена — **ошибка округления**. Хорошая квантизация кладёт ошибку туда, где модели всё равно. Как это делается, показано ниже.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+# ---------------------------------------------------------------- formats
+h.formats: { en: "How numbers are stored", ru: "Как хранятся числа" }
+formats.body:
+  en: |
+    **Integers.** An $n$-bit signed integer uses *two's complement*. It stores whole numbers from −2ⁿ⁻¹ to 2ⁿ⁻¹ − 1.
+
+    - INT8: −128 … 127, that is 256 values.
+    - INT4: −8 … 7, that is 16 values.
+    - The step between neighbours is always exactly 1. To store 0.37 you must first divide by a scale. That is what quantization does (next section).
+
+    **Floats.** A floating-point number has three fields: **sign**, **exponent** and **mantissa** (also called *significand*). Its value is:
+
+    $$
+    x = (-1)^{s} \times 2^{E - \text{bias}} \times \left(1 + \frac{M}{2^{m}}\right)
+    $$
+
+    In words: the sign bit $s$ picks + or −. The exponent field $E$ picks a power of two, the "bucket" the number falls into. The bias ($2^{e-1}-1$ for $e$ exponent bits) lets the exponent be negative. The $m$ mantissa bits $M$ split each bucket into $2^m$ equal steps.
+
+    - **The exponent gives range.** More exponent bits mean bigger and smaller numbers.
+    - **The mantissa gives precision.** More mantissa bits mean finer steps. Just above 1 the step is $2^{-m}$.
+
+    Example: 3.3 in BF16 (8 exponent bits, 7 mantissa bits). 3.3 = 2¹ × 1.65. The mantissa keeps 7 bits: 0.65 × 128 = 83.2, rounded to 83. The stored value is 2 × (1 + 83/128) = **3.296875**. The error is 0.003. In FP8 E4M3 (3 mantissa bits) the same number becomes 2 × (1 + 5/8) = **3.25**.
+
+    <div class="table-wrap">
+
+    | Format | Bits: sign-exp-mantissa | Largest value | Step just above 1 | Typical use |
+    |---|---|---|---|---|
+    | FP32 | 32: 1-8-23 | ≈ 3.4 × 10³⁸ | 2⁻²³ ≈ 1.2 × 10⁻⁷ | master weights, optimizer state |
+    | TF32 | 19 bits used, stored in 32: 1-8-10 | ≈ 3.4 × 10³⁸ | 2⁻¹⁰ ≈ 0.001 | tensor-core maths for FP32 code (Ampere and newer) |
+    | FP16 | 16: 1-5-10 | 65,504 | 2⁻¹⁰ ≈ 0.001 | inference; training needs loss scaling |
+    | BF16 | 16: 1-8-7 | ≈ 3.4 × 10³⁸ | 2⁻⁷ ≈ 0.008 | default for training and inference |
+    | FP8 E4M3 | 8: 1-4-3 | 448 | 2⁻³ = 0.125 | weights, activations |
+    | FP8 E5M2 | 8: 1-5-2 | 57,344 | 2⁻² = 0.25 | gradients |
+    | FP6 E2M3 / E3M2 | 6: 1-2-3 / 1-3-2 | 7.5 / 28 | 0.125 / 0.25 | with a block scale (MXFP6) |
+    | FP4 E2M1 | 4: 1-2-1 | 6 | 0.5 | with a block scale (MXFP4, NVFP4) |
+    | INT8 | 8 | 127 (min −128) | 1 × scale | weights, activations |
+    | INT4 | 4 | 7 (min −8) | 1 × scale | weights |
+
+    </div>
+
+    Points to remember:
+
+    - **BF16 vs FP16.** BF16 keeps FP32's 8 exponent bits, so it has the same range and gradients do not overflow. It has fewer mantissa bits than FP16, so it is *less* precise. That is why BF16 replaced FP16 for training: range matters more than precision there.
+    - **The two FP8 formats.** E4M3 has more precision and a max of 448. E5M2 has more range (max 57,344). E4M3 in the OCP and NVIDIA version has no infinity. It uses the all-ones exponent for numbers and keeps only one NaN code, which is how it reaches 448.
+    - **FP4 has only 8 magnitudes:** 0, 0.5, 1, 1.5, 2, 3, 4, 6. On its own it is useless. It works only with a scale shared by a small block of values (see the GPU section).
+    - **Floats have relative error, integers have absolute error.** A float's step grows with the number, so small and large values both get about the same *relative* precision. An integer grid has the same step everywhere, so small values lose the most.
+  ru: |
+    **Целые числа.** $n$-битное знаковое целое хранится в *дополнительном коде (two's complement)*. Оно вмещает целые от −2ⁿ⁻¹ до 2ⁿ⁻¹ − 1.
+
+    - INT8: −128 … 127, то есть 256 значений.
+    - INT4: −8 … 7, то есть 16 значений.
+    - Шаг между соседями всегда ровно 1. Чтобы сохранить 0,37, сначала надо поделить на масштаб. Этим и занимается квантизация (следующий раздел).
+
+    **Числа с плавающей точкой (floats).** У такого числа три поля: **знак** (sign), **экспонента** (exponent) и **мантисса** (mantissa, её ещё называют *significand*). Значение такое:
+
+    $$
+    x = (-1)^{s} \times 2^{E - \text{bias}} \times \left(1 + \frac{M}{2^{m}}\right)
+    $$
+
+    Словами: бит знака $s$ выбирает плюс или минус. Поле экспоненты $E$ выбирает степень двойки — «корзину», в которую попадает число. Смещение (bias, $2^{e-1}-1$ для $e$ бит экспоненты) позволяет экспоненте быть отрицательной. $m$ бит мантиссы $M$ делят каждую корзину на $2^m$ равных шагов.
+
+    - **Экспонента даёт диапазон.** Больше бит экспоненты — больше самые большие и меньше самые маленькие числа.
+    - **Мантисса даёт точность.** Больше бит мантиссы — мельче шаги. Сразу после 1 шаг равен $2^{-m}$.
+
+    Пример: 3,3 в BF16 (8 бит экспоненты, 7 бит мантиссы). 3,3 = 2¹ × 1,65. Мантисса хранит 7 бит: 0,65 × 128 = 83,2, округляем до 83. Сохранится 2 × (1 + 83/128) = **3,296875**. Ошибка 0,003. В FP8 E4M3 (3 бита мантиссы) то же число станет 2 × (1 + 5/8) = **3,25**.
+
+    <div class="table-wrap">
+
+    | Формат | Биты: знак-эксп-мантисса | Максимум | Шаг сразу после 1 | Где применяют |
+    |---|---|---|---|---|
+    | FP32 | 32: 1-8-23 | ≈ 3,4 × 10³⁸ | 2⁻²³ ≈ 1,2 × 10⁻⁷ | мастер-веса, состояние оптимизатора |
+    | TF32 | 19 бит, хранится в 32: 1-8-10 | ≈ 3,4 × 10³⁸ | 2⁻¹⁰ ≈ 0,001 | математика тензорных ядер для кода на FP32 (Ampere и новее) |
+    | FP16 | 16: 1-5-10 | 65 504 | 2⁻¹⁰ ≈ 0,001 | инференс; для обучения нужен loss scaling |
+    | BF16 | 16: 1-8-7 | ≈ 3,4 × 10³⁸ | 2⁻⁷ ≈ 0,008 | стандарт для обучения и инференса |
+    | FP8 E4M3 | 8: 1-4-3 | 448 | 2⁻³ = 0,125 | веса, активации |
+    | FP8 E5M2 | 8: 1-5-2 | 57 344 | 2⁻² = 0,25 | градиенты |
+    | FP6 E2M3 / E3M2 | 6: 1-2-3 / 1-3-2 | 7,5 / 28 | 0,125 / 0,25 | с масштабом на блок (MXFP6) |
+    | FP4 E2M1 | 4: 1-2-1 | 6 | 0,5 | с масштабом на блок (MXFP4, NVFP4) |
+    | INT8 | 8 | 127 (мин. −128) | 1 × scale | веса, активации |
+    | INT4 | 4 | 7 (мин. −8) | 1 × scale | веса |
+
+    </div>
+
+    Что запомнить:
+
+    - **BF16 против FP16.** BF16 сохраняет 8 бит экспоненты от FP32, поэтому диапазон тот же, и градиенты не переполняются. Бит мантиссы у него меньше, чем у FP16, значит, он *менее* точный. Поэтому для обучения BF16 вытеснил FP16: там диапазон важнее точности.
+    - **Два формата FP8.** У E4M3 больше точность и максимум 448. У E5M2 больше диапазон (максимум 57 344). В версии OCP и NVIDIA у E4M3 нет бесконечности. Экспонента из одних единиц тоже хранит числа, а под NaN оставлен один код. Так и получается максимум 448.
+    - **У FP4 всего 8 значений по модулю:** 0; 0,5; 1; 1,5; 2; 3; 4; 6. Сам по себе он бесполезен. Работает только с масштабом, общим для небольшого блока значений (см. раздел про GPU).
+    - **У float ошибка относительная, у целых — абсолютная.** Шаг float растёт вместе с числом, поэтому маленькие и большие значения получают примерно одинаковую *относительную* точность. У целочисленной сетки шаг везде одинаковый, поэтому больше всего теряют маленькие значения.
+
+# ---------------------------------------------------------------- memory
+h.memory: { en: "Memory maths for the weights", ru: "Сколько памяти занимают веса" }
+memory.body:
+  en: |
+    The rule is simple:
+
+    $$
+    \text{bytes} = \text{params} \times \frac{\text{bits per weight}}{8}
+    $$
+
+    In words: multiply the number of parameters by the bits per weight, then divide by 8 to get bytes.
+
+    **A 7B model:**
+
+    - FP32: 7 × 10⁹ × 32 / 8 = 7 × 10⁹ × 4 = **28 GB**.
+    - BF16 / FP16: 7 × 10⁹ × 2 = **14 GB**.
+    - INT8 / FP8: 7 × 10⁹ × 1 = **7 GB**.
+    - INT4: 7 × 10⁹ × 0.5 = **3.5 GB**, plus the scales. With one FP16 scale (2 bytes) per group of 128 weights: 7 × 10⁹ / 128 × 2 bytes ≈ 0.11 GB. Total ≈ **3.6 GB**, which is 4 + 16/128 = 4.125 bits per weight.
+
+    **A 70B model:** 140 GB in BF16 (two 80 GB GPUs at least), 70 GB in FP8, about 36 GB in INT4 with group-128 scales. In 4 bits it fits on one 48 GB or 80 GB GPU.
+
+    Real checkpoints are a bit bigger than this. The embeddings and the output layer often stay in 16 bits. And at serving time you still need room for the [KV cache](../kv-cache/) and activations, which weight quantization does not shrink.
+  ru: |
+    Правило простое:
+
+    $$
+    \text{bytes} = \text{params} \times \frac{\text{bits per weight}}{8}
+    $$
+
+    Словами: умножьте число параметров на число бит на вес и поделите на 8 — получите байты.
+
+    **Модель на 7B:**
+
+    - FP32: 7 × 10⁹ × 32 / 8 = 7 × 10⁹ × 4 = **28 GB**.
+    - BF16 / FP16: 7 × 10⁹ × 2 = **14 GB**.
+    - INT8 / FP8: 7 × 10⁹ × 1 = **7 GB**.
+    - INT4: 7 × 10⁹ × 0,5 = **3,5 GB** плюс масштабы. С одним масштабом в FP16 (2 байта) на группу из 128 весов: 7 × 10⁹ / 128 × 2 байта ≈ 0,11 GB. Итого ≈ **3,6 GB**, то есть 4 + 16/128 = 4,125 бита на вес.
+
+    **Модель на 70B:** 140 GB в BF16 (минимум две GPU по 80 GB), 70 GB в FP8, около 36 GB в INT4 с масштабами на группы по 128. В 4 битах она влезает в одну GPU на 48 GB или 80 GB.
+
+    Реальные чекпоинты немного больше. Embeddings и выходной слой часто остаются в 16 битах. А при сервинге ещё нужно место под [KV cache](../kv-cache/) и активации, которые квантизация весов не уменьшает.
+
+# ---------------------------------------------------------------- quantization maths
+h.quant: { en: "Quantization: map numbers to a small grid", ru: "Квантизация: переводим числа на маленькую сетку" }
+quant.body:
+  en: |
+    Take a group of real numbers $x$ (for example, one row of a weight matrix). Pick a **scale** $s$ and, optionally, a **zero point** $z$. Then:
+
+    $$
+    q = \operatorname{clamp}\!\left(\operatorname{round}\!\left(\frac{x}{s}\right) + z,\; q_\text{min},\; q_\text{max}\right), \qquad \hat{x} = s \cdot (q - z)
+    $$
+
+    In words: divide by the scale, round to the nearest integer, shift by the zero point, and cut off anything outside the integer range. That gives the stored integer $q$. To use the weight, multiply back: $\hat{x}$ is the *dequantized* value. The difference $x - \hat{x}$ is the quantization error. Inside the range it is at most $s/2$, half a grid step.
+
+    **Symmetric** ($z = 0$). The grid is centred on 0. Set $s = \max|x| / q_\text{max}$, where $q_\text{max} = 127$ for INT8 and $7$ for INT4. Most libraries use −7 … 7 for INT4 and leave −8 unused, so that +x and −x get the same treatment. Weights are roughly centred on 0, so symmetric is the usual choice for weights. It is also cheaper inside the matmul, because there is no zero point to subtract.
+
+    **Asymmetric** (with $z$). The grid covers $[\min x, \max x]$ exactly: $s = (\max x - \min x)/(2^b - 1)$ and $z = \operatorname{round}(-\min x / s)$. This uses all $2^b$ levels (0 … 15 for 4 bits) even when the data is not centred. It suits activations after ReLU or GELU, which are mostly positive. The zero point is chosen so that the real 0 lands exactly on a grid point.
+
+    **Worked example, INT4 symmetric.** Weights $[-0.62,\ 0.13,\ 0.35,\ 1.4]$.
+
+    1. Scale: $s = 1.4 / 7 = 0.2$.
+    2. Divide: $[-3.1,\ 0.65,\ 1.75,\ 7]$.
+    3. Round: $q = [-3,\ 1,\ 2,\ 7]$. These four small integers are what we store.
+    4. Dequantize: $\hat{x} = 0.2 \cdot q = [-0.6,\ 0.2,\ 0.4,\ 1.4]$.
+    5. Errors: $0.02,\ 0.07,\ 0.05,\ 0$. All are at most $s/2 = 0.1$.
+
+    Now add one **outlier**, a weight of 7.0. The scale becomes 7.0 / 7 = 1.0. Then 0.13 and 0.35 both round to 0, and −0.62 becomes −1. One big value ruined the grid for everyone. Try it below with the outliers switched on.
+  ru: |
+    Возьмём группу вещественных чисел $x$ (например, одну строку матрицы весов). Выберем **масштаб (scale)** $s$ и, если нужно, **нулевую точку (zero point)** $z$. Тогда:
+
+    $$
+    q = \operatorname{clamp}\!\left(\operatorname{round}\!\left(\frac{x}{s}\right) + z,\; q_\text{min},\; q_\text{max}\right), \qquad \hat{x} = s \cdot (q - z)
+    $$
+
+    Словами: делим на масштаб, округляем до целого, сдвигаем на нулевую точку и обрезаем всё, что выходит за целочисленный диапазон. Получаем хранимое целое $q$. Чтобы использовать вес, умножаем обратно: $\hat{x}$ — это *деквантизованное (dequantized)* значение. Разница $x - \hat{x}$ — ошибка квантизации. Внутри диапазона она не больше $s/2$, половины шага сетки.
+
+    **Симметричная схема** ($z = 0$). Сетка центрирована на нуле. Берём $s = \max|x| / q_\text{max}$, где $q_\text{max} = 127$ для INT8 и $7$ для INT4. Большинство библиотек для INT4 используют −7 … 7 и не используют −8, чтобы +x и −x обрабатывались одинаково. Веса примерно центрированы около нуля, поэтому для весов обычно берут симметричную схему. Она ещё и дешевле внутри умножения матриц: не нужно вычитать нулевую точку.
+
+    **Асимметричная схема** (с $z$). Сетка ровно покрывает $[\min x, \max x]$: $s = (\max x - \min x)/(2^b - 1)$ и $z = \operatorname{round}(-\min x / s)$. Так используются все $2^b$ уровней (0 … 15 для 4 бит), даже если данные не центрированы. Подходит для активаций после ReLU или GELU, которые почти все положительные. Нулевую точку выбирают так, чтобы настоящий 0 попадал точно на узел сетки.
+
+    **Пример, INT4 симметрично.** Веса $[-0.62,\ 0.13,\ 0.35,\ 1.4]$.
+
+    1. Масштаб: $s = 1.4 / 7 = 0.2$.
+    2. Делим: $[-3.1,\ 0.65,\ 1.75,\ 7]$.
+    3. Округляем: $q = [-3,\ 1,\ 2,\ 7]$. Именно эти четыре маленьких целых мы и храним.
+    4. Деквантизуем: $\hat{x} = 0.2 \cdot q = [-0.6,\ 0.2,\ 0.4,\ 1.4]$.
+    5. Ошибки: $0.02,\ 0.07,\ 0.05,\ 0$. Все не больше $s/2 = 0.1$.
+
+    Теперь добавим один **выброс (outlier)** — вес 7,0. Масштаб станет 7,0 / 7 = 1,0. Тогда 0,13 и 0,35 оба округлятся до 0, а −0,62 станет −1. Одно большое значение испортило сетку для всех. Попробуйте ниже с включёнными выбросами.
+gran.body:
+  en: |
+    **Granularity: how many weights share one scale.** This is the main knob against outliers.
+
+    - **Per-tensor:** one scale for the whole matrix. Cheapest, but one outlier anywhere sets the grid for millions of weights.
+    - **Per-channel:** one scale per output row of the weight matrix. Standard for INT8 weights. It costs nothing at runtime, because the scale can be applied to the matmul output.
+    - **Per-group (block-wise):** one scale for every $g$ consecutive weights inside a row, for example $g = 128$. Standard for 4-bit weights.
+
+    Smaller groups track the local range better, so the error drops. But every group stores its own scale (and zero point). The cost in **effective bits per weight** is:
+
+    $$
+    \text{bits}_\text{eff} = b + \frac{\text{scale bits} + \text{zero-point bits}}{g}
+    $$
+
+    - INT4, $g = 128$, FP16 scale: 4 + 16/128 = **4.125** bits.
+    - INT4, $g = 128$, FP16 scale and FP16 zero point: 4 + 32/128 = **4.25** bits.
+    - INT4, $g = 32$, FP16 scale: 4 + 16/32 = **4.5** bits.
+    - MXFP4 (FP4 values, one 8-bit scale per 32): 4 + 8/32 = **4.25** bits. NVFP4 (one 8-bit scale per 16): 4 + 8/16 = **4.5** bits.
+
+    So when someone says a model is "4-bit, group size 128" or "4.25 bits per weight", it means 4-bit codes plus the share of the scales. Libraries that pack zero points as 4-bit integers land in between (4 + 20/128 ≈ 4.16).
+  ru: |
+    **Гранулярность (granularity): сколько весов делят один масштаб.** Это главная ручка против выбросов.
+
+    - **Per-tensor:** один масштаб на всю матрицу. Дешевле всего, но один выброс где угодно задаёт сетку для миллионов весов.
+    - **Per-channel:** один масштаб на каждую выходную строку матрицы весов. Стандарт для весов в INT8. Ничего не стоит во время работы: масштаб можно применить к выходу матричного умножения.
+    - **Per-group (по блокам, block-wise):** один масштаб на каждые $g$ подряд идущих весов внутри строки, например $g = 128$. Стандарт для 4-битных весов.
+
+    Маленькие группы лучше подстраиваются под местный диапазон, поэтому ошибка падает. Но каждая группа хранит свой масштаб (и нулевую точку). Цена в **эффективных битах на вес (effective bits per weight)**:
+
+    $$
+    \text{bits}_\text{eff} = b + \frac{\text{scale bits} + \text{zero-point bits}}{g}
+    $$
+
+    - INT4, $g = 128$, масштаб в FP16: 4 + 16/128 = **4,125** бита.
+    - INT4, $g = 128$, масштаб и нулевая точка в FP16: 4 + 32/128 = **4,25** бита.
+    - INT4, $g = 32$, масштаб в FP16: 4 + 16/32 = **4,5** бита.
+    - MXFP4 (значения FP4, один 8-битный масштаб на 32): 4 + 8/32 = **4,25** бита. NVFP4 (один 8-битный масштаб на 16): 4 + 8/16 = **4,5** бита.
+
+    Поэтому, когда говорят, что модель «4-битная с group size 128» или «4,25 бита на вес», имеют в виду 4-битные коды плюс долю масштабов. Библиотеки, которые упаковывают нулевые точки как 4-битные целые, оказываются посередине (4 + 20/128 ≈ 4,16).
+
+# ---------------------------------------------------------------- what gets quantized
+h.kinds: { en: "What gets quantized, and when", ru: "Что квантизуют и когда" }
+kinds.body:
+  en: |
+    Names like **W4A16** say how many bits the **w**eights and the **a**ctivations use.
+
+    - **Weight-only: W8A16, W4A16.** Weights are stored in 8 or 4 bits. Right before the matmul, the kernel turns them back into FP16/BF16 (it *dequantizes* them in fast on-chip memory). The maths runs in 16 bits. This saves memory and memory traffic, not FLOPs. GPTQ, AWQ and GGUF models are usually weight-only.
+    - **Weights and activations: W8A8 (INT8 or FP8), W4A4 (FP4).** Both inputs of the matmul are low-precision, so the GPU can use its low-precision tensor cores. This saves FLOPs too, but only on hardware that supports the format. Activations are harder to quantize than weights (see the outlier section).
+    - **KV cache: FP8 or INT8/INT4.** Shrinks the per-user memory that grows with context. See the [KV cache page](../kv-cache/).
+
+    **When the quantization happens:**
+
+    - **PTQ, post-training quantization.** Take a trained model and quantize it, using a small *calibration set* (a few hundred samples) to measure activation ranges or to fit the rounding. Minutes to hours, no training. This is what almost everyone does for 8-bit and most 4-bit models.
+    - **QAT, quantization-aware training.** Train or fine-tune with the rounding simulated in the forward pass ("fake quantization"). The backward pass treats the rounding as the identity (the *straight-through estimator*). The model learns weights that survive rounding. It costs a training run but gives better quality at 4 bits and below.
+  ru: |
+    Обозначения вроде **W4A16** говорят, сколько бит у **в**есов (**w**eights) и у **а**ктиваций (**a**ctivations).
+
+    - **Только веса (weight-only): W8A16, W4A16.** Веса хранятся в 8 или 4 битах. Прямо перед умножением ядро (kernel) переводит их обратно в FP16/BF16 (*деквантизует*) в быстрой памяти на чипе. Математика идёт в 16 битах. Это экономит память и трафик памяти, но не FLOPs. Модели GPTQ, AWQ и GGUF обычно weight-only.
+    - **Веса и активации: W8A8 (INT8 или FP8), W4A4 (FP4).** Оба входа матричного умножения в низкой точности, поэтому GPU может использовать свои тензорные ядра (tensor cores) для низкой точности. Это экономит и FLOPs, но только на железе, которое поддерживает формат. Активации квантизовать труднее, чем веса (см. раздел про выбросы).
+    - **KV cache: FP8 или INT8/INT4.** Уменьшает память на пользователя, которая растёт с контекстом. См. [страницу про KV cache](../kv-cache/).
+
+    **Когда делают квантизацию:**
+
+    - **PTQ, квантизация после обучения (post-training quantization).** Берём обученную модель и квантизуем её. Небольшой *калибровочный набор (calibration set)* из нескольких сотен примеров нужен, чтобы измерить диапазоны активаций или подобрать округление. Минуты или часы, без обучения. Так делают почти все для 8 бит и для большинства 4-битных моделей.
+    - **QAT, обучение с учётом квантизации (quantization-aware training).** Обучаем или дообучаем модель, а в прямом проходе имитируем округление («фейковая квантизация», fake quantization). Обратный проход считает округление тождественной функцией (*straight-through estimator*). Модель учит веса, которые переживают округление. Это стоит запуска обучения, но даёт лучшее качество на 4 битах и ниже.
+
+# ---------------------------------------------------------------- speed
+h.speed: { en: "Why it makes inference faster", ru: "Почему инференс становится быстрее" }
+speed.body:
+  en: |
+    There are two different speed-ups. Do not mix them up in an interview.
+
+    **1. Fewer bytes to read (works on any GPU).** When an LLM generates text one token at a time (*decode*), each step multiplies every weight by a single token's vector. That is about 1 FLOP per byte read. The GPU spends its time waiting on memory: decode is *memory-bandwidth-bound*. So the time per token is at least *bytes of weights ÷ memory bandwidth*.
+
+    Example: a 7B model on an H100 SXM (memory bandwidth roughly 3.35 TB/s), batch 1.
+
+    - BF16: 14 GB / 3.35 TB/s ≈ 4.2 ms per token → at most about **240 tokens/s**.
+    - INT8: 7 GB → ≈ 2.1 ms → at most about **480 tokens/s**.
+    - INT4 with scales: 3.6 GB → ≈ 1.1 ms → at most about **930 tokens/s**.
+
+    These are upper bounds. The step also reads the KV cache, and the kernels spend time unpacking 4-bit values. Real weight-only INT4 speed-ups at small batch are often 2–3×, not 4×. The GPTQ paper reported about 3.25× over FP16 on an A100.
+
+    **2. Faster maths (needs hardware support).** *Prefill* (reading the prompt) and large-batch serving are *compute-bound*: the GPU is busy multiplying. Here fewer bytes do not help. What helps is doing the multiplication itself in fewer bits. On an H100, FP8 tensor cores do about 2× the FLOPs of BF16. But only W8A8 or W4A4 schemes use them. A W4A16 model still multiplies in BF16, so its prefill is not faster, and at large batch the unpacking cost can even make it slower than plain BF16.
+
+    The [inference optimization page](../inference-optimization/) puts this together with batching, speculative decoding and the other serving tricks.
+  ru: |
+    Есть два разных ускорения. На интервью их нельзя путать.
+
+    **1. Меньше байт читать (работает на любой GPU).** Когда LLM генерирует текст по одному токену (*decode*), каждый шаг умножает каждый вес на вектор одного токена. Это около 1 FLOP на прочитанный байт. GPU в основном ждёт память: decode *упирается в пропускную способность памяти (memory-bandwidth-bound)*. Поэтому время на токен не меньше, чем *байты весов ÷ пропускная способность памяти*.
+
+    Пример: модель 7B на H100 SXM (пропускная способность памяти примерно 3,35 TB/s), batch 1.
+
+    - BF16: 14 GB / 3,35 TB/s ≈ 4,2 мс на токен → максимум около **240 токенов/с**.
+    - INT8: 7 GB → ≈ 2,1 мс → максимум около **480 токенов/с**.
+    - INT4 с масштабами: 3,6 GB → ≈ 1,1 мс → максимум около **930 токенов/с**.
+
+    Это верхние оценки. Шаг ещё читает KV cache, а ядра тратят время на распаковку 4-битных значений. Реальное ускорение weight-only INT4 при маленьком batch часто 2–3×, а не 4×. В статье GPTQ сообщали примерно о 3,25× относительно FP16 на A100.
+
+    **2. Быстрее сама математика (нужна поддержка в железе).** *Prefill* (чтение промпта) и сервинг с большим batch *упираются в вычисления (compute-bound)*: GPU занята умножением. Здесь меньше байт не помогает. Помогает делать само умножение в меньшем числе бит. На H100 тензорные ядра FP8 дают примерно 2× FLOPs по сравнению с BF16. Но их используют только схемы W8A8 или W4A4. Модель W4A16 всё равно умножает в BF16, поэтому её prefill не быстрее, а при большом batch расходы на распаковку могут сделать её даже медленнее обычного BF16.
+
+    На [странице про оптимизацию инференса](../inference-optimization/) это собрано вместе с batching, speculative decoding и другими приёмами сервинга.
+
+# ---------------------------------------------------------------- code
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    Symmetric INT4 quantization with one scale per group of 128, from scratch:
+
+    ```python
+    import numpy as np
+
+    def quantize_per_group(w, bits=4, group=128):
+        # w: (rows, cols), cols divisible by group. One scale per group of `group` weights in a row.
+        qmax = 2 ** (bits - 1) - 1                        # 7 for INT4, 127 for INT8
+        g = w.reshape(w.shape[0], -1, group)              # (rows, n_groups, group)
+        scale = np.abs(g).max(axis=-1, keepdims=True) / qmax
+        scale = np.where(scale == 0, 1.0, scale)          # all-zero group: avoid 0 / 0
+        q = np.clip(np.round(g / scale), -qmax, qmax).astype(np.int8)
+        return q, scale
+
+    def dequantize(q, scale):
+        return (q * scale).reshape(q.shape[0], -1)
+
+    w = np.random.randn(4096, 4096).astype(np.float32) * 0.02
+    q, s = quantize_per_group(w)
+    print(np.abs(w - dequantize(q, s)).max() <= s.max() / 2)   # True: error ≤ half a step
+    print(4 + 16 / 128)                                         # 4.125 bits/weight with FP16 scales
+    ```
+
+    Three things to notice:
+
+    - The scale comes from the group's largest absolute value. That is why one outlier hurts its whole group.
+    - Real kernels pack two 4-bit codes into one byte and keep scales in FP16 or BF16. Here `int8` is used only for clarity.
+    - In practice you call a library. In vLLM, `quantization="fp8"` quantizes the weights to FP8 when loading, and `kv_cache_dtype="fp8"` stores the KV cache in FP8. Pre-quantized GPTQ or AWQ checkpoints are loaded as they are.
+  ru: |
+    Симметричная квантизация INT4 с одним масштабом на группу из 128, с нуля:
+
+    ```python
+    import numpy as np
+
+    def quantize_per_group(w, bits=4, group=128):
+        # w: (rows, cols), cols делится на group. Один масштаб на каждые `group` весов в строке.
+        qmax = 2 ** (bits - 1) - 1                        # 7 для INT4, 127 для INT8
+        g = w.reshape(w.shape[0], -1, group)              # (rows, n_groups, group)
+        scale = np.abs(g).max(axis=-1, keepdims=True) / qmax
+        scale = np.where(scale == 0, 1.0, scale)          # группа из нулей: избегаем 0 / 0
+        q = np.clip(np.round(g / scale), -qmax, qmax).astype(np.int8)
+        return q, scale
+
+    def dequantize(q, scale):
+        return (q * scale).reshape(q.shape[0], -1)
+
+    w = np.random.randn(4096, 4096).astype(np.float32) * 0.02
+    q, s = quantize_per_group(w)
+    print(np.abs(w - dequantize(q, s)).max() <= s.max() / 2)   # True: ошибка ≤ половины шага
+    print(4 + 16 / 128)                                         # 4.125 бита на вес с масштабами в FP16
+    ```
+
+    На что обратить внимание:
+
+    - Масштаб берётся из самого большого по модулю значения в группе. Поэтому один выброс портит всю свою группу.
+    - Реальные ядра упаковывают два 4-битных кода в один байт и хранят масштабы в FP16 или BF16. Здесь `int8` только для наглядности.
+    - На практике вызывают библиотеку. В vLLM `quantization="fp8"` переводит веса в FP8 при загрузке, а `kv_cache_dtype="fp8"` хранит KV cache в FP8. Готовые чекпоинты GPTQ или AWQ загружаются как есть.
+
+# ---------------------------------------------------------------- outliers (senior)
+h.outliers: { en: "The outlier problem in LLM activations", ru: "Проблема выбросов в активациях LLM" }
+outliers.intro:
+  en: |
+    LLM weights quantize well. Activations are harder: in large models a few hidden channels carry values far larger than the rest, in almost every token. With one scale per tensor, those channels set the grid and everything else collapses toward 0.
+  ru: |
+    Веса LLM квантизуются хорошо. С активациями сложнее: в больших моделях несколько скрытых каналов несут значения гораздо больше остальных, почти в каждом токене. С одним масштабом на тензор эти каналы задают сетку, и всё остальное прижимается к нулю.
+outliers.teaser: { en: "why per-channel scales don't work for activations, LLM.int8(), SmoothQuant, rotations", ru: "почему масштаб на канал не работает для активаций, LLM.int8(), SmoothQuant, повороты" }
+outliers.body:
+  en: |
+    This is why W8A8 is harder than W8A16, and why W4A4 needed new tricks.
+
+    **Why not just use a scale per activation channel?** Look at the matmul $Y = XW$, where $X$ is (tokens × channels). A scale per **token** (row of $X$) and a scale per **output column** of $W$ can both be pulled out of the sum:
+
+    $$
+    Y_{ij} \approx s^{x}_{i}\, s^{w}_{j} \sum_k q^{x}_{ik}\, q^{w}_{kj}
+    $$
+
+    So the integer matmul runs as is, and the scales are applied to the output. A scale per **input channel** $k$ sits *inside* the sum, so the fast integer matmul can no longer be used. But the outliers live exactly in some input channels $k$. That is the core difficulty.
+
+    **LLM.int8() (Dettmers et al., 2022): split the matmul.** It uses a scale per token for $X$ and per output column for $W$ (*vector-wise* quantization). Then it finds the channels where any activation has magnitude ≥ 6. Those few columns of $X$, and the matching rows of $W$, go through an FP16 matmul. The rest, more than 99.9% of the values, run in INT8. The paper showed no quality loss up to 175B parameters. The catch: it saves memory but is *slower* than FP16. The Hugging Face write-up measured BLOOM-176B about 15–23% slower.
+
+    **SmoothQuant (Xiao et al., 2022): move the difficulty into the weights.** Divide each activation channel $j$ by a factor $s_j$ and multiply row $j$ of $W$ by the same $s_j$:
+
+    $$
+    Y = \big(X\, \operatorname{diag}(s)^{-1}\big)\big(\operatorname{diag}(s)\, W\big), \qquad s_j = \frac{\max|X_j|^{\alpha}}{\max|W_j|^{1-\alpha}}
+    $$
+
+    In words: the result is exactly the same, but the big activation channels get smaller and the matching weights get bigger. With $\alpha \approx 0.5$ both sides end up equally hard to quantize. The factor $1/s$ is folded into the previous LayerNorm, so it costs nothing at runtime. Then plain INT8 W8A8 works. The paper reported up to 1.56× speed-up and 2× memory saving with negligible loss.
+
+    **Rotations (QuaRot, SpinQuant).** Multiply activations by an orthogonal matrix (often a Hadamard matrix) and the weights by its inverse. The output is unchanged, but the outlier energy is spread over all channels, so no channel sticks out. This made W4A4 workable. NVIDIA's NVFP4 training recipe also uses random Hadamard transforms for the same reason.
+
+    **How to find outliers in practice:** log the per-channel max |activation| on calibration data for every linear layer. A few channels 10× or more above the median is the classic sign. Look also at the input of the MLP down-projection, which often has the worst range.
+  ru: |
+    Поэтому W8A8 сложнее, чем W8A16, а для W4A4 понадобились новые приёмы.
+
+    **Почему не взять масштаб на каждый канал активаций?** Посмотрим на умножение $Y = XW$, где $X$ имеет размер (токены × каналы). Масштаб на **токен** (строку $X$) и масштаб на **выходной столбец** $W$ можно вынести из суммы:
+
+    $$
+    Y_{ij} \approx s^{x}_{i}\, s^{w}_{j} \sum_k q^{x}_{ik}\, q^{w}_{kj}
+    $$
+
+    Значит, целочисленное умножение идёт как есть, а масштабы применяются к выходу. Масштаб на **входной канал** $k$ стоит *внутри* суммы, и быстрое целочисленное умножение уже не использовать. А выбросы живут как раз в некоторых входных каналах $k$. В этом и вся сложность.
+
+    **LLM.int8() (Dettmers et al., 2022): разделить умножение.** Масштаб на токен для $X$ и на выходной столбец для $W$ (*vector-wise* квантизация). Затем ищутся каналы, где хоть одна активация по модулю ≥ 6. Эти немногие столбцы $X$ и соответствующие строки $W$ идут через умножение в FP16. Остальное — больше 99,9% значений — считается в INT8. В статье показали отсутствие потери качества вплоть до 175B параметров. Подвох: память экономится, но это *медленнее* FP16. В разборе Hugging Face BLOOM-176B оказалась примерно на 15–23% медленнее.
+
+    **SmoothQuant (Xiao et al., 2022): перенести трудность в веса.** Делим каждый канал активаций $j$ на множитель $s_j$ и умножаем строку $j$ матрицы $W$ на тот же $s_j$:
+
+    $$
+    Y = \big(X\, \operatorname{diag}(s)^{-1}\big)\big(\operatorname{diag}(s)\, W\big), \qquad s_j = \frac{\max|X_j|^{\alpha}}{\max|W_j|^{1-\alpha}}
+    $$
+
+    Словами: результат точно тот же, но большие каналы активаций становятся меньше, а соответствующие веса — больше. При $\alpha \approx 0.5$ обе стороны становятся одинаково трудными для квантизации. Множитель $1/s$ вливается в предыдущий LayerNorm, поэтому во время работы ничего не стоит. После этого работает обычный INT8 W8A8. В статье сообщали об ускорении до 1,56× и экономии памяти в 2× при пренебрежимой потере качества.
+
+    **Повороты (rotations: QuaRot, SpinQuant).** Умножаем активации на ортогональную матрицу (часто матрицу Адамара, Hadamard), а веса — на обратную. Выход не меняется, но энергия выбросов размазывается по всем каналам, и ни один канал не торчит. Это сделало W4A4 рабочим. В рецепте NVIDIA для обучения в NVFP4 тоже используют случайные преобразования Адамара по той же причине.
+
+    **Как найти выбросы на практике:** запишите максимум |активации| по каждому каналу на калибровочных данных для каждого линейного слоя. Несколько каналов в 10 и более раз выше медианы — классический признак. Смотрите и на вход down-проекции в MLP: там диапазон часто хуже всего.
+
+# ---------------------------------------------------------------- methods (senior)
+h.methods: { en: "4-bit weight methods: GPTQ, AWQ, GGUF", ru: "Методы для 4-битных весов: GPTQ, AWQ, GGUF" }
+methods.intro:
+  en: |
+    At 4 bits, plain rounding to the nearest level (*round-to-nearest*, RTN) loses noticeable quality on many models, and much more at 3 bits. GPTQ and AWQ are the two standard fixes. Both need only a small calibration set and minutes to a few hours.
+  ru: |
+    На 4 битах простое округление до ближайшего уровня (*round-to-nearest*, RTN) заметно портит качество многих моделей, а на 3 битах — гораздо сильнее. GPTQ и AWQ — два стандартных способа это исправить. Обоим нужен только небольшой калибровочный набор и от нескольких минут до нескольких часов.
+methods.teaser: { en: "how GPTQ and AWQ work, what 'g128' means, GGUF k-quants, and where QLoRA's NF4 fits", ru: "как работают GPTQ и AWQ, что значит «g128», k-quants в GGUF и где здесь NF4 из QLoRA" }
+methods.body:
+  en: |
+    Both methods aim at the same thing: keep the layer's **output** close to the original, $\|WX - \hat{W}X\|^2$ on real inputs $X$. The error in the weights themselves matters less.
+
+    **GPTQ (Frantar et al., 2022): fix the rounding error as you go.**
+
+    - Work on one layer at a time. Run calibration data through it to get its inputs $X$.
+    - Quantize the weight matrix one input column at a time.
+    - After rounding a column, change the *not yet quantized* columns a little so that the layer output moves back toward the original. How much to change each one comes from the inverse of $H = 2XX^\top$ (the *Hessian* of the output error). It tells how the input channels are correlated: if two channels move together, an error in one can be cancelled by the other.
+    - It is based on the older Optimal Brain Surgeon idea, made fast with batched updates and a Cholesky decomposition. The paper quantized 175B models in about 4 GPU hours, to 3–4 bits.
+    - Options: group size (128 is common), and "act-order", which quantizes the most important columns first.
+    - Risk: it fits the calibration data. Use calibration text that looks like your traffic (code, other languages, chat format).
+
+    **AWQ (Lin et al., 2023): protect the important channels by scaling.**
+
+    - Observation: about 1% of weights matter much more than the rest. They are the ones connected to input channels with **large activations**, not the ones with large weights.
+    - Keeping them in FP16 would work, but mixed formats are slow. Instead, multiply those weight channels by a factor $s > 1$ before quantization and divide the matching activations by $s$. The output is the same, but those weights now use more of the grid, so their relative rounding error shrinks.
+    - The factor comes from the mean activation size per channel, $s = \bar{x}^{\alpha}$, with $\alpha$ picked per layer by a small grid search.
+    - No backprop and no weight reconstruction, so it overfits calibration data less than GPTQ. INT4 with group 128 is the usual setting. It won the MLSys 2024 best paper award.
+
+    <div class="table-wrap">
+
+    | Method | What it quantizes | Main idea | Typical use |
+    |---|---|---|---|
+    | RTN | weights | just round, per group | quick baseline; fine at 8 bits |
+    | GPTQ | weights (W4A16, W3A16) | compensate rounding error with second-order info | 4-bit GPU serving |
+    | AWQ | weights (W4A16) | scale salient channels found from activations | 4-bit GPU serving, edge |
+    | LLM.int8() | W8A8 + FP16 outliers | split outlier columns into FP16 | memory saving, not speed |
+    | SmoothQuant | W8A8 (INT8) | move activation range into the weights | INT8 throughput on Ampere and newer |
+    | FP8 | W8A8 (FP8) | per-tensor or per-token scales; floats handle range | default on Hopper / Ada / Blackwell |
+
+    </div>
+
+    **Mixed precision per layer.** Not all layers are equally sensitive. Common practice keeps the embeddings and the output layer (`lm_head`) in 16 bits, and sometimes the first and last blocks in 8 bits. A per-layer sensitivity scan (quantize one layer at a time and measure the change in output) shows where the bits matter.
+
+    **GGUF / llama.cpp k-quants (CPU, Mac, edge).** GGUF is the file format of llama.cpp. Its "k-quants" use **super-blocks of 256 weights** split into small blocks, with the small blocks' scales themselves quantized:
+
+    - Q4_K: 8 blocks of 32 weights, 6-bit scales and minimums → **4.5 bits per weight**.
+    - Q6_K: 16 blocks of 16, 8-bit scales → 6.5625 bits per weight.
+    - Suffixes _S / _M / _L are mixes. For example, Q4_K_M puts half of the attention V and FFN down-projection tensors in Q6_K and the rest in Q4_K, because those tensors are more sensitive.
+    - An "importance matrix" (imatrix) from calibration text can guide the rounding further.
+
+    **QLoRA's NF4** is a storage format for fine-tuning: 16 levels placed to suit normally distributed weights, a scale per block of 64, and the scales themselves quantized again ("double quantization"). The maths still runs in BF16. The details and the memory maths are on the [LoRA page](../lora/).
+
+    **Below 4 bits.** At 2–3 bits, scalar rounding breaks down (see the 2-bit setting in the demo above). Methods such as AQLM and QuIP# quantize *groups* of weights together with learned codebooks (vector quantization). They are slower to produce and need special kernels.
+  ru: |
+    Оба метода стремятся к одному: чтобы **выход** слоя остался близок к исходному, $\|WX - \hat{W}X\|^2$ на реальных входах $X$. Ошибка в самих весах важна меньше.
+
+    **GPTQ (Frantar et al., 2022): исправлять ошибку округления по ходу.**
+
+    - Обрабатываем по одному слою. Прогоняем через него калибровочные данные и получаем входы $X$.
+    - Квантизуем матрицу весов по одному входному столбцу.
+    - Округлив столбец, немного меняем *ещё не квантизованные* столбцы, чтобы выход слоя вернулся к исходному. Насколько менять каждый, берётся из обратной матрицы $H = 2XX^\top$ (*гессиан*, Hessian, ошибки выхода). Он говорит, как связаны входные каналы: если два канала меняются вместе, ошибку в одном можно скомпенсировать другим.
+    - Метод основан на старой идее Optimal Brain Surgeon, ускоренной пакетными обновлениями и разложением Холецкого (Cholesky). В статье модели на 175B квантизовали примерно за 4 GPU-часа, до 3–4 бит.
+    - Настройки: размер группы (часто 128) и «act-order», где самые важные столбцы квантизуются первыми.
+    - Риск: метод подгоняется под калибровочные данные. Берите калибровочные тексты, похожие на ваш трафик (код, другие языки, формат чата).
+
+    **AWQ (Lin et al., 2023): защитить важные каналы масштабированием.**
+
+    - Наблюдение: примерно 1% весов важнее остальных. Это веса, связанные с входными каналами с **большими активациями**, а не веса с большими значениями.
+    - Можно было бы оставить их в FP16, но смешанные форматы медленные. Вместо этого такие каналы весов умножают на множитель $s > 1$ до квантизации, а соответствующие активации делят на $s$. Выход тот же, но эти веса занимают больше сетки, и их относительная ошибка округления уменьшается.
+    - Множитель берётся из среднего размера активации в канале, $s = \bar{x}^{\alpha}$, а $\alpha$ подбирается для каждого слоя маленьким перебором по сетке.
+    - Ни обратного прохода, ни восстановления весов, поэтому подгонка под калибровку меньше, чем у GPTQ. Обычная настройка — INT4 с группой 128. Статья получила награду best paper на MLSys 2024.
+
+    <div class="table-wrap">
+
+    | Метод | Что квантизует | Главная идея | Где применяют |
+    |---|---|---|---|
+    | RTN | веса | просто округлить, по группам | быстрая базовая линия; на 8 битах достаточно |
+    | GPTQ | веса (W4A16, W3A16) | компенсировать ошибку округления с помощью информации второго порядка | сервинг на GPU в 4 битах |
+    | AWQ | веса (W4A16) | масштабировать важные каналы, найденные по активациям | сервинг на GPU в 4 битах, edge |
+    | LLM.int8() | W8A8 + выбросы в FP16 | вынести столбцы с выбросами в FP16 | экономия памяти, но не скорость |
+    | SmoothQuant | W8A8 (INT8) | перенести диапазон активаций в веса | пропускная способность в INT8 на Ampere и новее |
+    | FP8 | W8A8 (FP8) | масштаб на тензор или на токен; диапазон берёт на себя float | стандарт на Hopper / Ada / Blackwell |
+
+    </div>
+
+    **Разная точность для разных слоёв (mixed precision).** Слои неодинаково чувствительны. Обычно embeddings и выходной слой (`lm_head`) оставляют в 16 битах, а иногда первый и последний блоки — в 8 битах. Проверка чувствительности по слоям (квантизуем по одному слою и смотрим, как меняется выход) показывает, где биты важны.
+
+    **GGUF / k-quants в llama.cpp (CPU, Mac, edge).** GGUF — формат файлов llama.cpp. Его «k-quants» используют **супер-блоки по 256 весов**, разбитые на маленькие блоки, причём масштабы маленьких блоков тоже квантизованы:
+
+    - Q4_K: 8 блоков по 32 веса, 6-битные масштабы и минимумы → **4,5 бита на вес**.
+    - Q6_K: 16 блоков по 16, 8-битные масштабы → 6,5625 бита на вес.
+    - Суффиксы _S / _M / _L — это смеси. Например, Q4_K_M кладёт половину тензоров V в attention и down-проекции FFN в Q6_K, а остальное в Q4_K, потому что эти тензоры чувствительнее.
+    - «Матрица важности» (importance matrix, imatrix) по калибровочным текстам может дополнительно направлять округление.
+
+    **NF4 из QLoRA** — формат хранения для fine-tuning: 16 уровней, расставленных под нормально распределённые веса, масштаб на блок из 64, и сами масштабы ещё раз квантизованы («двойная квантизация», double quantization). Математика всё равно идёт в BF16. Подробности и расчёт памяти — на [странице про LoRA](../lora/).
+
+    **Меньше 4 бит.** На 2–3 битах поэлементное округление перестаёт работать (см. режим 2 бита в демо выше). Методы вроде AQLM и QuIP# квантизуют *группы* весов вместе, по обученным словарям (codebooks) — это векторная квантизация (vector quantization). Их дольше готовить, и им нужны специальные ядра.
+
+# ---------------------------------------------------------------- fp8 (senior)
+h.fp8: { en: "FP8 inference and training", ru: "FP8 для инференса и обучения" }
+fp8.intro:
+  en: |
+    FP8 is the easiest low-bit step for both inference and training. It is a float, so each value keeps its own exponent: small and large values both get about 6% relative precision, without the integer grid's problem with small values.
+  ru: |
+    FP8 — самый простой шаг к низкой точности и для инференса, и для обучения. Это float, поэтому у каждого значения своя экспонента: и маленькие, и большие значения получают относительную точность около 6%, без проблемы целочисленной сетки с маленькими значениями.
+fp8.teaser: { en: "scales for FP8, delayed vs current scaling, DeepSeek-V3's block-wise FP8 training", ru: "масштабы для FP8, delayed и current scaling, блочное обучение в FP8 у DeepSeek-V3" }
+fp8.body:
+  en: |
+    FP8 still needs a scale. E4M3 tops out at 448 and has few mantissa bits, so a tensor is first divided by a scale that maps its largest value $\text{amax}$ near the format's max: $s = \text{amax} / 448$.
+
+    **FP8 inference (W8A8, E4M3 for weights and activations).**
+
+    - Weights: one scale per tensor or per output channel, computed once offline.
+    - Activations: either a *static* scale per tensor from calibration data, or a *dynamic* scale computed per token at runtime. Dynamic is more robust; static is a little faster.
+    - On H100 this halves weight memory compared with BF16 and uses the FP8 tensor cores, about 2× the BF16 FLOPs. Quality loss is usually small, but still measure it.
+    - **FP8 KV cache** halves the cache. It is a separate switch with its own quality check (see the [KV cache page](../kv-cache/)).
+
+    **FP8 training (Hopper, NVIDIA Transformer Engine).**
+
+    - The matmul inputs are cast to FP8. The classic recipe uses E4M3 in the forward pass (weights, activations) and E5M2 for gradients, which need more range.
+    - Master weights and optimizer state stay in FP32 or BF16. Matmul outputs are accumulated in higher precision.
+    - Each FP8 tensor carries an FP32 scale. There are two ways to choose it:
+      - **Delayed scaling:** use the max |value| seen over a window of recent steps (the *amax history*). It needs no extra pass over the data. But if a value suddenly spikes, the old scale is too small and the value is clamped.
+      - **Current scaling:** compute the amax of this tensor right now, before casting. More robust, but it needs an extra read of the tensor.
+
+    **Fine-grained FP8: DeepSeek-V3 (2024).** DeepSeek trained V3 mostly in FP8 on H800 GPUs, with smaller scaling blocks instead of one scale per tensor:
+
+    - Activations: one scale per **1 × 128 tile** (per token, per 128 channels). Weights: one scale per **128 × 128 block**.
+    - Scales computed online from the current amax, not from history.
+    - **E4M3 for all tensors**, gradients included. The small blocks made the extra range of E5M2 unnecessary.
+    - The FP8 tensor cores on H800 kept only about 14 bits of precision in the running sum. So every 128 elements the partial sums were moved to FP32 accumulators on the regular CUDA cores.
+    - Embeddings, output head, MoE gating, normalisation and attention stayed in BF16 or FP32.
+    - Reported result: training loss within 0.25% (relative) of a BF16 baseline.
+    - They asked for hardware that applies block scales inside the tensor cores. Blackwell's MXFP8 does exactly this, with blocks of 32 (next section).
+
+    **What goes wrong with FP8 training:** loss spikes or slow divergence late in training, often from one layer's amax jumping. Watch the overflow and underflow counts per layer, keep sensitive ops in BF16, and prefer current or block scaling for unstable layers.
+  ru: |
+    FP8 тоже нужен масштаб. У E4M3 максимум 448 и мало бит мантиссы, поэтому тензор сначала делят на масштаб, который переводит его наибольшее значение $\text{amax}$ ближе к максимуму формата: $s = \text{amax} / 448$.
+
+    **Инференс в FP8 (W8A8, E4M3 для весов и активаций).**
+
+    - Веса: один масштаб на тензор или на выходной канал, считается один раз заранее.
+    - Активации: либо *статический* масштаб на тензор по калибровочным данным, либо *динамический*, который считается для каждого токена во время работы. Динамический надёжнее, статический немного быстрее.
+    - На H100 это вдвое уменьшает память под веса по сравнению с BF16 и задействует тензорные ядра FP8, у которых примерно 2× FLOPs от BF16. Потеря качества обычно небольшая, но её всё равно надо измерить.
+    - **KV cache в FP8** вдвое уменьшает кэш. Это отдельный переключатель со своей проверкой качества (см. [страницу про KV cache](../kv-cache/)).
+
+    **Обучение в FP8 (Hopper, NVIDIA Transformer Engine).**
+
+    - Входы матричных умножений переводятся в FP8. Классический рецепт: E4M3 в прямом проходе (веса, активации) и E5M2 для градиентов, которым нужен больший диапазон.
+    - Мастер-веса и состояние оптимизатора остаются в FP32 или BF16. Выходы умножений накапливаются в более высокой точности.
+    - У каждого FP8-тензора есть масштаб в FP32. Выбрать его можно двумя способами:
+      - **Delayed scaling:** берём максимум |значения| за окно последних шагов (*история amax*, amax history). Лишний проход по данным не нужен. Но если значение резко выросло, старый масштаб слишком мал, и значение обрезается.
+      - **Current scaling:** считаем amax этого тензора прямо сейчас, перед переводом. Надёжнее, но нужно лишнее чтение тензора.
+
+    **Мелкозернистый FP8: DeepSeek-V3 (2024).** DeepSeek обучили V3 в основном в FP8 на H800, с маленькими блоками масштабов вместо одного масштаба на тензор:
+
+    - Активации: один масштаб на **плитку 1 × 128** (на токен, на 128 каналов). Веса: один масштаб на **блок 128 × 128**.
+    - Масштабы считаются на лету по текущему amax, а не по истории.
+    - **E4M3 для всех тензоров**, включая градиенты. Благодаря маленьким блокам больший диапазон E5M2 стал не нужен.
+    - Тензорные ядра FP8 на H800 сохраняли в накапливаемой сумме только около 14 бит точности. Поэтому каждые 128 элементов частичные суммы переносились в аккумуляторы FP32 на обычных CUDA-ядрах.
+    - Embeddings, выходной слой, гейтинг MoE, нормализация и attention оставались в BF16 или FP32.
+    - Результат по их данным: loss обучения в пределах 0,25% (относительно) от базовой линии в BF16.
+    - Они просили железо, которое применяет масштабы блоков прямо в тензорных ядрах. MXFP8 в Blackwell делает именно это, с блоками по 32 (следующий раздел).
+
+    **Что ломается при обучении в FP8:** скачки loss или медленное расхождение ближе к концу обучения, часто из-за резкого роста amax в одном слое. Следите за числом переполнений и обнулений по слоям, держите чувствительные операции в BF16, а для нестабильных слоёв выбирайте current или блочное масштабирование.
+
+# ---------------------------------------------------------------- eval (senior)
+h.eval: { en: "How to evaluate a quantized model", ru: "Как оценивать квантизованную модель" }
+eval.teaser: { en: "why perplexity is not enough, what to measure, and the usual failure modes", ru: "почему perplexity недостаточно, что мерить и типичные поломки" }
+eval.body:
+  en: |
+    A quantized model can look fine on one average number and still fail on the tasks your users care about.
+
+    **Why perplexity is not enough.** Perplexity averages over all tokens of a generic text. Most tokens are easy and barely change. The tokens that matter (a digit in a calculation, a function name, a rare fact) are few, so a real drop hides in the average. It also says nothing about long generations, where small errors add up.
+
+    **What to measure, against the BF16 model on the same prompts:**
+
+    1. **Distribution shift first (cheap):** KL divergence of the next-token distribution on your own prompts, and how often the top-1 token agrees. This finds broken layers fast.
+    2. **Task evals:** knowledge (MMLU-style), maths and reasoning, code (pass@1), instruction following, tool calls and JSON validity, every language you serve.
+    3. **Long context:** retrieval at several lengths and depths (needle and RULER-style tasks). Damage often appears only past some length.
+    4. **Flips, not only accuracy:** count answers that went right → wrong and wrong → right. The accuracy can stay the same while many individual answers change. Users notice the changes.
+    5. **Long outputs and reasoning models:** a slightly different token early in a long chain of thought sends the rest down another path.
+    6. **The speed you actually get:** tokens/s, time to first token and time per output token at your batch size and p95 latency target. A quantization that does not raise throughput or lower cost is all risk.
+
+    **Typical failure modes:**
+
+    - **Calibration mismatch.** Calibrated on English web text, used for code or Russian chat → larger loss exactly there.
+    - **One bad layer.** A single layer (often the MLP down-projection or the first/last block) causes most of the loss. A per-layer scan finds it; keep that layer in 8 or 16 bits.
+    - **Overflow.** FP16 activations above 65,504 become inf, then NaN. FP8 values above 448 are clamped. Check amax per layer.
+    - **Smaller models suffer more.** 4 bits usually hurts a 1–3B model much more than a 70B one.
+    - **Errors stack.** 4-bit weights + FP8 KV cache + a LoRA adapter each look fine alone and fail together. Test the full serving configuration.
+    - **No speed-up.** The engine falls back to a slow kernel, or dequantizes everything to FP16 up front. Check which kernel actually runs.
+  ru: |
+    Квантизованная модель может выглядеть нормально по одной средней цифре и всё равно проваливаться на задачах, важных для пользователей.
+
+    **Почему perplexity недостаточно.** Perplexity усредняет по всем токенам обычного текста. Большинство токенов простые и почти не меняются. Важных токенов (цифра в расчёте, имя функции, редкий факт) мало, поэтому реальная просадка прячется в среднем. А ещё perplexity ничего не говорит о длинной генерации, где маленькие ошибки накапливаются.
+
+    **Что мерить — против модели в BF16 на тех же промптах:**
+
+    1. **Сначала сдвиг распределения (дёшево):** KL-дивергенция распределения следующего токена на ваших промптах и доля совпадений top-1 токена. Так быстро находятся сломанные слои.
+    2. **Оценки на задачах:** знания (в стиле MMLU), математика и рассуждения, код (pass@1), следование инструкциям, вызовы инструментов и корректность JSON, все языки, которые вы обслуживаете.
+    3. **Длинный контекст:** поиск на разных длинах и глубинах (needle и задачи в стиле RULER). Поломка часто появляется только после какой-то длины.
+    4. **Перевороты (flips), а не только точность:** посчитайте ответы, которые стали из верных неверными и из неверных верными. Точность может не измениться, а много отдельных ответов поменяется. Пользователи замечают именно изменения.
+    5. **Длинные ответы и reasoning-модели:** немного другой токен в начале длинной цепочки рассуждений уводит весь остаток по другому пути.
+    6. **Реальная скорость:** токены/с, время до первого токена и время на выходной токен при вашем размере batch и целевой p95 latency. Квантизация, которая не повышает пропускную способность и не снижает стоимость, — это только риск.
+
+    **Типичные поломки (failure modes):**
+
+    - **Несовпадение калибровки.** Калибровали на английских веб-текстах, а используют для кода или чата на русском → потеря больше именно там.
+    - **Один плохой слой.** Один слой (часто down-проекция MLP или первый/последний блок) даёт большую часть потери. Проверка по слоям его находит; оставьте этот слой в 8 или 16 битах.
+    - **Переполнение.** Активации FP16 больше 65 504 становятся inf, потом NaN. Значения FP8 больше 448 обрезаются. Проверяйте amax по слоям.
+    - **Маленьким моделям хуже.** 4 бита обычно вредят модели на 1–3B гораздо сильнее, чем модели на 70B.
+    - **Ошибки складываются.** 4-битные веса + KV cache в FP8 + LoRA-адаптер по отдельности выглядят нормально, а вместе ломаются. Тестируйте полную конфигурацию сервинга.
+    - **Нет ускорения.** Движок откатился на медленное ядро или заранее деквантизовал всё в FP16. Проверьте, какое ядро реально работает.
+
+# ---------------------------------------------------------------- GPU support
+h.gpu: { en: "Which formats each GPU generation runs natively", ru: "Какие форматы каждое поколение GPU считает аппаратно" }
+gpu.body:
+  en: |
+    "Supported" here means the **tensor cores** (the matrix-multiply units) have native maths for the format. Any GPU can *store* any format and unpack it in software. That saves memory but not FLOPs. So weight-only INT4 runs everywhere, while W8A8 and W4A4 speed-ups need the hardware below.
+
+    <div class="table-wrap">
+
+    | Generation | Example GPUs | Tensor-core formats added | Numbers to remember (dense) |
+    |---|---|---|---|
+    | Volta (2017) | V100 | FP16 (with FP32 accumulation) | V100: 125 TFLOPS FP16 |
+    | Turing (2018) | T4, RTX 20 | INT8, INT4 | T4: 65 TFLOPS FP16, 130 TOPS INT8, 260 TOPS INT4 |
+    | Ampere (2020) | A100, A10, RTX 30 | TF32, BF16; 2:4 structured sparsity | A100: 312 TFLOPS FP16/BF16, 624 TOPS INT8, 1,248 TOPS INT4 |
+    | Ada Lovelace (2022) | L4, L40S, RTX 40 | FP8 (E4M3, E5M2) | L40S: 733 TFLOPS FP8 |
+    | Hopper (2022) | H100, H200 | FP8 with the Transformer Engine; INT4 is no longer in the list | H100 SXM: about 1,000 TFLOPS BF16, about 2,000 FP8 |
+    | Blackwell (2024–25) | B200, GB200, B300, RTX 50 | FP6, FP4; block-scaled MXFP8, MXFP6, MXFP4 and NVFP4 | NVFP4: Blackwell 10 PFLOPS, Blackwell Ultra 15 PFLOPS |
+
+    </div>
+
+    How to read it:
+
+    - **2:4 structured sparsity** (Ampere and newer): in every group of 4 weights, 2 are zero. The tensor cores skip them, for up to 2× peak. The "sparse" numbers on datasheets assume this. Real models need special pruning to use it, so compare *dense* numbers.
+    - **No FP8 before Ada / Hopper.** On A100 or T4 an "FP8 model" can only run weight-only (unpacked to 16 bits), or not at all.
+    - **No FP4 maths before Blackwell.** OpenAI's gpt-oss-120b ships its MoE weights in MXFP4, about 4.25 bits per parameter, so it fits on one 80 GB H100 or MI300X. Those GPUs have no FP4 tensor cores, so the kernels unpack FP4 to a wider format. On Blackwell, block-scaled FP4 can feed the tensor cores directly.
+    - **The doubling rule.** On the same chip, halving the bits roughly doubles tensor-core throughput: FP16 → INT8 on Turing and Ampere, BF16 → FP8 on Hopper, FP8 → FP4 on Blackwell. FP6 is the exception on NVIDIA: Blackwell runs FP6 at the FP8 rate, so it saves memory, not FLOPs.
+
+    **AMD, for comparison.** MI300X supports FP8, but in a different variant (FNUZ: no negative zero, different bias; E4M3 max 240, not 448), so FP8 checkpoints may need re-quantizing. The MI350 series (CDNA 4: MI350X, MI355X) adds standard OCP FP8 and the MX formats MXFP8, MXFP6 and MXFP4. On MI355X, MXFP6 runs at the same rate as MXFP4.
+  ru: |
+    «Поддерживает» здесь значит, что у **тензорных ядер (tensor cores)** — блоков умножения матриц — есть аппаратная математика для этого формата. *Хранить* любой формат и распаковывать его программно может любая GPU. Это экономит память, но не FLOPs. Поэтому weight-only INT4 работает везде, а ускорение W8A8 и W4A4 требует железа из таблицы.
+
+    <div class="table-wrap">
+
+    | Поколение | Примеры GPU | Какие форматы добавились в тензорных ядрах | Цифры для запоминания (dense) |
+    |---|---|---|---|
+    | Volta (2017) | V100 | FP16 (с накоплением в FP32) | V100: 125 TFLOPS FP16 |
+    | Turing (2018) | T4, RTX 20 | INT8, INT4 | T4: 65 TFLOPS FP16, 130 TOPS INT8, 260 TOPS INT4 |
+    | Ampere (2020) | A100, A10, RTX 30 | TF32, BF16; структурная разреженность 2:4 | A100: 312 TFLOPS FP16/BF16, 624 TOPS INT8, 1 248 TOPS INT4 |
+    | Ada Lovelace (2022) | L4, L40S, RTX 40 | FP8 (E4M3, E5M2) | L40S: 733 TFLOPS FP8 |
+    | Hopper (2022) | H100, H200 | FP8 с Transformer Engine; INT4 из списка исчез | H100 SXM: около 1 000 TFLOPS BF16, около 2 000 FP8 |
+    | Blackwell (2024–25) | B200, GB200, B300, RTX 50 | FP6, FP4; форматы с масштабом на блок MXFP8, MXFP6, MXFP4 и NVFP4 | NVFP4: Blackwell 10 PFLOPS, Blackwell Ultra 15 PFLOPS |
+
+    </div>
+
+    Как это читать:
+
+    - **Структурная разреженность 2:4 (2:4 structured sparsity)** (Ampere и новее): в каждой группе из 4 весов 2 равны нулю. Тензорные ядра их пропускают, и пик вырастает до 2×. Цифры «sparse» в спецификациях считают именно так. Чтобы этим воспользоваться, модель надо специально прореживать (pruning), поэтому сравнивайте цифры *dense*.
+    - **До Ada / Hopper нет FP8.** На A100 или T4 «модель в FP8» может работать только как weight-only (с распаковкой в 16 бит) или не работать вовсе.
+    - **До Blackwell нет математики FP4.** gpt-oss-120b от OpenAI поставляется с весами MoE в MXFP4, около 4,25 бита на параметр, поэтому влезает в одну H100 или MI300X на 80 GB. У этих GPU нет тензорных ядер FP4, поэтому ядра распаковывают FP4 в более широкий формат. На Blackwell FP4 с масштабами на блок может идти в тензорные ядра напрямую.
+    - **Правило удвоения.** На одном и том же чипе вдвое меньше бит — примерно вдвое больше пропускная способность тензорных ядер: FP16 → INT8 на Turing и Ampere, BF16 → FP8 на Hopper, FP8 → FP4 на Blackwell. Исключение у NVIDIA — FP6: Blackwell считает FP6 с той же скоростью, что FP8, поэтому FP6 экономит память, но не FLOPs.
+
+    **AMD для сравнения.** MI300X поддерживает FP8, но в другом варианте (FNUZ: нет отрицательного нуля, другое смещение; максимум E4M3 — 240, а не 448), поэтому FP8-чекпоинты может понадобиться переквантизовать. Серия MI350 (CDNA 4: MI350X, MI355X) добавляет стандартный OCP FP8 и MX-форматы MXFP8, MXFP6 и MXFP4. На MI355X MXFP6 считается с той же скоростью, что MXFP4.
+
+micro.teaser: { en: "microscaling in plain words: MXFP4 vs NVFP4, and why block scales make 4-bit floats work", ru: "microscaling простыми словами: MXFP4 против NVFP4 и почему масштабы на блок делают 4-битные float рабочими" }
+micro.body:
+  en: |
+    This is the main hardware change in Blackwell, and the likely follow-up after "what does Blackwell add?".
+
+    **Microscaling (block scaling) in plain words.** Cut every row into small blocks of consecutive values: 32 for the MX formats, 16 for NVFP4. Each block stores one shared scale next to its values. The tensor core multiplies the small values and applies the two blocks' scales inside the dot product. It does not need a separate unpack step. The OCP MX spec defines the dot product of two blocks as $X_A X_B \sum_i P_i^A P_i^B$: the scales are pulled out and only the small elements are multiplied.
+
+    **Why this makes 4 bits work.** FP4 E2M1 has only 8 magnitudes, from 0.5 to 6. With one scale per tensor, an outlier anywhere pushes almost all values into the 0 or 0.5 bins. With one scale per 16 or 32 values, each block's largest value is mapped near 6, so every block uses the full set of levels. An outlier hurts only its own block. It is the same idea as per-group INT4 in the demo above, now built into the hardware and applied to both weights and activations.
+
+    **The formats (OCP MX spec v1.0, NVIDIA):**
+
+    <div class="table-wrap">
+
+    | Format | Element | Block | Scale | Bits per value |
+    |---|---|---|---|---|
+    | MXFP8 | FP8 E4M3 or E5M2 | 32 | E8M0 (power of two) | 8 + 8/32 = 8.25 |
+    | MXFP6 | FP6 E2M3 or E3M2 | 32 | E8M0 | 6 + 8/32 = 6.25 |
+    | MXFP4 | FP4 E2M1 | 32 | E8M0 | 4 + 8/32 = 4.25 |
+    | NVFP4 | FP4 E2M1 | 16 | FP8 E4M3, plus one FP32 scale per tensor | 4 + 8/16 = 4.5 |
+
+    </div>
+
+    - **E8M0** is just an 8-bit exponent: the scale is always a power of two, from 2⁻¹²⁷ to 2¹²⁷. Applying it is cheap (shift the exponent). But it is coarse: the block's max may land anywhere in a 2× range, so part of the 8 levels can go unused.
+    - **NVFP4 makes two changes.** Blocks of 16 track the local range more closely. The block scale is an FP8 E4M3 number, so it can be any value like 1.375, not just a power of two. E4M3 tops out at 448, so a second FP32 scale per tensor brings the whole tensor into the range the block scales can express.
+    - NVIDIA reports NVFP4 inference within about 1% of FP8 accuracy on large models. Treat this as a vendor claim and check it on your own evals.
+    - **Training in NVFP4** needs more tricks (from NVIDIA's Transformer Engine docs): 16 × 16 2D blocks for weights, stochastic rounding for gradients, random Hadamard transforms to spread outliers, and the last few layers kept in higher precision.
+  ru: |
+    Это главное изменение в железе Blackwell и вероятный следующий вопрос после «что добавил Blackwell?».
+
+    **Microscaling (масштаб на блок, block scaling) простыми словами.** Каждая строка режется на маленькие блоки подряд идущих значений: по 32 в форматах MX и по 16 в NVFP4. Каждый блок хранит один общий масштаб рядом со своими значениями. Тензорное ядро умножает маленькие значения и применяет масштабы двух блоков прямо внутри скалярного произведения. Отдельный шаг распаковки не нужен. Спецификация OCP MX определяет скалярное произведение двух блоков как $X_A X_B \sum_i P_i^A P_i^B$: масштабы выносятся, а умножаются только маленькие элементы.
+
+    **Почему так работают 4 бита.** У FP4 E2M1 всего 8 значений по модулю, от 0,5 до 6. С одним масштабом на тензор выброс где угодно загоняет почти все значения в корзины 0 или 0,5. С одним масштабом на 16 или 32 значения наибольшее значение каждого блока переводится ближе к 6, и каждый блок использует весь набор уровней. Выброс портит только свой блок. Это та же идея, что INT4 по группам в демо выше, только встроенная в железо и применённая и к весам, и к активациям.
+
+    **Форматы (спецификация OCP MX v1.0, NVIDIA):**
+
+    <div class="table-wrap">
+
+    | Формат | Элемент | Блок | Масштаб | Бит на значение |
+    |---|---|---|---|---|
+    | MXFP8 | FP8 E4M3 или E5M2 | 32 | E8M0 (степень двойки) | 8 + 8/32 = 8,25 |
+    | MXFP6 | FP6 E2M3 или E3M2 | 32 | E8M0 | 6 + 8/32 = 6,25 |
+    | MXFP4 | FP4 E2M1 | 32 | E8M0 | 4 + 8/32 = 4,25 |
+    | NVFP4 | FP4 E2M1 | 16 | FP8 E4M3 плюс один масштаб FP32 на тензор | 4 + 8/16 = 4,5 |
+
+    </div>
+
+    - **E8M0** — это просто 8-битная экспонента: масштаб всегда степень двойки, от 2⁻¹²⁷ до 2¹²⁷. Применять его дёшево (сдвинуть экспоненту). Но он грубый: максимум блока может оказаться где угодно в пределах 2×, и часть из 8 уровней может остаться неиспользованной.
+    - **В NVFP4 два изменения.** Блоки по 16 точнее следят за местным диапазоном. Масштаб блока — число FP8 E4M3, поэтому он может быть любым, например 1,375, а не только степенью двойки. У E4M3 максимум 448, поэтому второй масштаб FP32 на тензор приводит весь тензор в диапазон, который могут выразить масштабы блоков.
+    - NVIDIA сообщает, что инференс в NVFP4 на больших моделях отличается от FP8 по точности примерно на 1% или меньше. Это заявление производителя — проверяйте на своих evals.
+    - **Обучение в NVFP4** требует дополнительных приёмов (из документации NVIDIA Transformer Engine): 2D-блоки 16 × 16 для весов, стохастическое округление (stochastic rounding) для градиентов, случайные преобразования Адамара, чтобы размазать выбросы, и несколько последних слоёв в более высокой точности.
+
+# ---------------------------------------------------------------- decide (lead)
+h.decide: { en: "Choosing a format: GPU, workload, rollout", ru: "Как выбрать формат: GPU, нагрузка, выкатка" }
+decide.teaser: { en: "which format for which GPU and workload, and the trade-offs behind each choice", ru: "какой формат для какой GPU и нагрузки и какие компромиссы за каждым выбором" }
+decide.body:
+  en: |
+    Start from two questions: **what is the bottleneck** (memory for weights, memory for KV cache, decode bandwidth, or compute), and **what does the hardware run natively**.
+
+    <div class="table-wrap">
+
+    | GPU | Batch-1 / low-latency decode | High-throughput serving | Training |
+    |---|---|---|---|
+    | V100, T4 | W4A16 or W8A16 (GPTQ/AWQ), FP16 compute | INT8 W8A8 on T4 (TensorRT); otherwise FP16 | FP16 with loss scaling (no BF16) |
+    | A100, A10, RTX 30 | W4A16 AWQ/GPTQ with fast mixed-precision kernels | W8A8 INT8 (SmoothQuant), or BF16 if memory allows | BF16 |
+    | L4, L40S, H100, H200 | W4A16 if memory is tight; else FP8 | **FP8 W8A8 + FP8 KV cache**: the default first step | BF16; FP8 (Transformer Engine) for large runs |
+    | B200, GB200, B300 | FP8, or NVFP4 weights | **NVFP4 (W4A4)** for the most throughput; FP8 / MXFP8 when quality is tight | BF16 / MXFP8; NVFP4 still young |
+    | CPU, Mac, phone | GGUF k-quants (Q4_K_M, Q5_K_M), MLX | — | — |
+
+    </div>
+
+    **Trade-offs to say out loud:**
+
+    - **Quality risk grows as bits drop:** 8-bit (FP8 or INT8 weights) is usually close to lossless. 4-bit weight-only costs a little and must be measured. 4-bit weights *and* activations, and anything below 4 bits, need care: a good method, QAT, or hardware block scaling.
+    - **Weight-only helps latency, not throughput.** W4A16 wins at small batch, where decode is memory-bound. At large batch the matmul becomes compute-bound and still runs in BF16, so FP8 or NVFP4 W/A schemes win there.
+    - **Memory vs GPU count.** A 70B model is 140 GB in BF16: two or more 80 GB GPUs with tensor parallelism. In INT4 it fits on one GPU, but leaves less room for the KV cache than you might think. Compare cost per served user, not just "fits".
+    - **Prefer what the vendor ships.** Official FP8, NVFP4, MXFP4 or QAT checkpoints were checked by the model's authors. Your own 4-bit PTQ is a new model you must validate.
+  ru: |
+    Начните с двух вопросов: **что узкое место** (память под веса, память под KV cache, пропускная способность на decode или вычисления) и **что железо считает аппаратно**.
+
+    <div class="table-wrap">
+
+    | GPU | Batch 1 / decode с низкой задержкой | Сервинг с высокой пропускной способностью | Обучение |
+    |---|---|---|---|
+    | V100, T4 | W4A16 или W8A16 (GPTQ/AWQ), вычисления в FP16 | INT8 W8A8 на T4 (TensorRT); иначе FP16 | FP16 с loss scaling (BF16 нет) |
+    | A100, A10, RTX 30 | W4A16 AWQ/GPTQ с быстрыми ядрами смешанной точности | W8A8 INT8 (SmoothQuant) или BF16, если хватает памяти | BF16 |
+    | L4, L40S, H100, H200 | W4A16, если не хватает памяти; иначе FP8 | **FP8 W8A8 + KV cache в FP8**: первый шаг по умолчанию | BF16; FP8 (Transformer Engine) для больших запусков |
+    | B200, GB200, B300 | FP8 или веса в NVFP4 | **NVFP4 (W4A4)** для максимальной пропускной способности; FP8 / MXFP8, если важно качество | BF16 / MXFP8; NVFP4 пока молодой |
+    | CPU, Mac, телефон | k-quants в GGUF (Q4_K_M, Q5_K_M), MLX | — | — |
+
+    </div>
+
+    **Компромиссы, которые стоит проговорить:**
+
+    - **Риск для качества растёт с уменьшением бит.** 8 бит (веса FP8 или INT8) обычно почти без потерь. Weight-only в 4 битах стоит немного качества, и это нужно измерить. 4 бита для весов *и* активаций, а также всё ниже 4 бит, требуют аккуратности: хороший метод, QAT или аппаратные масштабы на блок.
+    - **Weight-only помогает задержке, а не пропускной способности.** W4A16 выигрывает при маленьком batch, где decode упирается в память. При большом batch умножение упирается в вычисления и всё равно идёт в BF16, поэтому там выигрывают схемы FP8 или NVFP4 для весов и активаций.
+    - **Память против числа GPU.** Модель 70B в BF16 занимает 140 GB: две и больше GPU по 80 GB с тензорным параллелизмом. В INT4 она влезает в одну GPU, но под KV cache остаётся меньше места, чем кажется. Сравнивайте стоимость на обслуживаемого пользователя, а не просто «влезает».
+    - **Берите то, что выпускает автор модели.** Официальные чекпоинты в FP8, NVFP4, MXFP4 или после QAT проверены авторами модели. Ваша собственная 4-битная PTQ — это новая модель, которую надо проверять.
+
+rollout.teaser: { en: "a rollout and evaluation plan you can defend", ru: "план выкатки и оценки, который можно защитить" }
+rollout.body:
+  en: |
+    An interviewer at Lead level wants a plan with gates, not a list of methods.
+
+    1. **Set the goal in numbers.** For example: "cost per 1M tokens −40% at the same p95 latency", or "fit on one GPU instead of two". This decides FP8 vs INT4 vs NVFP4.
+    2. **Baseline.** BF16 model, current engine, fixed eval suite and a sample of real traffic (with consent and PII removed).
+    3. **Cheapest safe step first.** FP8 weights + activations (or INT8 on Ampere), then FP8 KV cache. Measure each step separately, so you know which one hurt.
+    4. **Calibration set from your traffic:** your languages, code, chat template, long prompts. A few hundred samples.
+    5. **Offline gates:** KL and top-1 agreement vs BF16; task evals within an agreed margin (say ≤ 1 point on key tasks); long-context and reasoning sliced by length; flip rate; safety and refusal behaviour unchanged.
+    6. **Perf gates:** throughput, time to first token and time per output token at target load, on the production engine and kernels.
+    7. **Online:** shadow traffic, then a small A/B with guardrail metrics (thumbs-down rate, retries, task success). Keep the BF16 deployment ready for instant rollback.
+    8. **Only then go lower.** Try 4-bit (AWQ/GPTQ, NVFP4) with a per-layer sensitivity scan. Keep the sensitive layers at 8/16 bits.
+
+    **Build or buy:** use the vendor's toolkit (TensorRT Model Optimizer, llm-compressor, the engine's built-in FP8) before writing your own kernels. Your own work goes into the eval suite and the calibration data. That is where your use case differs from everyone else's.
+  ru: |
+    Интервьюер на уровне Lead ждёт план с контрольными точками, а не список методов.
+
+    1. **Задайте цель в цифрах.** Например: «стоимость 1M токенов −40% при той же p95 latency» или «влезть в одну GPU вместо двух». Это решает выбор между FP8, INT4 и NVFP4.
+    2. **Базовая линия.** Модель в BF16, текущий движок, фиксированный набор evals и выборка реального трафика (с согласием и без персональных данных).
+    3. **Сначала самый дешёвый безопасный шаг.** Веса и активации в FP8 (или INT8 на Ampere), потом KV cache в FP8. Мерьте каждый шаг отдельно, чтобы знать, какой из них навредил.
+    4. **Калибровочный набор из вашего трафика:** ваши языки, код, шаблон чата, длинные промпты. Несколько сотен примеров.
+    5. **Офлайн-проверки:** KL и совпадение top-1 с BF16; задачи в пределах согласованного допуска (скажем, ≤ 1 пункта на ключевых задачах); длинный контекст и рассуждения с разбивкой по длине; доля переворотов (flips); безопасность и поведение отказов не изменились.
+    6. **Проверки скорости:** пропускная способность, время до первого токена и время на выходной токен при целевой нагрузке, на боевом движке и ядрах.
+    7. **Онлайн:** теневой трафик (shadow traffic), потом небольшой A/B-тест с защитными метриками (доля дизлайков, повторные запросы, успешность задач). Держите деплой в BF16 наготове для мгновенного отката.
+    8. **Только потом идите ниже.** Пробуйте 4 бита (AWQ/GPTQ, NVFP4) с проверкой чувствительности по слоям. Чувствительные слои оставляйте в 8/16 битах.
+
+    **Сделать самим или взять готовое:** сначала инструменты производителя (TensorRT Model Optimizer, llm-compressor, встроенный FP8 в движке), а не свои ядра. Своя работа — это набор evals и калибровочные данные. Именно там ваш сценарий отличается от чужих.
+
+# ---------------------------------------------------------------- traps
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "BF16 is more precise than FP16." It is the other way round. BF16 has more range (8 exponent bits) but fewer mantissa bits (7 vs 10).
+    - "INT4 makes the model 4× faster." Weight-only INT4 cuts bytes read, so decode gets faster (often 2–3×). The maths still runs in 16 bits, so prefill and large-batch serving barely gain and can even slow down.
+    - "FP8 is one format." There are two: E4M3 (max 448, for weights and activations) and E5M2 (max 57,344, for gradients). AMD MI300 uses yet another variant (FNUZ).
+    - "A 4-bit 7B model takes exactly 3.5 GB." Add the scales (4.125–4.5 bits per weight), the layers kept in 16 bits, and at serving time the KV cache and activations.
+    - "Any GPU runs FP8 or FP4 fast." FP8 tensor cores start with Ada and Hopper, FP4 with Blackwell. Older GPUs can only store these formats and unpack them.
+    - "Same perplexity means the quantized model is fine." Check task evals, long context, reasoning and flips. Averages hide the tokens that matter.
+    - "Use a scale per activation channel to fix outliers." A per-input-channel scale sits inside the matmul sum, so integer matmuls cannot use it. That is why SmoothQuant moves it into the weights.
+  ru: |
+    - «BF16 точнее, чем FP16». Наоборот. У BF16 больше диапазон (8 бит экспоненты), но меньше бит мантиссы (7 против 10).
+    - «INT4 делает модель в 4 раза быстрее». Weight-only INT4 уменьшает число читаемых байт, поэтому decode ускоряется (часто в 2–3 раза). Математика всё равно идёт в 16 битах, поэтому prefill и сервинг с большим batch почти не выигрывают и могут даже замедлиться.
+    - «FP8 — это один формат». Их два: E4M3 (максимум 448, для весов и активаций) и E5M2 (максимум 57 344, для градиентов). У AMD MI300 есть ещё один вариант (FNUZ).
+    - «4-битная модель на 7B занимает ровно 3,5 GB». Добавьте масштабы (4,125–4,5 бита на вес), слои, оставленные в 16 битах, а при сервинге ещё KV cache и активации.
+    - «Любая GPU быстро считает FP8 или FP4». Тензорные ядра FP8 появились в Ada и Hopper, FP4 — в Blackwell. Старые GPU могут только хранить эти форматы и распаковывать их.
+    - «Perplexity не изменилась — значит, квантизованная модель в порядке». Проверьте задачи, длинный контекст, рассуждения и перевороты ответов (flips). Средние значения прячут важные токены.
+    - «Чтобы победить выбросы, возьмём масштаб на каждый канал активаций». Масштаб на входной канал стоит внутри суммы матричного умножения, и целочисленное умножение не может его использовать. Поэтому SmoothQuant переносит его в веса.
