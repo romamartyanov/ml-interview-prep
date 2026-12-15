@@ -1,0 +1,54 @@
+# Text of the paged-kv-numpy drill. Code and tests: src/content/drills/paged-kv-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "A tiny paged KV cache in numpy", ru: "Маленький страничный KV cache на numpy" }
+body:
+  en: |
+    Build the memory manager at the heart of vLLM: a **paged KV cache**. Instead of one long array per sequence, K and V live in a shared pool of fixed-size **blocks**. Each sequence has a **block table**: the list of its physical block ids, in order. Use **numpy only**.
+
+    The pool is `k_pool` and `v_pool`, each of shape `(num_blocks, block_size, d)`. Token number `i` of a sequence lives in block `table[i // block_size]` at offset `i % block_size`.
+
+    Write two classes (the constructors are given):
+
+    1. `BlockAllocator`
+       - `allocate()`: take a block id from the free list and return it. If the list is empty, raise `MemoryError`.
+       - `free(block_id)`: put the id back so it can be reused.
+       - `num_free()`: how many blocks are free.
+    2. `PagedKVCache`
+       - `append_token(seq_id, k, v)`: write the `(d,)` vectors at the next position of `seq_id`. Take a new block **only when the last block is full** (or the sequence is new). If no block is free, raise `MemoryError` and **leave the cache unchanged**.
+       - `gather(seq_id)`: return `(K, V)`, each `(length, d)`, in token order. Read through the block table; fancy indexing plus a reshape does it without Python loops.
+       - `free(seq_id)`: give all of the sequence's blocks back and forget it.
+       - `waste_ratio()`: empty slots inside allocated blocks ÷ all slots in allocated blocks. Return `0.0` when nothing is allocated. This is internal fragmentation.
+
+    Example: block size 4, a sequence of 5 tokens uses 2 blocks = 8 slots, so 3 slots are empty and `waste_ratio()` is 3 / 8 = 0.375.
+
+    **Stretch (Senior):** add `fork(src, dst)` for parallel sampling. `dst` shares all of `src`'s blocks through reference counts, and the shared last block is copied only when one of them writes into it (copy-on-write). What changes in `free`?
+  ru: |
+    Напишите менеджер памяти, который лежит в сердце vLLM: **страничный KV cache** (paged KV cache). Вместо одного длинного массива на последовательность K и V лежат в общем пуле **блоков** фиксированного размера. У каждой последовательности есть **таблица блоков** (block table): список номеров её физических блоков по порядку. **Только numpy.**
+
+    Пул — это `k_pool` и `v_pool`, каждый формы `(num_blocks, block_size, d)`. Токен номер `i` последовательности лежит в блоке `table[i // block_size]` по смещению `i % block_size`.
+
+    Напишите два класса (конструкторы уже есть):
+
+    1. `BlockAllocator`
+       - `allocate()`: взять номер блока из списка свободных и вернуть его. Если список пуст — `MemoryError`.
+       - `free(block_id)`: вернуть номер обратно, чтобы его можно было использовать снова.
+       - `num_free()`: сколько блоков свободно.
+    2. `PagedKVCache`
+       - `append_token(seq_id, k, v)`: записать векторы формы `(d,)` на следующую позицию `seq_id`. Новый блок берите **только когда последний блок заполнен** (или последовательность новая). Если свободных блоков нет — `MemoryError`, а **кэш должен остаться без изменений**.
+       - `gather(seq_id)`: вернуть `(K, V)`, каждый формы `(length, d)`, в порядке токенов. Читайте через таблицу блоков; fancy indexing плюс reshape делают это без циклов на Python.
+       - `free(seq_id)`: вернуть все блоки последовательности и забыть её.
+       - `waste_ratio()`: пустые слоты внутри выделенных блоков ÷ все слоты выделенных блоков. Если ничего не выделено, верните `0.0`. Это внутренняя фрагментация.
+
+    Пример: размер блока 4, последовательность из 5 токенов занимает 2 блока = 8 слотов, значит, 3 слота пустые и `waste_ratio()` = 3 / 8 = 0,375.
+
+    **Со звёздочкой (Senior):** добавьте `fork(src, dst)` для параллельного сэмплирования. `dst` делит все блоки `src` через счётчики ссылок, а общий последний блок копируется, только когда в него пишет одна из последовательностей (copy-on-write). Что меняется во `free`?
+
+test.test_allocator: { en: "BlockAllocator: distinct ids, num_free, MemoryError when empty, freed id is reused", ru: "BlockAllocator: разные номера, num_free, MemoryError на пустом пуле, освобождённый номер выдаётся снова" }
+test.test_single_sequence: { en: "append_token + gather on one sequence match a contiguous reference", ru: "append_token + gather для одной последовательности совпадают со сплошным эталоном" }
+test.test_interleaved_reference: { en: "many sequences appended in random order: each gather equals its own reference", ru: "много последовательностей в случайном порядке: каждый gather совпадает со своим эталоном" }
+test.test_new_block_only_when_full: { en: "a new block is taken only when the last one is full: blocks = ceil(len / block_size)", ru: "новый блок берётся, только когда последний заполнен: блоков = ceil(len / block_size)" }
+test.test_free_and_reuse: { en: "free(seq) returns its blocks; a new sequence reuses them; other sequences are untouched", ru: "free(seq) возвращает блоки; новая последовательность их переиспользует; другие не задеты" }
+test.test_out_of_memory: { en: "MemoryError when no block is free; the cache is unchanged and works again after a free", ru: "MemoryError, когда свободных блоков нет; кэш не меняется и снова работает после free" }
+test.test_fragmentation_bound: { en: "waste per sequence is at most block_size − 1 slots, for random lengths", ru: "потери на последовательность — не больше block_size − 1 слотов при случайных длинах" }
+test.test_waste_ratio: { en: "waste_ratio: 0 when empty, 3/8 for 5 tokens in blocks of 4, back to 0 after free", ru: "waste_ratio: 0 для пустого кэша, 3/8 для 5 токенов в блоках по 4, снова 0 после free" }

@@ -31,6 +31,8 @@ export const VIZ = [
   "QuantizeRow",
   "BlockExplorer",
   "TransformerCostCalc",
+  "DecodeRoofline",
+  "KvAllocSim",
 ] as const;
 
 export type Block =
