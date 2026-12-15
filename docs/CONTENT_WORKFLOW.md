@@ -43,12 +43,12 @@ This is the required process for every new topic (concept page, system-design ca
 
 | slug | track/order | q prefix | drill | port | status |
 |---|---|---|---|---|---|
-| transformer | llm/15 | tf- | transformer-block-numpy | 4331 | writing |
-| quantization | llm/50 | qz- | quantize-numpy | 4332 | writing |
-| inference-optimization | llm/60 | inf- | paged-kv-numpy | 4333 | writing |
-| fine-tuning | llm/45 | ft- | dpo-loss-numpy | 4334 | writing |
-| diffusion | gen/10 | dif- | ddpm-numpy | 4335 | writing |
-| dit-flow-matching | gen/20 | fm- | flow-matching-numpy | 4336 | writing |
-| gen-fine-tuning | gen/30 | gft- | (optional) | 4337 | writing |
+| transformer | llm/15 | tf- | transformer-block-numpy | 4331 | paused (hit usage limit mid-work; resume its agent) |
+| quantization | llm/50 | qz- | quantize-numpy | 4332 | writing (resumed after usage limit) |
+| inference-optimization | llm/60 | inf- | paged-kv-numpy | 4333 | queued |
+| fine-tuning | llm/45 | ft- | dpo-loss-numpy | 4334 | queued |
+| diffusion | gen/10 | dif- | ddpm-numpy | 4335 | queued |
+| dit-flow-matching | gen/20 | fm- | flow-matching-numpy | 4336 | queued |
+| gen-fine-tuning | gen/30 | gft- | (optional) | 4337 | queued |
 
-Next: review + merge each branch locally (do NOT push), then the crash-course page, then the fact-check (2–3 agents split by topic), then push. The `gen` track was added on main for this batch (local commit).
+**The owner has limited usage: run only ONE agent at a time** (writers, then fact-checkers, strictly one by one). Queued worktrees/branches already exist and are clean; start the next writer when one finishes. Next: review + merge each branch locally (do NOT push), then the crash-course page, then the fact-check (2–3 agents split by topic), then push. The `gen` track was added on main for this batch (local commit).
