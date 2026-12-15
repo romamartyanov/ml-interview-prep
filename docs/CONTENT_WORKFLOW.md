@@ -45,8 +45,8 @@ This is the required process for every new topic (concept page, system-design ca
 |---|---|---|---|---|---|
 | transformer | llm/15 | tf- | transformer-block-numpy | 4331 | merged locally, awaiting fact-check |
 | quantization | llm/50 | qz- | quantize-numpy | 4332 | merged locally (84be013), awaiting fact-check |
-| inference-optimization | llm/60 | inf- | paged-kv-numpy | 4333 | writing |
-| fine-tuning | llm/45 | ft- | dpo-loss-numpy | 4334 | queued |
+| inference-optimization | llm/60 | inf- | paged-kv-numpy | 4333 | merged locally, awaiting fact-check |
+| fine-tuning | llm/45 | ft- | dpo-loss-numpy | 4334 | writing |
 | diffusion | gen/10 | dif- | ddpm-numpy | 4335 | queued |
 | dit-flow-matching | gen/20 | fm- | flow-matching-numpy | 4336 | queued |
 | gen-fine-tuning | gen/30 | gft- | (optional) | 4337 | queued |
@@ -56,3 +56,4 @@ This is the required process for every new topic (concept page, system-design ca
 **For the fact-check: writers' "unsure" lists**
 - quantization: Blackwell FP6 at the FP8 rate; MI300 E4M3FNUZ max 240 (derived); H100 ~1,000/2,000 TFLOPS (datasheet 989/1,979); L40S 733 TFLOPS FP8 dense; NVFP4 10 PF (B200 SKUs ~9 PF) / Ultra 15 PF; B200 ~180 GB usable; LLM.int8 threshold 6 and "above ~6B"; vLLM `quantization="fp8"`, `kv_cache_dtype="fp8"`; Marlin, QuaRot/SpinQuant, QuIP#, llm-compressor, imatrix named from memory; "weight-only INT4 often 2–3×", "4 bits hurts 1–3B models more"; Hopper has no INT4 tensor cores; RTX 40 FP8.
 - transformer: Llama 2 7B ~184k A100 GPU-hours and ~40% MFU; H100 ~1,000 TFLOPS BF16, "typical" MFU 30–50%; PI "32k with ~1,000 steps", YaRN/NTK claims; Llama 3 RoPE base 500,000; tuned post-norm slightly better, DeepNorm; PaLM no biases for stability, z-loss, skipping batches at spikes; QK-norm in ViT-22B; ALiBi in BLOOM/MPT, Jamba hybrid, SSMs weaker at copying; Mixtral 46.7B/12.9B, DeepSeek-V3 671B/37B; Gemma 3 5 local (1,024) per global, Mistral 7B window 4,096; Chinchilla ~20 tokens/param, Llama 3 8B >15T tokens; "3B-class" shape and phone ~50 GB/s; early vs late layers claim; PyTorch `nn.TransformerEncoderLayer` defaults; "over 80%" attention share at 128k (calc gives 84%).
+- inference-optimization: RTX 4090 165 TFLOPS bf16 dense; "~3 GiB" activations/graphs and framework overhead (labelled assumptions); vLLM `gpu_memory_utilization` default (0.9 vs newer docs); vLLM torch.compile + CUDA graphs by default; "Flash-Decoding" name and FA-2/3 one-liners; engine table qualitative claims; S-LoRA "thousands of adapters", Punica SGMV; `PYTORCH_ALLOC_CONF` name; GenAI-Perf; Llama 3.2 3B shape (28 layers, 24 q / 8 kv heads); idealised 400 Gb/s KV transfer arithmetic.
