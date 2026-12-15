@@ -47,7 +47,7 @@ const block: z.ZodType<Block> = z.lazy(() =>
 const concepts = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/content/concepts" }),
   schema: z.object({
-    track: z.enum(["core", "llm", "cv"]),
+    track: z.enum(["core", "llm", "cv", "gen"]),
     order: z.number().default(100),
     status: z.enum(["draft", "ready"]).default("draft"),
     prereqs: z.array(z.string()).default([]),

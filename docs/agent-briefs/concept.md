@@ -2,7 +2,7 @@
 
 <!-- Used by docs/CONTENT_WORKFLOW.md. Give the agent this file plus a short task block: worktree path, preview port, slug, track, order, title, related, question id prefix, drill slug, and a topic-specific outline (Mid → Senior → Lead), visualisation ideas and drill spec. -->
 
-You are adding one concept to a private ML-engineer interview-prep website (Astro + React islands, English + Russian). It prepares the owner for Mid, Senior and Lead ML interviews (LLMs and computer vision). The owner has reviewed earlier pages and confirmed the format, depth and plain-language style are right — match them. Your work goes on its own git branch in a worktree; the lead engineer reviews and merges it.
+You are adding one concept to a public ML-engineer interview-prep website (GitHub Pages) (Astro + React islands, English + Russian). It prepares the owner for Mid, Senior and Lead ML interviews (LLMs and computer vision). The owner has reviewed earlier pages and confirmed the format, depth and plain-language style are right — match them. Your work goes on its own git branch in a worktree; the lead engineer reviews and merges it.
 
 ## Rules of the workspace
 - Work ONLY inside your worktree (path given in your task). `node_modules` is a symlink there; do not run npm install. Never edit the main checkout or other worktrees, never touch the Obsidian vault, never push or merge.
@@ -29,6 +29,7 @@ You are adding one concept to a private ML-engineer interview-prep website (Astr
 Every key has `en` and `ru`. Russian is a natural rewrite in simple language, keeping terms engineers say in English (attention, softmax, batch, fine-tuning, LoRA, ViT, CNN, stride, padding…), and giving English terms in brackets on first use for the rest, e.g. «шаг (stride)». The owner confirmed the current plain level is exactly right.
 
 ## Known pitfalls (learned on earlier pages)
+- Links between pages inside text must be **relative** (the public site lives under `/ml-interview-prep/`): from a concept page, `[KV cache](../kv-cache/)` for the same track, `[diffusion](../../gen/diffusion/)` for another track. Never `/en/...` or `/c/...`.
 - Don't put Cyrillic inside KaTeX (`$…$`) — it causes build warnings. Use Latin symbols or `\text{}` with Latin.
 - Escape dollar amounts as `\$` in markdown, or they become maths.
 - YAML: quote any string containing `: `; use `|` blocks for multi-line markdown.

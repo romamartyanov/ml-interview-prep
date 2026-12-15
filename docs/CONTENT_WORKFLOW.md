@@ -21,12 +21,12 @@ This is the required process for every new topic (concept page, system-design ca
 - Check the agent's "unsure" list and the key numbers yourself. Look at 2–3 screenshots.
 - Run the drill under Pyodide as well as with `scripts/check_drill.py`.
 - Merge with `git merge --no-ff concept/<slug>`. Registry conflicts (`VIZ` in `src/content.config.ts`, the VIZ REGISTRY in `src/components/ConceptBody.astro`) are additive: keep both sides.
-- Run `npm test`, `npm run i18n`, `npx astro check` and `npm run build`. Push. Remove the worktree.
+- Run `npm test`, `npm run i18n`, `npx astro check` and `npm run build`. Remove the worktree. **Do not push yet:** every push to `main` publishes the public site, so new topics are pushed only after step 4.
 
 ## 4. Independent fact-check (required)
 - A **separate** agent that did not write the content checks every new topic. Start it after the topics are merged, in its own worktree on `review/factcheck-<date>`, with `docs/agent-briefs/factcheck.md` and the list of slugs.
 - It verifies facts against primary sources (papers, official docs), recomputes all numbers, runs the chart maths, checks the drills, and checks that the Russian matches the English. It fixes errors in both languages and reports a table of issues with sources.
-- The lead reviews the table, merges and pushes. Then tell the owner what was wrong and what was confirmed.
+- The lead reviews the table, merges, runs all checks and pushes (this publishes the site). Then tell the owner what was wrong and what was confirmed.
 
 ## 5. Tell the owner
 - Give links to the new pages, a short summary, and the fact-check result (errors found and fixed, claims left as "roughly").
@@ -39,4 +39,16 @@ This is the required process for every new topic (concept page, system-design ca
 
 ## Resume here
 
-Nothing pending. All topics in the batch history are merged and fact-checked.
+**Batch 3 (started 2026-12-15), the owner's failed-screening topics.** Owner's choices: 7 focused pages; then a "screening crash course" page (2-minute answer + 5 likely screening questions per topic, linking to the full pages); cover both "how it works" and "how it was made faster/cheaper".
+
+| slug | track/order | q prefix | drill | port | status |
+|---|---|---|---|---|---|
+| transformer | llm/15 | tf- | transformer-block-numpy | 4331 | writing |
+| quantization | llm/50 | qz- | quantize-numpy | 4332 | writing |
+| inference-optimization | llm/60 | inf- | paged-kv-numpy | 4333 | writing |
+| fine-tuning | llm/45 | ft- | dpo-loss-numpy | 4334 | writing |
+| diffusion | gen/10 | dif- | ddpm-numpy | 4335 | writing |
+| dit-flow-matching | gen/20 | fm- | flow-matching-numpy | 4336 | writing |
+| gen-fine-tuning | gen/30 | gft- | (optional) | 4337 | writing |
+
+Next: review + merge each branch locally (do NOT push), then the crash-course page, then the fact-check (2–3 agents split by topic), then push. The `gen` track was added on main for this batch (local commit).
