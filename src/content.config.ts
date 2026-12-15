@@ -27,6 +27,8 @@ export const VIZ = [
   "ReceptiveFieldExplorer",
   "SamplingPlayground",
   "SpeculativeStepper",
+  "BlockExplorer",
+  "TransformerCostCalc",
 ] as const;
 
 export type Block =
