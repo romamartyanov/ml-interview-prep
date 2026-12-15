@@ -33,6 +33,8 @@ export const VIZ = [
   "TransformerCostCalc",
   "DecodeRoofline",
   "KvAllocSim",
+  "TrainMemoryCalc",
+  "DpoPlayground",
 ] as const;
 
 export type Block =
