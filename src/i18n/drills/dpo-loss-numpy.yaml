@@ -1,0 +1,68 @@
+# Text of the dpo-loss-numpy drill. Code and tests: src/content/drills/dpo-loss-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "SFT and DPO losses in numpy", ru: "Функции потерь SFT и DPO на numpy" }
+body:
+  en: |
+    Write the two losses behind most LLM fine-tuning, using **numpy only**: the SFT loss (next-token cross-entropy on the answer only) and the DPO loss (preference pairs). Interviewers use this to check three things: a numerically stable log-softmax, correct masking of the prompt, and that you know what DPO compares.
+
+    **Shapes.** `logits` is `(B, T, V)`: batch, positions, vocabulary. `labels` is `(B, T)` with token ids. `mask` is `(B, T)`: 1 for answer tokens that count in the loss, 0 for prompt and padding. The logits are already shifted: `logits[:, t]` is the prediction for `labels[:, t]`.
+
+    1. `token_logprobs(logits, labels)` → `(B, T)`: the log-probability of each label.
+
+       $$
+       \log p(y_t) = z_{y_t} - \log \sum_{v} e^{z_v}
+       $$
+
+       In words: the label's score minus the log of the softmax denominator. Subtract the maximum over $V$ from every score first. The result does not change, and `exp` cannot overflow. Then pick the label's entry with `np.take_along_axis`.
+    2. `sequence_logprob(logits, labels, mask)` → `(B,)`: the sum of token log-probs over answer tokens only. This is $\log \pi(y \mid x)$ for a whole answer.
+    3. `sft_loss(logits, labels, mask)` → scalar: the mean negative log-probability over **all unmasked tokens in the batch**. Divide by the number of unmasked tokens, not by the number of sequences.
+    4. `dpo_loss(pi_chosen, pi_rejected, ref_chosen, ref_rejected, beta)`: the inputs are sequence log-probs of shape `(B,)` under the policy (`pi_*`) and the frozen reference (`ref_*`). Return `(loss, chosen_rewards, rejected_rewards)`:
+
+       $$
+       r = \beta\,(\log \pi_\theta(y \mid x) - \log \pi_\text{ref}(y \mid x)), \qquad
+       \mathcal{L} = \operatorname{mean}\big[-\log \sigma(r_\text{chosen} - r_\text{rejected})\big]
+       $$
+
+       In words: each answer's reward is how much more likely the policy makes it than the reference did, times $\beta$. The loss is small when the chosen answer's reward is clearly above the rejected one's. Compute $-\log\sigma(m) = \log(1 + e^{-m})$ with `np.logaddexp(0, -m)`, so a margin of −1000 does not overflow.
+
+    The hidden tests check: stability with logits around $10^4$, that masked positions don't matter, that the loss is exactly $\log 2$ when the policy equals the reference, hand-computed values, the direction of the gradient, and batch shapes.
+
+    **Stretch (Senior):** why does a loss of $\log 2 \approx 0.693$ at step 0 prove the setup is right? In a real run both `pi_chosen` and `pi_rejected` often fall while the loss improves. Why can that happen, and what would you monitor?
+  ru: |
+    Напишите две функции потерь, на которых держится большая часть fine-tuning LLM, **только на numpy**: потерю SFT (cross-entropy следующего токена, только по ответу) и потерю DPO (пары предпочтений). Интервьюер проверяет три вещи: численно устойчивый log-softmax, правильное маскирование промпта и понимание того, что именно сравнивает DPO.
+
+    **Размерности.** `logits` — `(B, T, V)`: batch, позиции, словарь. `labels` — `(B, T)` с id токенов. `mask` — `(B, T)`: 1 для токенов ответа, которые идут в loss, 0 для промпта и паддинга. Логиты уже сдвинуты: `logits[:, t]` — это предсказание для `labels[:, t]`.
+
+    1. `token_logprobs(logits, labels)` → `(B, T)`: log-вероятность каждой метки.
+
+       $$
+       \log p(y_t) = z_{y_t} - \log \sum_{v} e^{z_v}
+       $$
+
+       Словами: оценка (score) метки минус логарифм знаменателя softmax. Сначала вычтите из всех оценок максимум по $V$. Результат не изменится, а `exp` не переполнится. Потом возьмите значение для метки через `np.take_along_axis`.
+    2. `sequence_logprob(logits, labels, mask)` → `(B,)`: сумма log-вероятностей токенов только по ответу. Это $\log \pi(y \mid x)$ для всего ответа.
+    3. `sft_loss(logits, labels, mask)` → скаляр: среднее отрицательных log-вероятностей по **всем немаскированным токенам batch**. Делите на число немаскированных токенов, а не на число последовательностей.
+    4. `dpo_loss(pi_chosen, pi_rejected, ref_chosen, ref_rejected, beta)`: на входе log-вероятности последовательностей формы `(B,)` под policy (`pi_*`) и под замороженной эталонной моделью (`ref_*`). Верните `(loss, chosen_rewards, rejected_rewards)`:
+
+       $$
+       r = \beta\,(\log \pi_\theta(y \mid x) - \log \pi_\text{ref}(y \mid x)), \qquad
+       \mathcal{L} = \operatorname{mean}\big[-\log \sigma(r_\text{chosen} - r_\text{rejected})\big]
+       $$
+
+       Словами: награда ответа — насколько вероятнее его делает policy по сравнению с reference, умноженное на $\beta$. Loss маленький, когда награда выбранного ответа явно выше награды отвергнутого. Считайте $-\log\sigma(m) = \log(1 + e^{-m})$ через `np.logaddexp(0, -m)`, чтобы margin −1000 не дал переполнения.
+
+    Скрытые тесты проверяют: устойчивость при логитах порядка $10^4$, что маскированные позиции ни на что не влияют, что loss ровно $\log 2$, когда policy совпадает с reference, значения, посчитанные вручную, направление градиента и размерности для batch.
+
+    **Со звёздочкой (Senior):** почему loss $\log 2 \approx 0{,}693$ на шаге 0 доказывает, что всё подключено правильно? В реальном обучении `pi_chosen` и `pi_rejected` часто падают оба, а loss при этом улучшается. Почему так бывает и за чем вы будете следить?
+
+test.test_token_logprobs: { en: "token_logprobs: shape (B, T) and equal to log softmax(logits)[label]", ru: "token_logprobs: форма (B, T) и равно log softmax(logits)[label]" }
+test.test_logprobs_stable: { en: "stable with huge logits (1e4) and unchanged when a constant is added to every logit", ru: "устойчиво при огромных логитах (1e4) и не меняется, если ко всем логитам прибавить константу" }
+test.test_sequence_logprob_mask: { en: "sequence_logprob sums only response tokens; prompt and padding positions are ignored", ru: "sequence_logprob суммирует только токены ответа; позиции промпта и паддинга игнорируются" }
+test.test_sft_loss_uniform: { en: "sft_loss: uniform logits over V tokens give exactly log V", ru: "sft_loss: одинаковые логиты по V токенам дают ровно log V" }
+test.test_sft_loss_token_mean: { en: "sft_loss is the mean over unmasked tokens of the whole batch, not the mean of per-sequence means", ru: "sft_loss — среднее по немаскированным токенам всего batch, а не среднее из средних по последовательностям" }
+test.test_dpo_equal_policy_and_reference: { en: "dpo_loss: when the policy equals the reference, loss = log 2 and both rewards are 0", ru: "dpo_loss: когда policy совпадает с reference, loss = log 2 и обе награды равны 0" }
+test.test_dpo_values: { en: "dpo_loss: rewards = beta × (policy − reference); hand-computed loss 0.474077 for margin 0.5", ru: "dpo_loss: награды = beta × (policy − reference); посчитанный вручную loss 0.474077 при margin 0.5" }
+test.test_dpo_gradient_direction: { en: "raising log π(chosen) lowers the loss, raising log π(rejected) raises it; slope = β·σ(−margin)/B", ru: "рост log π(chosen) снижает loss, рост log π(rejected) повышает; наклон = β·σ(−margin)/B" }
+test.test_dpo_stable: { en: "dpo_loss is finite for margins of ±1000: ≈ 0 when far right, ≈ |margin| when far wrong", ru: "dpo_loss конечен при margin ±1000: ≈ 0, когда всё верно с запасом, ≈ |margin|, когда сильно неверно" }
+test.test_dpo_batch: { en: "dpo_loss returns a scalar loss (mean over the batch) and rewards of shape (B,)", ru: "dpo_loss возвращает скалярный loss (среднее по batch) и награды формы (B,)" }

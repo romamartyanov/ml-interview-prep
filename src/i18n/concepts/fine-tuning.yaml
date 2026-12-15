@@ -1,0 +1,914 @@
+# Text of the fine-tuning concept page. Page structure: src/content/concepts/llm/fine-tuning.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Fine-tuning LLMs: SFT, PEFT and preference tuning", ru: "Fine-tuning LLM: SFT, PEFT и обучение на предпочтениях" }
+summary:
+  en: "When fine-tuning is the right tool, how the modern pipeline works (SFT, then DPO or RLHF, then RL for reasoning), what training costs in memory and how ZeRO, LoRA and QLoRA make it cheaper, and how to plan, evaluate and ship a fine-tune."
+  ru: "Когда fine-tuning — правильный инструмент, как устроен современный конвейер (SFT, потом DPO или RLHF, потом RL для рассуждений), сколько памяти стоит обучение и как ZeRO, LoRA и QLoRA его удешевляют, и как спланировать, оценить и выкатить дообученную модель."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    **Fine-tuning** means you continue training a pretrained model on your own, much smaller dataset. The model's weights change, so the new behaviour is built in. You don't have to repeat it in every prompt.
+
+    Think of hiring an experienced engineer. Their education is **pretraining**: years of general knowledge you could never pay for yourself. A note on their desk with instructions is **prompting**. Giving them the company wiki to look things up is **RAG** (retrieval-augmented generation). A few weeks of on-the-job training that changes their habits is **fine-tuning**.
+
+    There are four tools, and fine-tuning is often not the first one to use:
+
+    <div class="table-wrap">
+
+    | Tool | What changes | Good for | Cost to change later |
+    |---|---|---|---|
+    | Prompting (+ few examples) | nothing in the model | most tasks, first try, fast iteration | edit text |
+    | RAG | the context: documents are found and pasted in | facts that change, private documents, citations | update the document store |
+    | **Fine-tuning** | the weights, a little | style, format, tone, strict schemas, a narrow task, a smaller and cheaper model | retrain and re-evaluate |
+    | Pretraining | the weights, from scratch | a new language or a new kind of data at huge scale | millions of dollars |
+
+    </div>
+
+    **Fine-tune when** you need behaviour that prompts don't give reliably: always valid JSON in your schema, a house style, a narrow classification or extraction task, tool calls in an exact format. Fine-tuning also pays off when a **small fine-tuned model can replace a big prompted one**: lower latency, lower cost per request, shorter prompts.
+
+    **Don't fine-tune for facts that change** (prices, documentation, news). The model will mix up old and new facts, and you can't update it with one click. Use RAG. And don't fine-tune before you have an evaluation set: without it you can't tell if the fine-tune helped.
+
+    How fine-tuning was made cheap enough for everyone is the second half of the story. Full fine-tuning of a 7B model needs about 112 GB of GPU memory before activations. **LoRA** trains small adapters and freezes the rest, and **QLoRA** also stores the frozen model in 4 bits. Then the same job fits on one 24 GB card. See the [LoRA page](../lora/) for how LoRA works inside.
+  ru: |
+    **Fine-tuning** (дообучение) — это продолжение обучения предобученной модели на ваших данных, которых гораздо меньше. Веса модели меняются, поэтому новое поведение встроено в саму модель. Его не нужно повторять в каждом промпте.
+
+    Представьте, что вы наняли опытного инженера. Его образование — это **предобучение (pretraining)**: годы общих знаний, за которые вы сами никогда бы не заплатили. Записка с инструкциями у него на столе — это **промптинг (prompting)**. Доступ к вики компании, где можно найти нужное, — это **RAG** (retrieval-augmented generation). Несколько недель обучения на рабочем месте, которые меняют его привычки, — это **fine-tuning**.
+
+    Инструментов четыре, и fine-tuning часто берут не первым:
+
+    <div class="table-wrap">
+
+    | Инструмент | Что меняется | Для чего хорош | Сколько стоит поменять потом |
+    |---|---|---|---|
+    | Промптинг (+ несколько примеров) | в модели ничего | большинство задач, первая попытка, быстрые итерации | поправить текст |
+    | RAG | контекст: документы находятся и подставляются в промпт | меняющиеся факты, закрытые документы, ссылки на источники | обновить хранилище документов |
+    | **Fine-tuning** | веса, немного | стиль, формат, тон, строгие схемы, узкая задача, модель меньше и дешевле | переобучить и заново оценить |
+    | Предобучение | веса, с нуля | новый язык или новый тип данных в огромном масштабе | миллионы долларов |
+
+    </div>
+
+    **Дообучайте, когда** нужно поведение, которое промпт не даёт надёжно: всегда валидный JSON по вашей схеме, фирменный стиль, узкая задача классификации или извлечения, вызовы инструментов (tool calls) в точном формате. Fine-tuning окупается и тогда, когда **маленькая дообученная модель может заменить большую модель с промптом**: меньше задержка (latency), дешевле каждый запрос, короче промпты.
+
+    **Не дообучайте ради фактов, которые меняются** (цены, документация, новости). Модель будет путать старые и новые факты, и одной кнопкой её не обновить. Берите RAG. И не начинайте fine-tuning, пока нет набора для оценки: без него не понять, помогло ли дообучение.
+
+    Вторая половина истории — как fine-tuning стал достаточно дешёвым для всех. Полному fine-tuning модели 7B нужно около 112 GB памяти GPU ещё до активаций. **LoRA** обучает маленькие адаптеры и замораживает всё остальное, а **QLoRA** ещё и хранит замороженную модель в 4 битах. Тогда та же задача влезает в одну карту на 24 GB. Как LoRA устроена внутри — на [странице про LoRA](../lora/).
+
+h.pipeline: { en: "The modern pipeline: pretrain → SFT → preferences → RL", ru: "Современный конвейер: pretrain → SFT → предпочтения → RL" }
+pipeline.body:
+  en: |
+    A chat model such as the ones you use every day is built in stages. Everything after pretraining is called **post-training**. The model itself stays the same decoder-only [transformer](../transformer/) all the way; only the data and the loss change.
+
+    <div class="table-wrap">
+
+    | Stage | Data | Loss in one line | What it gives |
+    |---|---|---|---|
+    | 1. Pretraining | trillions of tokens of raw text and code | predict the next token | knowledge and skills: a **base model** that continues text |
+    | 1b. Continued pretraining (optional) | raw text from your domain | the same next-token loss | more domain knowledge and vocabulary |
+    | 2. **SFT** (supervised fine-tuning, also *instruction tuning*) | thousands to millions of (prompt, good answer) dialogues | next-token loss on the **answer only** | follows instructions, uses the chat format, stops at the end of a turn |
+    | 3. **Preference tuning** (RLHF or DPO) | pairs: the same prompt, a better and a worse answer | make the better answer more likely than the worse one | helpful, safe, in the right tone; fewer bad answers |
+    | 4. **RL with verifiable rewards** (for reasoning) | problems whose answer a program can check: maths, code with tests | reward correct final answers | longer, more careful reasoning; better maths and code |
+
+    </div>
+
+    Why more than SFT? SFT copies good answers. It cannot tell the model which of two plausible answers is *better*, and it never shows the model its own mistakes. Preference tuning and RL train on comparisons and on the model's own outputs. A well-known example: in the InstructGPT paper (OpenAI, 2022), labellers preferred answers of a 1.3B model after SFT + RLHF over answers of the 175B GPT-3.
+
+    Most teams that fine-tune for a product do only stage 2, sometimes stage 3, on top of a model that already went through all four. Stage 4 is mostly for labs that build reasoning models, but it is now also used for narrower tasks with a checkable answer.
+  ru: |
+    Чат-модель вроде тех, которыми вы пользуетесь каждый день, строится в несколько этапов. Всё, что идёт после предобучения, называют **post-training**. Сама модель на всех этапах — один и тот же decoder-only [трансформер](../transformer/); меняются только данные и функция потерь.
+
+    <div class="table-wrap">
+
+    | Этап | Данные | Функция потерь одной фразой | Что даёт |
+    |---|---|---|---|
+    | 1. Предобучение (pretraining) | триллионы токенов сырого текста и кода | предсказать следующий токен | знания и навыки: **базовая модель (base model)**, которая продолжает текст |
+    | 1b. Продолженное предобучение (continued pretraining, по желанию) | сырые тексты вашей области | та же потеря на следующий токен | больше знаний и словаря нужной области |
+    | 2. **SFT** (supervised fine-tuning, ещё говорят *instruction tuning*) | от тысяч до миллионов диалогов (промпт, хороший ответ) | потеря на следующий токен **только по ответу** | следует инструкциям, знает формат чата, останавливается в конце реплики |
+    | 3. **Обучение на предпочтениях (preference tuning)**: RLHF или DPO | пары: один промпт, ответ получше и ответ похуже | сделать лучший ответ вероятнее худшего | полезность, безопасность, нужный тон; меньше плохих ответов |
+    | 4. **RL с проверяемыми наградами (verifiable rewards)**, для рассуждений | задачи, ответ на которые проверяет программа: математика, код с тестами | награждать правильный итоговый ответ | более длинные и аккуратные рассуждения; лучше математика и код |
+
+    </div>
+
+    Зачем что-то кроме SFT? SFT копирует хорошие ответы. Он не может сказать модели, какой из двух правдоподобных ответов *лучше*, и никогда не показывает модели её собственные ошибки. Обучение на предпочтениях и RL учатся на сравнениях и на ответах самой модели. Известный пример: в статье про InstructGPT (OpenAI, 2022) разметчики предпочитали ответы модели 1,3B после SFT + RLHF ответам GPT-3 на 175B.
+
+    Большинство команд, которые дообучают модель под продукт, делают только этап 2, иногда этап 3, поверх модели, которая уже прошла все четыре. Этап 4 в основном нужен лабораториям, которые строят модели-рассуждатели (reasoning models), но сейчас его применяют и для более узких задач с проверяемым ответом.
+
+h.sft: { en: "SFT mechanics: chat template, masking, packing", ru: "Как устроен SFT: chat template, маскирование, packing" }
+sft.body:
+  en: |
+    SFT is ordinary next-token training. Three details decide whether it works.
+
+    **1. The chat template.** A dialogue is turned into one token sequence with special tokens that mark the roles. For example, in the ChatML style used by Qwen models:
+
+    ```text
+    <|im_start|>user
+    Summarise this ticket: ...<|im_end|>
+    <|im_start|>assistant
+    The customer cannot log in ...<|im_end|>
+    ```
+
+    Train and serve with **exactly the same template**. A different template at inference is one of the most common silent bugs: the model sees a format it was never trained on. The end-of-turn token (`<|im_end|>` here) must be inside the trained answer. Otherwise the model never learns to stop.
+
+    **2. Loss on the answer only (masking the prompt).** The loss is the average negative log-probability of the target tokens:
+
+    $$
+    \mathcal{L}_\text{SFT} = -\frac{1}{\sum_t m_t} \sum_t m_t \log p_\theta(y_t \mid y_{<t})
+    $$
+
+    In words: for each token, how surprised was the model by the correct next token. The mask $m_t$ is 1 for assistant tokens and 0 for system and user tokens and padding. In PyTorch you set those labels to `-100`, the default `ignore_index` of `cross_entropy`.
+
+    Why mask the prompt? You want the model to learn to *answer*, not to *write user questions*. Without the mask, much of the gradient goes into predicting prompts, which are often long and repetitive. For tiny datasets the difference can be small, but masking is the standard default.
+
+    **3. Packing.** Chat examples have very different lengths. If you pad each one to the longest in the batch, a large part of the GPU work is spent on padding. **Packing** puts several short examples one after another into one long sequence, for example 4096 tokens, so almost no compute is wasted.
+
+    The catch: inside one packed sequence, a token of example 2 must not attend to example 1. Good implementations reset the position ids at each example and use a variable-length attention kernel, such as FlashAttention's varlen mode, so each example only sees itself. Naive packing with one big causal mask lets examples leak into each other.
+
+    **Typical sizes.** The LIMA paper (Meta, 2023) fine-tuned a 65B model on only **1,000** carefully chosen examples and got a strong chat model. Product fine-tunes often use from a few thousand to a few hundred thousand examples. Quality matters more than count (see the Senior section on data).
+  ru: |
+    SFT — это обычное обучение на следующий токен. Работает оно или нет, решают три детали.
+
+    **1. Chat template (шаблон чата).** Диалог превращается в одну последовательность токенов со специальными токенами, которые помечают роли. Например, в стиле ChatML, который используют модели Qwen:
+
+    ```text
+    <|im_start|>user
+    Summarise this ticket: ...<|im_end|>
+    <|im_start|>assistant
+    The customer cannot log in ...<|im_end|>
+    ```
+
+    Обучайте и запускайте модель с **ровно тем же шаблоном**. Другой шаблон на инференсе — один из самых частых тихих багов: модель видит формат, на котором её не учили. Токен конца реплики (здесь `<|im_end|>`) должен входить в обучаемый ответ. Иначе модель так и не научится останавливаться.
+
+    **2. Loss только по ответу (маскирование промпта).** Функция потерь — среднее отрицательных log-вероятностей целевых токенов:
+
+    $$
+    \mathcal{L}_\text{SFT} = -\frac{1}{\sum_t m_t} \sum_t m_t \log p_\theta(y_t \mid y_{<t})
+    $$
+
+    Словами: насколько модель «удивилась» правильному следующему токену, в среднем по токенам. Маска $m_t$ равна 1 для токенов ассистента и 0 для токенов system, user и паддинга. В PyTorch таким меткам ставят `-100` — это `ignore_index` по умолчанию у `cross_entropy`.
+
+    Зачем маскировать промпт? Модель должна учиться *отвечать*, а не *писать вопросы пользователя*. Без маски большая часть градиента уходит на предсказание промптов, а они часто длинные и однообразные. На крошечных датасетах разница бывает небольшой, но маскирование — стандарт по умолчанию.
+
+    **3. Packing (упаковка).** Примеры диалогов очень разной длины. Если дополнять (padding) каждый до самого длинного в batch, большая часть работы GPU уходит на паддинг. **Packing** кладёт несколько коротких примеров друг за другом в одну длинную последовательность, например на 4096 токенов. Тогда вычисления почти не тратятся впустую.
+
+    Подвох: внутри одной упакованной последовательности токен примера 2 не должен смотреть (attention) на пример 1. Хорошие реализации сбрасывают номера позиций (position ids) в начале каждого примера и используют ядро attention для последовательностей переменной длины, например varlen-режим FlashAttention. Тогда каждый пример видит только себя. Наивный packing с одной большой каузальной маской позволяет примерам «подглядывать» друг в друга.
+
+    **Типичные размеры.** В статье LIMA (Meta, 2023) модель 65B дообучили всего на **1 000** тщательно отобранных примеров и получили сильную чат-модель. Продуктовые fine-tune обычно используют от нескольких тысяч до нескольких сотен тысяч примеров. Качество важнее количества (см. раздел Senior про данные).
+
+h.memory: { en: "Memory: why full fine-tuning is expensive", ru: "Память: почему полный fine-tuning дорогой" }
+memory.body:
+  en: |
+    The first practical question is always: will it fit on our GPUs? Training keeps much more than the weights in memory.
+
+    **The rule of thumb for Adam in mixed precision** (from the ZeRO paper): about **16 bytes per trained parameter**, before activations.
+
+    <div class="table-wrap">
+
+    | What | Bytes per parameter | 7B model (7 × 10⁹ parameters) |
+    |---|---|---|
+    | weights in bf16 | 2 | 14 GB |
+    | gradients in bf16 | 2 | 14 GB |
+    | fp32 master copy of the weights | 4 | 28 GB |
+    | Adam first moment $m$ (fp32) | 4 | 28 GB |
+    | Adam second moment $v$ (fp32) | 4 | 28 GB |
+    | **total** | **16** | **112 GB** |
+
+    </div>
+
+    So 7 × 10⁹ × 16 bytes = 112 GB. That does not fit on one 80 GB GPU, even at batch size 1. Inference of the same model needs only the 14 GB of bf16 weights plus the KV cache.
+
+    **Activations come on top.** They are the intermediate values the backward pass needs. They grow with micro-batch × sequence length × hidden size × layers. A rough estimate for a 7B model at 2,048 tokens and batch 1 is about 9 GB without checkpointing. **Gradient checkpointing** keeps only each layer's input and recomputes the rest during backward. That cuts activations to well under 1 GB here, for about 30% more compute (see the [backprop page](../../core/backprop/)).
+
+    **How LoRA and QLoRA make it cheap** (details on the [LoRA page](../lora/)):
+
+    - **LoRA** freezes all base weights and trains small adapters, about 40M parameters for a 7B model at rank 16. Only the adapters pay the 16 bytes. Total: 14 GB frozen bf16 weights + 40M × 16 bytes = 0.64 GB ≈ **14.6 GB**.
+    - **QLoRA** also stores the frozen weights in 4-bit NF4, about 0.5 bytes each: 7 × 10⁹ × 0.5 = 3.5 GB, plus some overhead and the 16-bit embeddings. Total: **roughly 4–5 GB** before activations. The matrix maths still runs in bf16: each layer is de-quantised on the fly. See [quantization](../quantization/) for how NF4 and block scales work.
+
+    <div class="table-wrap">
+
+    | | Full fine-tuning | LoRA | QLoRA |
+    |---|---|---|---|
+    | 7B memory before activations | ≈ 112 GB | ≈ 14.6 GB | ≈ 4–5 GB |
+    | Typical hardware | several 80 GB GPUs + sharding | one 24–40 GB GPU | one 16–24 GB GPU |
+    | **Pros** | best quality on big shifts; learns most | ≈ 0.6% of parameters trained; adapter files of tens of MB; merge into $W$ for zero inference cost; many adapters on one base | the cheapest; the QLoRA paper fine-tuned a 65B model on one 48 GB GPU |
+    | **Cons** | memory, cost, one full copy per fine-tune, more forgetting | learns less new knowledge than full fine-tuning; activations and compute stay large | slower steps (de-quantising every layer); adapter fits the 4-bit weights, which matters when merging |
+
+    </div>
+
+    Play with the calculator: see what each method, optimizer, sharding stage and checkpointing does to one GPU's memory.
+  ru: |
+    Первый практический вопрос всегда такой: влезет ли это в наши GPU? При обучении в памяти лежит гораздо больше, чем веса.
+
+    **Эмпирическое правило для Adam в mixed precision** (из статьи про ZeRO): около **16 байт на обучаемый параметр**, ещё до активаций.
+
+    <div class="table-wrap">
+
+    | Что | Байт на параметр | Модель 7B (7 × 10⁹ параметров) |
+    |---|---|---|
+    | веса в bf16 | 2 | 14 GB |
+    | градиенты в bf16 | 2 | 14 GB |
+    | копия весов в fp32 (master weights) | 4 | 28 GB |
+    | первый момент Adam $m$ (fp32) | 4 | 28 GB |
+    | второй момент Adam $v$ (fp32) | 4 | 28 GB |
+    | **итого** | **16** | **112 GB** |
+
+    </div>
+
+    Значит, 7 × 10⁹ × 16 байт = 112 GB. На одну GPU с 80 GB это не влезает даже при batch из одного примера. Инференсу той же модели нужны только 14 GB весов в bf16 плюс KV cache.
+
+    **Сверху добавляются активации.** Это промежуточные значения, которые нужны обратному проходу. Они растут с micro-batch × длина последовательности × размер скрытого слоя × число слоёв. Грубая оценка для модели 7B на 2 048 токенах при batch 1 — около 9 GB без checkpointing. **Gradient checkpointing** хранит только вход каждого слоя, а остальное пересчитывает на обратном проходе. Здесь это сокращает активации до заметно меньше 1 GB ценой примерно 30% лишних вычислений (см. [страницу про backprop](../../core/backprop/)).
+
+    **Как LoRA и QLoRA делают это дешёвым** (подробно — на [странице про LoRA](../lora/)):
+
+    - **LoRA** замораживает все базовые веса и обучает маленькие адаптеры: около 40M параметров для модели 7B при ранге 16. 16 байт стоят только адаптеры. Итого: 14 GB замороженных весов в bf16 + 40M × 16 байт = 0,64 GB ≈ **14,6 GB**.
+    - **QLoRA** ещё и хранит замороженные веса в 4-битном формате NF4, около 0,5 байта на вес: 7 × 10⁹ × 0,5 = 3,5 GB, плюс немного накладных расходов и embeddings в 16 битах. Итого: **примерно 4–5 GB** до активаций. Матричные вычисления всё равно идут в bf16: каждый слой распаковывается (de-quantize) на лету. Как устроены NF4 и масштабы блоков — на странице про [квантизацию](../quantization/).
+
+    <div class="table-wrap">
+
+    | | Полный fine-tuning | LoRA | QLoRA |
+    |---|---|---|---|
+    | Память 7B до активаций | ≈ 112 GB | ≈ 14,6 GB | ≈ 4–5 GB |
+    | Типичное железо | несколько GPU по 80 GB + шардирование | одна GPU на 24–40 GB | одна GPU на 16–24 GB |
+    | **Плюсы** | лучшее качество при больших сдвигах; учит больше всего | обучается ≈ 0,6% параметров; файлы адаптеров в десятки MB; merge в $W$ — ноль затрат на инференсе; много адаптеров на одной базе | самый дешёвый; в статье про QLoRA дообучили модель 65B на одной GPU с 48 GB |
+    | **Минусы** | память, стоимость, полная копия модели на каждый fine-tune, больше забывания | выучивает меньше новых знаний, чем полный fine-tuning; активации и вычисления остаются большими | шаги медленнее (распаковка каждого слоя); адаптер подогнан под 4-битные веса, это важно при merge |
+
+    </div>
+
+    Поиграйте с калькулятором: посмотрите, что каждый метод, оптимизатор, стадия шардирования и checkpointing делают с памятью одной GPU.
+
+h.peft: { en: "The PEFT family in one table", ru: "Семейство PEFT в одной таблице" }
+peft.body:
+  en: |
+    **PEFT** (parameter-efficient fine-tuning) is any method that trains a small number of new or selected parameters and freezes the rest. The numbers below are for a 7B model with the Llama 2 7B shape (32 layers, width 4096, MLP width 11008).
+
+    <div class="table-wrap">
+
+    | Method | What is trained | Trainable parameters (7B) | Pros | Cons |
+    |---|---|---|---|---|
+    | **LoRA** | a low-rank update $BA$ next to each chosen weight matrix | r = 16 on all linear layers: ≈ 40M (0.59%) | mergeable, so zero inference cost; strong quality; the default | rank and target modules to choose |
+    | **QLoRA** | LoRA adapters on a base stored in 4-bit NF4 | same as LoRA | lowest memory | slower; merge subtleties |
+    | **DoRA** | splits each weight into a length (magnitude) and a direction; LoRA updates the direction, the lengths are trained directly | LoRA + one number per output row | often a bit better than LoRA at the same rank | more compute and memory per step |
+    | **Adapters** (bottleneck) | small MLP blocks inserted inside each layer | depends on the bottleneck size; often ~1–4% | simple; the original PEFT method (Houlsby et al., 2019) | extra layers at inference: more latency; cannot be merged |
+    | **Prefix tuning** | trainable key and value vectors prepended at every layer | e.g. 20 prefix vectors × 2 (K, V) × 4096 × 32 layers ≈ 5.2M | weights untouched | uses context length; less stable; usually weaker than LoRA |
+    | **Prompt tuning** | trainable "soft prompt" embeddings at the input only | e.g. 20 × 4096 = 81,920 | tiny; one model serves many tasks | works well mostly for large models; weaker on small ones |
+    | **IA³** | learned vectors that rescale keys, values and the MLP activations | (4096 + 4096 + 11008) × 32 = 614,400 (≈ 0.009%) | fewest parameters; mergeable | low capacity |
+
+    </div>
+
+    In practice, LoRA (or QLoRA when memory is tight) is the default for LLMs. The others are worth knowing for interviews and for special cases. Image and video models are fine-tuned with the same tools; see [fine-tuning generative models](../../gen/gen-fine-tuning/).
+  ru: |
+    **PEFT** (parameter-efficient fine-tuning) — это любой метод, который обучает небольшое число новых или выбранных параметров и замораживает остальное. Цифры ниже — для модели 7B с формой Llama 2 7B (32 слоя, ширина 4096, ширина MLP 11008).
+
+    <div class="table-wrap">
+
+    | Метод | Что обучается | Обучаемых параметров (7B) | Плюсы | Минусы |
+    |---|---|---|---|---|
+    | **LoRA** | низкоранговая поправка $BA$ рядом с каждой выбранной матрицей весов | r = 16 на всех линейных слоях: ≈ 40M (0,59%) | можно влить (merge) — ноль затрат на инференсе; хорошее качество; выбор по умолчанию | нужно выбрать ранг и target modules |
+    | **QLoRA** | адаптеры LoRA на базе, которая хранится в 4-битном NF4 | как у LoRA | меньше всего памяти | медленнее; тонкости при merge |
+    | **DoRA** | делит каждый вес на длину (magnitude) и направление; LoRA обновляет направление, длины обучаются напрямую | LoRA + одно число на строку выхода | часто немного лучше LoRA при том же ранге | больше вычислений и памяти на шаг |
+    | **Адаптеры (adapters)**, bottleneck | маленькие MLP-блоки, вставленные внутрь каждого слоя | зависит от ширины «горлышка»; часто ~1–4% | просто; исходный метод PEFT (Houlsby et al., 2019) | лишние слои на инференсе: больше задержка; влить нельзя |
+    | **Prefix tuning** | обучаемые векторы key и value, добавленные в начало на каждом слое | например, 20 векторов префикса × 2 (K, V) × 4096 × 32 слоя ≈ 5,2M | веса не трогаются | занимает длину контекста; менее стабилен; обычно слабее LoRA |
+    | **Prompt tuning** | обучаемые embeddings «мягкого промпта» (soft prompt) только на входе | например, 20 × 4096 = 81 920 | крошечный; одна модель обслуживает много задач | хорошо работает в основном на больших моделях; на маленьких слабее |
+    | **IA³** | обученные векторы, которые масштабируют keys, values и активации MLP | (4096 + 4096 + 11008) × 32 = 614 400 (≈ 0,009%) | меньше всего параметров; можно влить | маленькая ёмкость |
+
+    </div>
+
+    На практике для LLM по умолчанию берут LoRA (или QLoRA, когда мало памяти). Остальные стоит знать для собеседований и особых случаев. Модели для картинок и видео дообучают теми же инструментами; см. [fine-tuning генеративных моделей](../../gen/gen-fine-tuning/).
+
+h.forgetting: { en: "Catastrophic forgetting and how to limit it", ru: "Катастрофическое забывание и как его ограничить" }
+forgetting.body:
+  en: |
+    **Catastrophic forgetting** is when training on a new, narrow task damages skills the model had before. Example: after fine-tuning on 20,000 support tickets, the model writes perfect ticket summaries but has become worse at following other instructions, at maths, or at refusing unsafe requests.
+
+    Why it happens: the gradient only "sees" the new data. Nothing stops the weights from moving in directions that hurt other tasks. The more steps, the higher the learning rate, and the narrower the data, the worse it gets.
+
+    How to limit it:
+
+    - **Change less.** Use LoRA or another PEFT method. A 2024 study, "LoRA Learns Less and Forgets Less", found exactly that trade: LoRA learned less of a new domain than full fine-tuning, but forgot less.
+    - **Mix in general data** (often called *replay*): add some general instruction data to your training set, so the old skills keep getting gradient. Tune the share on your regression suite.
+    - **Train gently:** a lower learning rate, fewer epochs, and early stopping on a validation set that includes general tasks.
+    - **Stay close to the starting model:** preference and RL methods add a KL penalty to the reference model for exactly this reason (see below).
+    - **Average weights:** interpolating between the original and the fine-tuned weights often keeps much of the gain and recovers general ability (model merging; see the Lead section).
+    - **Measure it:** keep a regression suite of general tasks and run it on every checkpoint. Forgetting you don't measure, you don't see.
+  ru: |
+    **Катастрофическое забывание (catastrophic forgetting)** — это когда обучение на новой узкой задаче портит навыки, которые у модели были раньше. Пример: после fine-tuning на 20 000 обращений в поддержку модель пишет идеальные краткие пересказы обращений, но стала хуже следовать другим инструкциям, решать математику или отказываться от опасных запросов.
+
+    Почему так: градиент «видит» только новые данные. Ничто не мешает весам сдвинуться туда, где страдают другие задачи. Чем больше шагов, чем выше learning rate и чем уже данные, тем сильнее эффект.
+
+    Как это ограничить:
+
+    - **Меньше менять.** Берите LoRA или другой метод PEFT. Исследование 2024 года «LoRA Learns Less and Forgets Less» нашло именно такой компромисс: LoRA выучила меньше из новой области, чем полный fine-tuning, но и забыла меньше.
+    - **Подмешивать общие данные** (это часто называют *replay*): добавьте в обучающий набор часть общих данных с инструкциями, чтобы старые навыки тоже получали градиент. Долю подбирайте по набору регрессионных проверок.
+    - **Обучать бережно:** меньше learning rate, меньше эпох и ранняя остановка (early stopping) по валидации, в которую входят и общие задачи.
+    - **Держаться близко к исходной модели:** методы на предпочтениях и RL добавляют штраф KL к эталонной модели как раз поэтому (см. ниже).
+    - **Усреднять веса:** интерполяция между исходными и дообученными весами часто сохраняет большую часть выигрыша и возвращает общие навыки (слияние моделей, model merging; см. раздел Lead).
+    - **Измерять:** держите набор регрессионных проверок общих задач и прогоняйте его на каждом чекпоинте. Забывание, которое вы не меряете, вы и не увидите.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    The SFT loss and the DPO loss from scratch in PyTorch. Note the one-token shift: the logits at position $t$ predict the token at position $t+1$.
+
+    ```python
+    import torch, torch.nn.functional as F
+
+    def sft_loss(logits, input_ids, loss_mask):
+        """logits (B, T, V); input_ids, loss_mask (B, T); loss_mask = 1 on assistant tokens."""
+        logits = logits[:, :-1]                         # position t predicts token t+1
+        labels = input_ids[:, 1:].clone()
+        labels[loss_mask[:, 1:] == 0] = -100            # prompt and padding: no loss
+        return F.cross_entropy(logits.reshape(-1, logits.size(-1)).float(),
+                               labels.reshape(-1), ignore_index=-100)   # mean over answer tokens
+
+    def seq_logprob(logits, input_ids, loss_mask):
+        """log π(answer | prompt): sum of token log-probs over answer tokens, shape (B,)."""
+        logp = logits[:, :-1].float().log_softmax(-1)
+        tok = logp.gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+        return (tok * loss_mask[:, 1:]).sum(-1)
+
+    def dpo_loss(pi_w, pi_l, ref_w, ref_l, beta=0.1):
+        """Sequence log-probs of chosen (w) and rejected (l) answers under policy and reference."""
+        margin = beta * ((pi_w - ref_w) - (pi_l - ref_l))
+        return -F.logsigmoid(margin).mean()             # stable: never computes log(0)
+
+    # The reference log-probs come from a frozen copy of the starting model:
+    # with torch.no_grad(): ref_w = seq_logprob(ref_model(chosen_ids).logits, chosen_ids, chosen_mask)
+    # With LoRA you don't need a second copy:
+    # the same model with the adapter switched off is the reference.
+    ```
+
+    In practice you use Hugging Face TRL. The argument names below are from the TRL docs; check them for your version.
+
+    ```python
+    from trl import SFTConfig, SFTTrainer, DPOConfig, DPOTrainer
+    from peft import LoraConfig
+
+    # 1) SFT on chats: {"messages": [{"role": "user", ...}, {"role": "assistant", ...}]}
+    sft = SFTTrainer(
+        model="Qwen/Qwen3-0.6B",
+        train_dataset=chats,
+        # assistant_only_loss needs a chat template that marks assistant turns
+        args=SFTConfig(assistant_only_loss=True,
+                       packing=True, learning_rate=1e-4, num_train_epochs=2),
+        peft_config=LoraConfig(r=16, lora_alpha=32, target_modules="all-linear"),
+    )
+    sft.train()
+
+    # 2) DPO on pairs: {"prompt": ..., "chosen": ..., "rejected": ...}
+    # ref_model=None: the trainer uses a frozen copy of the starting model
+    dpo = DPOTrainer(model="out/sft-merged", train_dataset=pairs,
+                     args=DPOConfig(beta=0.1, learning_rate=1e-6))
+    dpo.train()
+    ```
+
+    You will write `token_logprobs`, `sft_loss` and `dpo_loss` yourself, with masking and numerical stability, in the drill.
+  ru: |
+    Функции потерь SFT и DPO с нуля на PyTorch. Обратите внимание на сдвиг на один токен: логиты в позиции $t$ предсказывают токен в позиции $t+1$.
+
+    ```python
+    import torch, torch.nn.functional as F
+
+    def sft_loss(logits, input_ids, loss_mask):
+        """logits (B, T, V); input_ids, loss_mask (B, T); loss_mask = 1 на токенах ассистента."""
+        logits = logits[:, :-1]                         # позиция t предсказывает токен t+1
+        labels = input_ids[:, 1:].clone()
+        labels[loss_mask[:, 1:] == 0] = -100            # промпт и паддинг: без loss
+        return F.cross_entropy(logits.reshape(-1, logits.size(-1)).float(),
+                               labels.reshape(-1), ignore_index=-100)   # среднее по токенам ответа
+
+    def seq_logprob(logits, input_ids, loss_mask):
+        """log π(ответ | промпт): сумма log-вероятностей токенов ответа, форма (B,)."""
+        logp = logits[:, :-1].float().log_softmax(-1)
+        tok = logp.gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+        return (tok * loss_mask[:, 1:]).sum(-1)
+
+    def dpo_loss(pi_w, pi_l, ref_w, ref_l, beta=0.1):
+        """log-вероятности выбранного (w) и отвергнутого (l) ответов под policy и reference."""
+        margin = beta * ((pi_w - ref_w) - (pi_l - ref_l))
+        return -F.logsigmoid(margin).mean()             # устойчиво: log(0) не считается никогда
+
+    # log-вероятности reference берутся из замороженной копии стартовой модели:
+    # with torch.no_grad(): ref_w = seq_logprob(ref_model(chosen_ids).logits, chosen_ids, chosen_mask)
+    # С LoRA вторая копия не нужна:
+    # та же модель с выключенным адаптером и есть reference.
+    ```
+
+    На практике берут Hugging Face TRL. Имена аргументов ниже — из документации TRL; сверяйте их со своей версией.
+
+    ```python
+    from trl import SFTConfig, SFTTrainer, DPOConfig, DPOTrainer
+    from peft import LoraConfig
+
+    # 1) SFT на диалогах: {"messages": [{"role": "user", ...}, {"role": "assistant", ...}]}
+    sft = SFTTrainer(
+        model="Qwen/Qwen3-0.6B",
+        train_dataset=chats,
+        # для assistant_only_loss нужен chat template, который размечает реплики ассистента
+        args=SFTConfig(assistant_only_loss=True,
+                       packing=True, learning_rate=1e-4, num_train_epochs=2),
+        peft_config=LoraConfig(r=16, lora_alpha=32, target_modules="all-linear"),
+    )
+    sft.train()
+
+    # 2) DPO на парах: {"prompt": ..., "chosen": ..., "rejected": ...}
+    # ref_model=None: тренер берёт замороженную копию стартовой модели
+    dpo = DPOTrainer(model="out/sft-merged", train_dataset=pairs,
+                     args=DPOConfig(beta=0.1, learning_rate=1e-6))
+    dpo.train()
+    ```
+
+    `token_logprobs`, `sft_loss` и `dpo_loss` с маскированием и численной устойчивостью вы напишете сами в упражнении (drill).
+
+h.pref: { en: "Preference tuning: RLHF and DPO", ru: "Обучение на предпочтениях: RLHF и DPO" }
+pref.intro:
+  en: |
+    After SFT the model answers, but not always the way people want. For many tasks it is much easier for a person to say **which of two answers is better** than to write the perfect answer. Preference tuning learns from such comparisons: a prompt $x$, a chosen answer $y_w$ ("winner") and a rejected answer $y_l$ ("loser").
+
+    - **RLHF** (reinforcement learning from human feedback), the classic recipe: first train a **reward model** that scores answers, then improve the LLM with reinforcement learning (PPO) to get higher scores, while a penalty keeps it close to the SFT model.
+    - **DPO** (Direct Preference Optimization, 2023): the same goal with one simple loss on the pairs. No reward model, no sampling during training, no RL. Because it is simpler and more stable, DPO and its variants became the common choice for open models and product teams.
+  ru: |
+    После SFT модель отвечает, но не всегда так, как хотят люди. Во многих задачах человеку гораздо проще сказать, **какой из двух ответов лучше**, чем написать идеальный ответ самому. Обучение на предпочтениях учится на таких сравнениях: промпт $x$, выбранный ответ $y_w$ («победитель», chosen) и отвергнутый ответ $y_l$ («проигравший», rejected).
+
+    - **RLHF** (reinforcement learning from human feedback, обучение с подкреплением на отзывах людей) — классический рецепт: сначала обучить **модель награды (reward model)**, которая оценивает ответы, потом улучшать LLM методом обучения с подкреплением (PPO), чтобы получать оценки повыше. Штраф при этом держит её рядом с моделью после SFT.
+    - **DPO** (Direct Preference Optimization, 2023): та же цель с одной простой функцией потерь на парах. Без модели награды, без генерации во время обучения, без RL. Поскольку DPO проще и стабильнее, он и его варианты стали обычным выбором для открытых моделей и продуктовых команд.
+pref.teaser: { en: "RLHF with PPO step by step, the DPO loss and why it works, β, a playground, and the variants IPO, KTO, ORPO, SimPO", ru: "RLHF с PPO по шагам, функция потерь DPO и почему она работает, β, песочница и варианты IPO, KTO, ORPO, SimPO" }
+pref.body:
+  en: |
+    Why it matters: "how is DPO different from RLHF?" is one of the most common post-training questions. Know both pipelines and the DPO formula.
+
+    **RLHF with PPO** (as in InstructGPT):
+
+    1. **Collect comparisons.** For each prompt, sample several answers from the SFT model. People rank them.
+    2. **Train a reward model** $r_\phi(x, y)$, usually the SFT model with a scalar head. It learns from pairs with the **Bradley–Terry** loss: $-\log \sigma(r_\phi(x, y_w) - r_\phi(x, y_l))$. In words: the reward of the chosen answer should be higher than that of the rejected one.
+    3. **Optimise the policy with PPO** to maximise the reward, minus a penalty for drifting from the reference (the SFT model):
+
+    $$
+    \max_{\pi_\theta}\; \mathbb{E}_{x,\; y \sim \pi_\theta}\big[r_\phi(x, y)\big] \;-\; \beta\, \mathrm{KL}\big(\pi_\theta(\cdot \mid x)\,\|\,\pi_\text{ref}(\cdot \mid x)\big)
+    $$
+
+    In words: write answers the reward model likes, but don't move far from the starting model. Without the KL term the policy finds answers that fool the reward model (**reward hacking**), for example very long or flattering answers.
+
+    **Why RLHF is complex and unstable.** During PPO you keep **four models** in memory: the policy (trained), a value model or critic (trained), the reference (frozen) and the reward model (frozen). Each step generates answers with the policy, which is slow. PPO has many hyperparameters, and the reward model is an imperfect proxy that the policy learns to exploit.
+
+    **DPO: the key idea.** For the objective above, the best possible policy has a closed form: $\pi^*(y \mid x) \propto \pi_\text{ref}(y \mid x)\, e^{r(x,y)/\beta}$. Flip it around and a reward can be written through the policy itself:
+
+    $$
+    r(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_\text{ref}(y \mid x)} + \text{(a term that depends only on } x\text{)}
+    $$
+
+    Put this into the Bradley–Terry loss. The $x$-only term cancels in the difference, and you get the **DPO loss**:
+
+    $$
+    \mathcal{L}_\text{DPO} = -\log \sigma\Big(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_\text{ref}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_\text{ref}(y_l \mid x)}\Big)
+    $$
+
+    In words: each answer gets an **implicit reward** $\beta \log(\pi_\theta / \pi_\text{ref})$, which says how much more likely the policy makes it compared with the start. The loss pushes the chosen answer's implicit reward above the rejected one's. It is a logistic regression on the pairs, and the policy itself plays the reward model. $\log \pi(y \mid x)$ is the sum of the token log-probs of the answer, exactly like the SFT loss without the minus sign.
+
+    - **No reward model and no sampling.** You need the policy and a frozen reference (or the reference log-probs computed once in advance). Training is about as simple as SFT, on twice as many sequences.
+    - **The gradient** has a useful weight: $\sigma(r_l - r_w)$. Pairs the model already orders correctly by a big margin get almost no update. Pairs it gets wrong get the biggest one.
+    - **β** controls how far the policy may move from the reference. Small β: the same loss needs bigger changes in log-probs, so the policy drifts further. Large β: it stays closer. β ≈ 0.1 is a common default (it is TRL's default).
+    - **At step 0** the policy equals the reference, so both rewards are 0 and the loss is $\log 2 \approx 0.693$. Any other value at step 0 means a bug.
+  ru: |
+    Почему это важно: «чем DPO отличается от RLHF?» — один из самых частых вопросов про post-training. Нужно знать оба конвейера и формулу DPO.
+
+    **RLHF с PPO** (как в InstructGPT):
+
+    1. **Собрать сравнения.** На каждый промпт сгенерировать моделью после SFT несколько ответов. Люди ранжируют их.
+    2. **Обучить модель награды (reward model)** $r_\phi(x, y)$, обычно это модель после SFT со скалярной «головой». Она учится на парах с функцией потерь **Bradley–Terry**: $-\log \sigma(r_\phi(x, y_w) - r_\phi(x, y_l))$. Словами: награда выбранного ответа должна быть выше, чем у отвергнутого.
+    3. **Оптимизировать policy методом PPO**, максимизируя награду минус штраф за уход от эталонной модели (reference — модели после SFT):
+
+    $$
+    \max_{\pi_\theta}\; \mathbb{E}_{x,\; y \sim \pi_\theta}\big[r_\phi(x, y)\big] \;-\; \beta\, \mathrm{KL}\big(\pi_\theta(\cdot \mid x)\,\|\,\pi_\text{ref}(\cdot \mid x)\big)
+    $$
+
+    Словами: пиши ответы, которые нравятся модели награды, но не уходи далеко от стартовой модели. Без слагаемого KL policy находит ответы, которые обманывают модель награды (**reward hacking**): например, очень длинные или льстивые.
+
+    **Почему RLHF сложный и нестабильный.** Во время PPO в памяти лежат **четыре модели**: policy (обучается), модель ценности или critic (обучается), reference (заморожена) и модель награды (заморожена). На каждом шаге policy генерирует ответы, а это медленно. У PPO много гиперпараметров, а модель награды — неидеальная замена человеку, и policy учится её эксплуатировать.
+
+    **DPO: главная идея.** Для цели выше лучшая возможная policy записывается в явном виде: $\pi^*(y \mid x) \propto \pi_\text{ref}(y \mid x)\, e^{r(x,y)/\beta}$. Если перевернуть это равенство, награду можно выразить через саму policy:
+
+    $$
+    r(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_\text{ref}(y \mid x)} + \text{(a term that depends only on } x\text{)}
+    $$
+
+    Здесь последнее слагаемое зависит только от промпта $x$. Подставим это в функцию потерь Bradley–Terry. Слагаемое, зависящее только от $x$, сокращается в разности, и получается **функция потерь DPO**:
+
+    $$
+    \mathcal{L}_\text{DPO} = -\log \sigma\Big(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_\text{ref}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_\text{ref}(y_l \mid x)}\Big)
+    $$
+
+    Словами: каждый ответ получает **неявную награду (implicit reward)** $\beta \log(\pi_\theta / \pi_\text{ref})$ — насколько policy делает его вероятнее по сравнению со стартом. Loss толкает неявную награду выбранного ответа выше, чем у отвергнутого. Это логистическая регрессия на парах, а роль модели награды играет сама policy. $\log \pi(y \mid x)$ — это сумма log-вероятностей токенов ответа, ровно как в loss SFT, только без минуса.
+
+    - **Ни модели награды, ни генерации.** Нужны policy и замороженная reference (или log-вероятности reference, посчитанные один раз заранее). Обучение почти такое же простое, как SFT, только последовательностей вдвое больше.
+    - **У градиента** есть полезный вес: $\sigma(r_l - r_w)$. Пары, которые модель уже упорядочивает правильно с большим запасом, почти не получают обновления. Пары, где она ошибается, получают самое сильное.
+    - **β** задаёт, насколько далеко policy может уйти от reference. Маленький β: для того же loss нужны большие изменения log-вероятностей, и policy уходит дальше. Большой β: остаётся ближе. β ≈ 0,1 — частое значение по умолчанию (так по умолчанию в TRL).
+    - **На шаге 0** policy совпадает с reference, поэтому обе награды равны 0, а loss равен $\log 2 \approx 0{,}693$. Любое другое значение на шаге 0 означает баг.
+pref.variants:
+  en: |
+    **What to watch in a DPO run.** The loss and the reward accuracy (the share of pairs with $r_w > r_l$) are not enough. Also log the **log-probs of the chosen answers**. In practice they often *fall* during DPO, together with the rejected ones: the loss only rewards the gap. If chosen log-probs fall a lot, quality can drop and answers get strange. Other warning signs: answers get longer and longer (DPO is known to favour length), or the rejected log-probs dive far below the reference (the "pushed too far" preset above).
+
+    **Variants, one line each:**
+
+    - **IPO** (Azar et al., 2023): replaces the log-sigmoid with a squared loss that pulls the margin to a fixed target. Motivation: DPO can overfit when preferences are clear-cut, because its loss keeps rewarding a bigger margin.
+    - **KTO** (Ethayarajh et al., 2024): learns from single answers labelled good or bad, no pairs needed. Useful when your feedback is thumbs up / thumbs down.
+    - **ORPO** (Hong et al., 2024): adds an odds-ratio preference term to the SFT loss. One stage instead of SFT then DPO, and no reference model.
+    - **SimPO** (Meng et al., 2024): uses the *average* log-prob per token of each answer as its reward (this fights the length bias), adds a target margin, and drops the reference model.
+    - **Online / iterative DPO:** instead of a fixed dataset, sample new answers from the current policy, label them with a reward model or an LLM judge, and train again. It closes part of the gap to RL.
+  ru: |
+    **За чем следить при обучении DPO.** Loss и точности наград (доли пар, где $r_w > r_l$) недостаточно. Логируйте ещё **log-вероятности выбранных ответов**. На практике во время DPO они часто *падают* вместе с отвергнутыми: loss награждает только разницу. Если log-вероятности chosen сильно падают, качество может просесть, а ответы — стать странными. Другие тревожные признаки: ответы становятся всё длиннее (известно, что DPO склонен поощрять длину) или log-вероятности rejected уходят далеко ниже reference (сценарий «перестарались» выше).
+
+    **Варианты, по строчке на каждый:**
+
+    - **IPO** (Azar et al., 2023): заменяет log-sigmoid квадратичной функцией потерь, которая тянет margin к фиксированной цели. Мотивация: DPO может переобучаться, когда предпочтения однозначны, потому что его loss всё время награждает больший margin.
+    - **KTO** (Ethayarajh et al., 2024): учится на отдельных ответах с меткой «хороший» или «плохой», пары не нужны. Полезно, когда отзывы — это лайк / дизлайк.
+    - **ORPO** (Hong et al., 2024): добавляет к loss SFT слагаемое предпочтений через отношение шансов (odds ratio). Один этап вместо SFT и потом DPO, и без reference.
+    - **SimPO** (Meng et al., 2024): берёт как награду *среднюю* log-вероятность на токен ответа (это борется с перекосом в сторону длины), добавляет целевой margin и обходится без reference.
+    - **Online / iterative DPO:** вместо фиксированного датасета генерировать новые ответы текущей policy, размечать их моделью награды или LLM-судьёй (LLM judge) и обучать снова. Это закрывает часть разрыва с RL.
+
+h.grpo: { en: "RL with verifiable rewards: GRPO", ru: "RL с проверяемыми наградами: GRPO" }
+grpo.intro:
+  en: |
+    For maths and code a program can check the answer: compare the final number, run the unit tests. Then you don't need human preferences or a learned reward model: the **reward is verifiable**. This is how reasoning models are trained. The most famous algorithm here is **GRPO** (Group Relative Policy Optimization). It was introduced in the DeepSeekMath paper (2024) and used to train DeepSeek-R1 (2025).
+  ru: |
+    В математике и коде ответ может проверить программа: сравнить итоговое число, прогнать unit-тесты. Тогда не нужны ни предпочтения людей, ни обученная модель награды: **награда проверяемая (verifiable)**. Так обучают модели-рассуждатели (reasoning models). Самый известный алгоритм здесь — **GRPO** (Group Relative Policy Optimization). Его предложили в статье DeepSeekMath (2024) и использовали для обучения DeepSeek-R1 (2025).
+grpo.teaser: { en: "how GRPO computes advantages without a critic, a worked example, and what goes wrong", ru: "как GRPO считает advantage без critic, пример с цифрами и что идёт не так" }
+grpo.body:
+  en: |
+    Why it matters: "what is GRPO and why no value network?" is now a standard question for LLM roles.
+
+    **The algorithm, for each prompt:**
+
+    1. Sample a **group** of $G$ answers from the current policy, for example $G = 8$.
+    2. Score each answer: $r_i$ = 1 if the final answer is correct, 0 if not. Often there is also a small reward for the right format.
+    3. The **advantage** of answer $i$ is its reward compared with the rest of the group:
+
+    $$
+    A_i = \frac{r_i - \operatorname{mean}(r_1, \dots, r_G)}{\operatorname{std}(r_1, \dots, r_G)}
+    $$
+
+    4. Every token of answer $i$ gets the same advantage $A_i$. Update the policy with a PPO-style clipped objective: make tokens of above-average answers more likely and tokens of below-average ones less likely. A KL penalty to the reference model can be added to the loss.
+
+    **Worked example.** $G = 4$ answers to one maths problem, rewards $[1, 0, 0, 1]$. Mean = 0.5. Standard deviation = 0.5 (each reward is 0.5 away from the mean). Advantages: $(1 - 0.5)/0.5 = +1$ for the correct ones and $(0 - 0.5)/0.5 = -1$ for the wrong ones.
+
+    **Why no value network.** PPO needs a critic, a second model as big as the policy, to estimate "how good is this state on average". GRPO uses the group mean as that baseline instead. That saves the memory and compute of a whole extra model and removes a source of instability.
+
+    **What goes wrong:**
+
+    - **All answers in a group get the same reward** (all right or all wrong). Then every advantage is 0, and the prompt teaches nothing. So choose prompts of the right difficulty: hard for the model, but not impossible.
+    - **Reward hacking:** the model finds a way to pass the checker without solving the task. Examples: printing the expected output, special-casing the tests. Make checkers strict and read samples.
+    - **Cost is generation.** Every step samples $G$ answers, often thousands of tokens long. Most of the time goes to inference, so RL setups use a fast inference engine such as vLLM for the sampling part.
+
+    **Recent practice.** Later work questioned some details. For example, the DAPO and "Dr. GRPO" papers proposed changes to the normalisation, and several recipes drop the KL term. TRL's GRPO trainer now defaults to no KL penalty (β = 0). Know the core idea well; treat the details as still moving.
+
+    **DeepSeek-R1 in short:** R1-Zero was trained with GRPO directly from the base model, with rule-based rewards for accuracy and format, and learned long reasoning on its own. Its outputs were hard to read, so R1 itself first got a small "cold-start" SFT on curated long reasoning examples, then RL, then more SFT and RL rounds. The team also distilled R1 into smaller Qwen and Llama models by plain SFT on about 800k samples generated by R1.
+  ru: |
+    Почему это важно: «что такое GRPO и почему без сети ценности?» — теперь стандартный вопрос на позиции по LLM.
+
+    **Алгоритм, для каждого промпта:**
+
+    1. Сгенерировать текущей policy **группу** из $G$ ответов, например $G = 8$.
+    2. Оценить каждый ответ: $r_i$ = 1, если итоговый ответ правильный, и 0, если нет. Часто есть ещё небольшая награда за правильный формат.
+    3. **Advantage** (преимущество) ответа $i$ — его награда по сравнению с остальной группой:
+
+    $$
+    A_i = \frac{r_i - \operatorname{mean}(r_1, \dots, r_G)}{\operatorname{std}(r_1, \dots, r_G)}
+    $$
+
+    4. Каждый токен ответа $i$ получает один и тот же advantage $A_i$. Policy обновляется по обрезанной (clipped) цели в стиле PPO: токены ответов лучше среднего становятся вероятнее, хуже среднего — менее вероятными. В loss можно добавить штраф KL к reference.
+
+    **Пример с цифрами.** $G = 4$ ответа на одну задачу, награды $[1, 0, 0, 1]$. Среднее = 0,5. Стандартное отклонение = 0,5 (каждая награда на 0,5 от среднего). Advantage: $(1 - 0{,}5)/0{,}5 = +1$ у правильных и $(0 - 0{,}5)/0{,}5 = -1$ у неправильных.
+
+    **Почему без сети ценности (value network).** PPO нужен critic — вторая модель размером с policy, которая оценивает, «насколько хорошо это состояние в среднем». GRPO вместо этого берёт за точку отсчёта (baseline) среднее по группе. Это экономит память и вычисления на целую лишнюю модель и убирает один источник нестабильности.
+
+    **Что идёт не так:**
+
+    - **Все ответы группы получили одинаковую награду** (все верные или все неверные). Тогда все advantage равны 0, и промпт ничему не учит. Поэтому подбирайте промпты нужной сложности: трудные для модели, но не невозможные.
+    - **Reward hacking:** модель находит способ пройти проверку, не решая задачу. Например, печатает ожидаемый вывод или подстраивается под конкретные тесты. Делайте проверки строгими и читайте примеры ответов.
+    - **Основная цена — генерация.** Каждый шаг генерирует $G$ ответов, часто длиной в тысячи токенов. Большая часть времени уходит на инференс, поэтому в RL-системах генерацию делает быстрый движок инференса, например vLLM.
+
+    **Современная практика.** Более поздние работы пересмотрели некоторые детали. Например, статьи DAPO и «Dr. GRPO» предложили изменить нормализацию, а несколько рецептов убирают слагаемое KL. В TRL тренер GRPO теперь по умолчанию работает без штрафа KL (β = 0). Главную идею знайте твёрдо; детали всё ещё меняются.
+
+    **DeepSeek-R1 коротко:** R1-Zero обучали с GRPO прямо из базовой модели, с наградами по правилам за правильность и формат, и она сама научилась длинным рассуждениям. Её ответы было трудно читать, поэтому сама R1 сначала прошла небольшой SFT «холодного старта» (cold start) на отобранных примерах длинных рассуждений, потом RL, потом ещё раунды SFT и RL. Ещё команда дистиллировала R1 в модели Qwen и Llama поменьше обычным SFT примерно на 800 тысячах примеров, сгенерированных R1.
+
+h.data: { en: "Data: quality, mixing, synthetic data", ru: "Данные: качество, смесь, синтетика" }
+data.teaser: { en: "quality over quantity, dedup, mixing, synthetic data and distillation", ru: "качество важнее количества, дедупликация, смесь, синтетические данные и дистилляция" }
+data.body:
+  en: |
+    Why it matters: in fine-tuning, the data usually moves results more than the choice of method or hyperparameters.
+
+    - **Quality over quantity.** LIMA used 1,000 examples. The QLoRA paper reported that a small, high-quality chat dataset (about 9k examples) beat a much larger one (about 450k) for chatbot quality. One wrong or sloppy example teaches the model to be wrong or sloppy.
+    - **Read the data.** Read at least 100–200 examples by hand before training. You will find broken formatting, truncated answers, wrong labels and answers that start with "As an AI…".
+    - **Deduplicate.** Exact and near-duplicates (for example, by MinHash) make the model memorise those examples, and they quietly over-weight one topic. Also remove overlaps between train and eval, or your eval numbers lie.
+    - **Match production.** Training prompts should look like real user inputs: same length, language, noise and topics. A gap here is the most common reason a fine-tune scores well offline and disappoints online.
+    - **Mix in general data** to limit forgetting (see above), and balance tasks so one big task does not swamp the rest.
+    - **Synthetic data and distillation.** A strong model writes answers (or whole dialogues), and your smaller model learns from them with SFT. This is **distillation**. It is how many open instruction datasets were made, and how DeepSeek-R1 was distilled into smaller models. Rules: filter the generated data hard (verifiers, an LLM judge, dedup), keep some real data, and check the licence and terms of the teacher model. Training only on model-generated text for many rounds can reduce diversity (*model collapse*).
+    - **Preference data:** pairs where the chosen answer is better for a clear reason. Useful sources: human rankings, user edits (edited answer = chosen, original = rejected), a stronger model as judge, or a verifier. Pairs from the model's own outputs (on-policy) usually work better than pairs from some other model.
+  ru: |
+    Почему это важно: в fine-tuning данные обычно влияют на результат сильнее, чем выбор метода или гиперпараметров.
+
+    - **Качество важнее количества.** В LIMA было 1 000 примеров. В статье про QLoRA сообщили, что маленький качественный датасет для чата (около 9 тысяч примеров) обошёл намного больший (около 450 тысяч) по качеству чат-бота. Один неверный или небрежный пример учит модель быть неверной или небрежной.
+    - **Читайте данные.** Прочитайте руками хотя бы 100–200 примеров до обучения. Вы найдёте сломанное форматирование, обрезанные ответы, неверную разметку и ответы, которые начинаются с «Как ИИ, я…».
+    - **Убирайте дубликаты.** Точные и почти точные дубликаты (например, через MinHash) заставляют модель заучивать эти примеры и тихо перевешивают одну тему. И уберите пересечения между train и eval, иначе цифры оценки будут врать.
+    - **Похоже на продакшен.** Промпты для обучения должны быть похожи на реальные запросы пользователей: та же длина, язык, шум и темы. Разрыв здесь — самая частая причина, почему fine-tune хорошо выглядит офлайн и разочаровывает онлайн.
+    - **Подмешивайте общие данные**, чтобы ограничить забывание (см. выше), и балансируйте задачи, чтобы одна большая задача не заглушила остальные.
+    - **Синтетические данные и дистилляция (distillation).** Сильная модель пишет ответы (или целые диалоги), а ваша модель поменьше учится на них через SFT. Это и есть **дистилляция**. Так сделаны многие открытые датасеты с инструкциями, и так DeepSeek-R1 дистиллировали в модели поменьше. Правила: жёстко фильтруйте сгенерированное (проверки, LLM-судья, дедупликация), оставляйте часть реальных данных и проверяйте лицензию и условия использования модели-учителя. Обучение много раундов подряд только на сгенерированном моделями тексте может уменьшить разнообразие (*model collapse*).
+    - **Данные предпочтений:** пары, где выбранный ответ лучше по понятной причине. Полезные источники: ранжирование людьми, правки пользователей (исправленный ответ = chosen, исходный = rejected), более сильная модель как судья или программа-проверка. Пары из ответов самой модели (on-policy) обычно работают лучше, чем пары из какой-то другой модели.
+
+h.hparams: { en: "Hyperparameters and evaluation during training", ru: "Гиперпараметры и оценка во время обучения" }
+hparams.teaser: { en: "learning-rate ranges as starting points, epochs, signs of overfitting, what to log", ru: "диапазоны learning rate как стартовые точки, эпохи, признаки переобучения, что логировать" }
+hparams.body:
+  en: |
+    Why it matters: the interviewer wants to know you have run this and know what a healthy run looks like. The numbers below are rough starting points, not rules. Always sweep 2–3 values.
+
+    <div class="table-wrap">
+
+    | Setting | Rough starting point | Note |
+    |---|---|---|
+    | Learning rate, full SFT (7B-class) | ≈ 1e-5 – 2e-5 | TRL's SFT default is 2e-5 |
+    | Learning rate, LoRA SFT | ≈ 1e-4 – 2e-4 | about 10× higher: the adapter starts at zero |
+    | Learning rate, DPO | ≈ 1e-7 – 5e-6 | much lower than SFT; TRL's DPO default is 1e-6 |
+    | Schedule | short warm-up (a few % of steps), then cosine or linear decay | warm-up avoids early spikes |
+    | Epochs | 1–3 for SFT; often 1 for DPO | more epochs on small data = memorising |
+    | DPO β | ≈ 0.1 | larger = stay closer to the reference |
+    | Gradient clipping | max norm 1.0 | the common default |
+
+    </div>
+
+    **Evaluate during training, not only at the end.** Every few hundred steps log the validation loss, a few task metrics on a held-out set, a small general regression set, and a handful of sample answers you read yourself. Keep several checkpoints: the best one is often not the last.
+
+    **Signs of overfitting:**
+
+    - Training loss keeps falling while validation loss rises.
+    - Training loss drops sharply at the start of each new epoch (a "staircase"): the model recognises examples it has seen.
+    - Answers copy phrases from training examples word for word, or become short and same-y.
+    - General-ability scores fall (forgetting).
+
+    Fixes: fewer epochs, a lower learning rate, more and more varied data, a lower LoRA rank, early stopping on the best checkpoint.
+
+    **Other signals:** a loss spike or NaN usually means the learning rate is too high or there is a bad batch (look at it). A loss that hardly moves means the learning rate is too low, the labels are all masked, or (with LoRA) the adapter is not attached.
+  ru: |
+    Почему это важно: интервьюер хочет понять, что вы это запускали и знаете, как выглядит здоровое обучение. Цифры ниже — грубые стартовые точки, а не правила. Всегда перебирайте 2–3 значения.
+
+    <div class="table-wrap">
+
+    | Параметр | Грубая стартовая точка | Комментарий |
+    |---|---|---|
+    | Learning rate, полный SFT (класс 7B) | ≈ 1e-5 – 2e-5 | в TRL по умолчанию для SFT 2e-5 |
+    | Learning rate, SFT с LoRA | ≈ 1e-4 – 2e-4 | примерно в 10 раз выше: адаптер стартует с нуля |
+    | Learning rate, DPO | ≈ 1e-7 – 5e-6 | намного ниже, чем у SFT; в TRL по умолчанию для DPO 1e-6 |
+    | Расписание (schedule) | короткий разогрев (warm-up, несколько % шагов), потом спад по косинусу или линейно | разогрев убирает ранние скачки |
+    | Эпохи | 1–3 для SFT; для DPO часто 1 | больше эпох на маленьких данных = заучивание |
+    | β в DPO | ≈ 0,1 | больше — ближе к reference |
+    | Обрезка градиента (gradient clipping) | максимальная норма 1,0 | обычное значение по умолчанию |
+
+    </div>
+
+    **Оценивайте во время обучения, а не только в конце.** Каждые несколько сотен шагов логируйте loss на валидации, несколько метрик задачи на отложенной выборке, небольшой набор регрессионных проверок общих навыков и несколько примеров ответов, которые вы читаете сами. Храните несколько чекпоинтов: лучший часто не последний.
+
+    **Признаки переобучения:**
+
+    - Loss на обучении продолжает падать, а на валидации растёт.
+    - Loss на обучении резко падает в начале каждой новой эпохи («лесенка»): модель узнаёт примеры, которые уже видела.
+    - Ответы дословно копируют фразы из обучающих примеров или становятся короткими и одинаковыми.
+    - Оценки общих навыков падают (забывание).
+
+    Что делать: меньше эпох, ниже learning rate, больше данных и разнообразнее, ниже ранг LoRA, ранняя остановка на лучшем чекпоинте.
+
+    **Другие сигналы:** скачок loss или NaN обычно значит, что learning rate слишком велик или попался плохой batch (посмотрите на него). Loss почти не двигается — learning rate слишком мал, все метки замаскированы или (с LoRA) адаптер не подключён.
+
+h.scale: { en: "Memory and speed tricks: ZeRO, FSDP, checkpointing and more", ru: "Как экономить память и время: ZeRO, FSDP, checkpointing и другое" }
+scale.teaser: { en: "what each ZeRO stage shards with per-GPU arithmetic, FSDP, 8-bit and paged optimizers, FlashAttention, packing", ru: "что делит каждая стадия ZeRO с арифметикой на GPU, FSDP, 8-битные и paged-оптимизаторы, FlashAttention, packing" }
+scale.body:
+  en: |
+    Why it matters: "full fine-tune a 7B (or 70B) model on our cluster" is a standard design question. You need to say which tricks you would use and do the arithmetic.
+
+    **Data parallel (DDP), the baseline.** Each of $N$ GPUs holds a full copy of the weights, gradients and optimizer states and processes its own part of the batch. Gradients are averaged across GPUs every step. Memory per GPU does not go down at all: still 16 bytes per parameter.
+
+    **ZeRO** (Zero Redundancy Optimizer, from DeepSpeed) removes that duplication in three stages. With $\Psi$ parameters and $N$ GPUs:
+
+    <div class="table-wrap">
+
+    | Stage | Split across GPUs | Bytes per GPU | 7B on 8 GPUs |
+    |---|---|---|---|
+    | DDP | nothing | $16\Psi$ | 112 GB |
+    | ZeRO-1 | optimizer states (fp32 copy + Adam: 12 bytes) | $2\Psi + 2\Psi + 12\Psi/N$ | 14 + 14 + 84/8 = **38.5 GB** |
+    | ZeRO-2 | + gradients | $2\Psi + 14\Psi/N$ | 14 + 98/8 = **26.25 GB** |
+    | ZeRO-3 | + the weights themselves | $16\Psi/N$ | 112/8 = **14 GB** |
+
+    </div>
+
+    **Communication.** ZeRO-1 and ZeRO-2 send about the same amount of data per step as plain DDP. ZeRO-3 sends about 1.5× as much, because every layer's weights must be gathered from all GPUs just before its forward and again before its backward, then freed. With a fast interconnect (NVLink inside a node) that cost is usually hidden behind compute.
+
+    **FSDP** (Fully Sharded Data Parallel) is PyTorch's built-in version of the same idea. Its full-shard mode corresponds to ZeRO-3, and its grad-and-optimizer shard mode to ZeRO-2. A hybrid mode shards inside each node and copies across nodes, to keep slow inter-node traffic low.
+
+    **A 70B example.** Full fine-tuning: 70 × 10⁹ × 16 bytes = 1,120 GB of states. With ZeRO-3 on 16 GPUs: 1,120 / 16 = 70 GB per 80 GB GPU, which leaves too little room for activations. On 32 GPUs: 35 GB each, which works. Or train LoRA on the 70B: 140 GB of bf16 weights sharded over 4 GPUs is 35 GB each, plus a small adapter.
+
+    **The rest of the toolbox:**
+
+    - **Mixed precision (bf16).** Matmuls run in bf16 (fast tensor cores) while an fp32 master copy keeps small updates from being lost. bf16 has the same exponent range as fp32, so unlike fp16 it needs no loss scaling. Note: it does *not* reduce the 16 bytes per parameter. It halves activation memory and makes compute much faster.
+    - **Gradient checkpointing.** Store only each block's input and recompute the rest in backward. It cuts activation memory by a large factor for about 30% more compute.
+    - **8-bit optimizers** (Dettmers et al., 2021). Store Adam's $m$ and $v$ in 8 bits with block-wise scales: 2 bytes instead of 8 per parameter, so 16 → 10 bytes in total. Quality is usually about the same.
+    - **Paged optimizers** (from QLoRA). Optimizer state can move to CPU memory during a memory spike instead of crashing with out-of-memory.
+    - **CPU / NVMe offload** (ZeRO-Offload, ZeRO-Infinity). Keep optimizer states off the GPU. It fits bigger models on fewer GPUs, but steps are much slower.
+    - **FlashAttention.** Computes exact attention without storing the $T \times T$ score matrix. Attention memory grows linearly with length instead of quadratically, and it is faster. See [inference optimization](../inference-optimization/) for the kernel idea.
+    - **Sequence packing** (see SFT above). No compute is wasted on padding.
+    - **Gradient accumulation.** Run $k$ small micro-batches and add up their gradients before one optimizer step. The effective batch stays the same while activations shrink $k$ times.
+  ru: |
+    Почему это важно: «полностью дообучить модель 7B (или 70B) на нашем кластере» — стандартный вопрос на дизайн. Нужно сказать, какие приёмы вы возьмёте, и посчитать.
+
+    **Data parallel (DDP), отправная точка.** Каждая из $N$ GPU держит полную копию весов, градиентов и состояний оптимизатора и обрабатывает свою часть batch. Градиенты усредняются между GPU на каждом шаге. Память на GPU не уменьшается совсем: всё те же 16 байт на параметр.
+
+    **ZeRO** (Zero Redundancy Optimizer, из DeepSpeed) убирает это дублирование в три стадии. При $\Psi$ параметрах и $N$ GPU:
+
+    <div class="table-wrap">
+
+    | Стадия | Что делится между GPU | Байт на GPU | 7B на 8 GPU |
+    |---|---|---|---|
+    | DDP | ничего | $16\Psi$ | 112 GB |
+    | ZeRO-1 | состояния оптимизатора (копия fp32 + Adam: 12 байт) | $2\Psi + 2\Psi + 12\Psi/N$ | 14 + 14 + 84/8 = **38,5 GB** |
+    | ZeRO-2 | + градиенты | $2\Psi + 14\Psi/N$ | 14 + 98/8 = **26,25 GB** |
+    | ZeRO-3 | + сами веса | $16\Psi/N$ | 112/8 = **14 GB** |
+
+    </div>
+
+    **Обмен данными.** ZeRO-1 и ZeRO-2 пересылают за шаг примерно столько же данных, сколько обычный DDP. ZeRO-3 — примерно в 1,5 раза больше: веса каждого слоя нужно собрать со всех GPU прямо перед его forward и ещё раз перед backward, а потом освободить. При быстрой связи (NVLink внутри узла) эта цена обычно прячется за вычислениями.
+
+    **FSDP** (Fully Sharded Data Parallel) — встроенная в PyTorch версия той же идеи. Его режим полного шардирования (full shard) соответствует ZeRO-3, а режим шардирования градиентов и оптимизатора — ZeRO-2. Гибридный режим шардирует внутри каждого узла и копирует между узлами, чтобы было меньше медленного трафика между узлами.
+
+    **Пример с 70B.** Полный fine-tuning: 70 × 10⁹ × 16 байт = 1 120 GB состояний. С ZeRO-3 на 16 GPU: 1 120 / 16 = 70 GB на GPU с 80 GB, и на активации места почти не остаётся. На 32 GPU: по 35 GB, это работает. Или обучать LoRA на 70B: 140 GB весов в bf16, разделённые на 4 GPU, — по 35 GB, плюс маленький адаптер.
+
+    **Остальные инструменты:**
+
+    - **Mixed precision (bf16).** Матричные умножения идут в bf16 (быстрые tensor cores), а копия в fp32 не даёт потеряться маленьким обновлениям. У bf16 тот же диапазон порядков, что у fp32, поэтому, в отличие от fp16, ему не нужен loss scaling. Важно: 16 байт на параметр это *не* уменьшает. Это вдвое уменьшает память на активации и сильно ускоряет вычисления.
+    - **Gradient checkpointing.** Хранить только вход каждого блока, а остальное пересчитывать на backward. Это сокращает память на активации во много раз ценой примерно 30% лишних вычислений.
+    - **8-битные оптимизаторы** (Dettmers et al., 2021). $m$ и $v$ Adam хранятся в 8 битах с масштабами по блокам: 2 байта вместо 8 на параметр, итого 16 → 10 байт. Качество обычно примерно то же.
+    - **Paged optimizers** (из QLoRA). При всплеске памяти состояние оптимизатора может уехать в память CPU, а не уронить обучение с out-of-memory.
+    - **Выгрузка на CPU / NVMe (offload)**: ZeRO-Offload, ZeRO-Infinity. Состояния оптимизатора держатся вне GPU. Так большие модели влезают на меньшее число GPU, но шаги гораздо медленнее.
+    - **FlashAttention.** Считает точный attention, не храня матрицу оценок $T \times T$. Память на attention растёт с длиной линейно, а не квадратично, и считается быстрее. Идея ядра — на странице про [оптимизацию инференса](../inference-optimization/).
+    - **Sequence packing** (см. SFT выше). Вычисления не тратятся на паддинг.
+    - **Gradient accumulation (накопление градиента).** Прогнать $k$ маленьких micro-batch и сложить их градиенты перед одним шагом оптимизатора. Эффективный batch тот же, а активаций в $k$ раз меньше.
+
+h.plan: { en: "Planning a fine-tune: base model, method, budget", ru: "План fine-tuning: базовая модель, метод, бюджет" }
+plan.teaser: { en: "how to pick the base model and method, and a GPU-hour estimate with numbers", ru: "как выбрать базовую модель и метод и оценка в GPU-часах с цифрами" }
+plan.body:
+  en: |
+    Why it matters: at Lead level the question is "should we fine-tune, what, how, and what will it cost?" Start from the requirement, not the method.
+
+    **1. Prove the need first.** Build the evaluation set. Measure a strong model with a good prompt, then with RAG if knowledge is the problem. Fine-tune only if there is a clear gap, or if a cheaper model must reach the big model's quality.
+
+    **2. Choose the base model.**
+
+    - **Licence** that allows your use, and where you are allowed to run it.
+    - **Size from the serving budget:** latency and cost per request decide the size, not the leaderboard. Then pick the best model of that size on *your* eval with prompting only. Fine-tuning rarely adds skills the base lacks.
+    - **Languages and tokenizer:** a tokenizer that splits your language into many tokens makes every request slower and more expensive.
+    - **Instruct or base:** for most product tasks, start from the instruct (chat) version; you keep its safety and chat behaviour. Start from the base model only if you run the full post-training yourself.
+    - **Context length** the task needs, at training and at serving.
+
+    **3. Choose the method:** prompting → RAG → LoRA SFT → full SFT if LoRA clearly falls short on a slice → DPO when you have preference data or the model makes "almost right" answers → RL only with a reliable automatic checker.
+
+    **4. Cost estimate, with numbers.** Full SFT of a 7B model on 500M tokens for 2 epochs = 1 × 10⁹ tokens.
+
+    - Training compute ≈ $6N$ FLOPs per token ($2N$ forward, $4N$ backward): 6 × 7 × 10⁹ × 10⁹ = 4.2 × 10¹⁹ FLOPs. With gradient checkpointing (one extra forward, about $8N$): 5.6 × 10¹⁹.
+    - An H100 SXM peaks at about 989 TFLOP/s in dense bf16. At a realistic 40% of peak: ≈ 4 × 10¹⁴ FLOP/s.
+    - Time: 5.6 × 10¹⁹ / 4 × 10¹⁴ = 1.4 × 10⁵ s ≈ **39 GPU-hours**, about 5 hours on 8 GPUs.
+    - At an example price of \$3 per GPU-hour: 39 × 3 ≈ **\$120** per run. A sweep of 4–5 runs is about \$500–600.
+    - LoRA on the same data costs roughly a third less compute per token and needs one GPU instead of eight (see the [LoRA page](../lora/) for its cost example).
+    - DPO costs more per example than SFT: two answers per pair, plus the reference forward ($2N$ per token, no backward).
+    - RL with GRPO is dominated by generation: $G$ samples per prompt, often long. Budget it as inference cost plus training cost.
+
+    Sanity check: fine-tuning runs of 7B models on about a billion tokens take hours to a day on one 8-GPU node. That matches common experience. Then add the costs that dominate: data creation and review, evaluation, the people.
+  ru: |
+    Почему это важно: на уровне Lead вопрос звучит так: «дообучать ли, что именно, как и сколько это стоит?» Начинайте с требования, а не с метода.
+
+    **1. Сначала докажите, что это нужно.** Соберите набор для оценки. Измерьте сильную модель с хорошим промптом, потом с RAG, если проблема в знаниях. Дообучайте, только если есть явный разрыв или если дешёвая модель должна догнать по качеству большую.
+
+    **2. Выберите базовую модель.**
+
+    - **Лицензия**, которая разрешает ваше использование и там, где вы будете запускать модель.
+    - **Размер — из бюджета на сервинг:** размер определяют задержка и цена запроса, а не лидерборд. Потом выберите лучшую модель этого размера на *вашем* наборе оценки, только с промптом. Fine-tuning редко добавляет навыки, которых у базы нет.
+    - **Языки и токенизатор:** токенизатор, который режет ваш язык на много токенов, делает каждый запрос медленнее и дороже.
+    - **Instruct или base:** для большинства продуктовых задач начинайте с instruct-версии (чат-версии); вы сохраняете её безопасность и поведение в чате. С базовой модели начинайте, только если сами делаете весь post-training.
+    - **Длина контекста**, которая нужна задаче, на обучении и в сервинге.
+
+    **3. Выберите метод:** промптинг → RAG → SFT с LoRA → полный SFT, если LoRA явно не дотягивает на каком-то срезе → DPO, когда есть данные предпочтений или модель даёт «почти правильные» ответы → RL, только если есть надёжная автоматическая проверка.
+
+    **4. Оценка стоимости в цифрах.** Полный SFT модели 7B на 500M токенов за 2 эпохи = 1 × 10⁹ токенов.
+
+    - Вычисления на обучение ≈ $6N$ FLOPs на токен ($2N$ forward, $4N$ backward): 6 × 7 × 10⁹ × 10⁹ = 4,2 × 10¹⁹ FLOPs. С gradient checkpointing (ещё один forward, около $8N$): 5,6 × 10¹⁹.
+    - Пик H100 SXM — около 989 TFLOP/s в плотном (dense) bf16. При реалистичных 40% от пика: ≈ 4 × 10¹⁴ FLOP/s.
+    - Время: 5,6 × 10¹⁹ / 4 × 10¹⁴ = 1,4 × 10⁵ с ≈ **39 GPU-часов**, около 5 часов на 8 GPU.
+    - При условной цене \$3 за GPU-час: 39 × 3 ≈ **\$120** за прогон. Перебор из 4–5 прогонов — около \$500–600.
+    - LoRA на тех же данных стоит примерно на треть меньше вычислений на токен, и нужна одна GPU вместо восьми (пример расчёта для LoRA — на [странице про LoRA](../lora/)).
+    - DPO стоит больше SFT на пример: два ответа на пару плюс forward через reference ($2N$ на токен, без backward).
+    - В RL с GRPO основная цена — генерация: $G$ ответов на промпт, часто длинных. Закладывайте её как стоимость инференса плюс стоимость обучения.
+
+    Проверка на здравый смысл: fine-tuning моделей 7B примерно на миллиарде токенов занимает от нескольких часов до суток на одном узле с 8 GPU. Это совпадает с обычным опытом. Дальше добавьте расходы, которые на самом деле главные: создание и проверка данных, оценка, люди.
+
+h.eval: { en: "Evaluation, safety regressions and the data flywheel", ru: "Оценка, регрессии безопасности и маховик данных" }
+eval.teaser: { en: "what to measure before shipping, safety regressions, and a feedback loop from production", ru: "что мерить перед выкаткой, регрессии безопасности и цикл обратной связи из продакшена" }
+eval.body:
+  en: |
+    Why it matters: a fine-tune that you cannot evaluate is a risk you cannot see. At Lead level you own the decision to ship.
+
+    **The evaluation stack:**
+
+    1. **Baselines:** the base model with your best prompt, and a strong API model with a prompt. The fine-tune must beat what you get without it.
+    2. **Task metrics** on a held-out set drawn from real production inputs, with no overlap with training data. Exact match or schema validity where possible; otherwise an **LLM judge**, best as pairwise comparisons (new vs old), checked against a few hundred human ratings.
+    3. **Regression suite** for general ability: instruction following, reasoning, other languages, long context, tool calls. Run it on every candidate checkpoint.
+    4. **Slices:** by customer, language, input length and topic. An average hides failures.
+    5. **Online:** shadow traffic, then an A/B test with guardrail metrics (complaints, escalations, latency), and fast rollback. With LoRA, rollback is switching the adapter.
+
+    **Safety and alignment regressions.** Fine-tuning can weaken the safety behaviour of an aligned model. A 2023 study (Qi et al.) showed that fine-tuning on a handful of harmful examples removed safety refusals, and that even fine-tuning on benign data reduced them somewhat. So: include refusal and red-team prompts in the regression suite, check over-refusal as well (refusing harmless requests), filter training data, and re-run safety evals on every new fine-tune.
+
+    **The data flywheel.** Production is your best source of new training data:
+
+    1. **Log** prompts, answers, and the signals users give: thumbs up and down, edits, retries, escalations to a human. Respect privacy: consent, PII removal, retention rules.
+    2. **Mine failures:** cluster the bad cases, find the top failure types.
+    3. **Turn them into data:** corrected answers become SFT examples; (edited answer, original answer) becomes a DPO pair; each fixed failure also becomes an **eval case**, so it cannot quietly come back.
+    4. **Retrain on a schedule**, compare with the current model on the full eval stack, ship through the A/B test.
+
+    Watch for feedback loops: if you train only on what the current model already does well, it narrows. Keep human review in the loop.
+  ru: |
+    Почему это важно: fine-tune, который нельзя оценить, — это риск, которого вы не видите. На уровне Lead решение о выкатке — ваше.
+
+    **Набор оценок:**
+
+    1. **Базовые линии (baselines):** базовая модель с вашим лучшим промптом и сильная модель по API с промптом. Fine-tune должен быть лучше того, что можно получить без него.
+    2. **Метрики задачи** на отложенной выборке из реальных запросов продакшена, без пересечения с обучающими данными. Где можно — точное совпадение или валидность схемы; иначе — **LLM-судья (LLM judge)**, лучше в виде попарных сравнений (новая против старой), сверенный с несколькими сотнями оценок людей.
+    3. **Набор регрессионных проверок** общих навыков: следование инструкциям, рассуждения, другие языки, длинный контекст, вызовы инструментов. Прогоняйте его на каждом чекпоинте-кандидате.
+    4. **Срезы:** по клиенту, языку, длине входа и теме. Среднее прячет провалы.
+    5. **Онлайн:** теневой трафик (shadow traffic), потом A/B-тест с защитными метриками (жалобы, эскалации, задержка) и быстрый откат. С LoRA откат — это смена адаптера.
+
+    **Регрессии безопасности и alignment.** Fine-tuning может ослабить безопасное поведение выровненной (aligned) модели. Исследование 2023 года (Qi et al.) показало, что дообучение на горстке вредных примеров убирало отказы на опасные запросы, и что даже дообучение на безобидных данных их несколько ослабляло. Поэтому: включите промпты на отказ и red-team в набор регрессий, проверяйте и чрезмерные отказы (over-refusal — отказ на безобидные запросы), фильтруйте обучающие данные и заново прогоняйте проверки безопасности на каждом новом fine-tune.
+
+    **Маховик данных (data flywheel).** Продакшен — лучший источник новых обучающих данных:
+
+    1. **Логируйте** промпты, ответы и сигналы пользователей: лайки и дизлайки, правки, повторные запросы, эскалации на человека. Соблюдайте приватность: согласие, удаление персональных данных (PII), правила хранения.
+    2. **Разбирайте провалы:** кластеризуйте плохие случаи, найдите главные типы ошибок.
+    3. **Превращайте их в данные:** исправленные ответы становятся примерами для SFT; пара (исправленный ответ, исходный ответ) — парой для DPO; каждый исправленный провал становится ещё и **кейсом для оценки**, чтобы он не вернулся незаметно.
+    4. **Переобучайте по расписанию**, сравнивайте с текущей моделью на полном наборе оценок, выкатывайте через A/B-тест.
+
+    Следите за петлями обратной связи: если учиться только на том, что текущая модель уже делает хорошо, она сужается. Оставляйте людей в цикле проверки.
+
+h.ship: { en: "Merging, serving many fine-tunes, build vs buy", ru: "Слияние моделей, сервинг многих fine-tune, build vs buy" }
+ship.teaser: { en: "model merging in brief, multi-LoRA serving, and API fine-tuning vs your own", ru: "коротко о слиянии моделей, сервинг многих LoRA и fine-tuning через API против своего" }
+ship.body:
+  en: |
+    Why it matters: after training comes the cost of running and maintaining fine-tunes, often for years.
+
+    **Model merging (brief).** You can combine fine-tunes of the **same base model** without any training, by doing arithmetic on the weights:
+
+    - **Weight averaging** ("model soups"): average several fine-tunes, for example from different hyperparameters. It often beats each one alone.
+    - **Task arithmetic:** a *task vector* is fine-tuned weights minus base weights. Add several task vectors to the base to combine skills, or scale one down to soften it.
+    - **TIES and DARE** reduce the conflicts when you add task vectors: they drop small changes and resolve sign disagreements. **SLERP** interpolates between two models.
+    - Interpolating between the base and the fine-tune is also a cheap way to trade some task gain for less forgetting.
+
+    Merging is cheap to try but unpredictable. Always evaluate the merged model on the full suite.
+
+    **Serving many fine-tunes.** Full fine-tunes need one model copy each: ten customers = ten 7B replicas. LoRA adapters can share one base model, even in one batch (multi-LoRA serving in vLLM and similar engines). This is often the deciding argument for LoRA in multi-tenant products. Details, memory planning and pitfalls are on the [LoRA page](../lora/); serving engines are on the [inference optimization page](../inference-optimization/).
+
+    **Build vs buy.** Several model providers offer fine-tuning through an API, usually SFT and sometimes preference or RL-style fine-tuning. The trade:
+
+    - **API fine-tuning:** a result in days, no infrastructure; but your data leaves your perimeter, the weights stay with the provider, you get few knobs, and the provider can retire the base model.
+    - **Your own (open model + LoRA):** full control over data, method and serving, and no lock-in; but you pay with weeks of engineering, GPUs and on-call.
+
+    A common path: prototype with an API to prove the value, then move to your own when volume, privacy or control justifies a team. The [LoRA page](../lora/) has a full comparison table.
+  ru: |
+    Почему это важно: после обучения начинается цена запуска и поддержки fine-tune, часто на годы.
+
+    **Слияние моделей (model merging), коротко.** Fine-tune **одной и той же базовой модели** можно объединять без обучения — арифметикой над весами:
+
+    - **Усреднение весов** («model soups»): усреднить несколько fine-tune, например с разными гиперпараметрами. Часто это лучше каждого по отдельности.
+    - **Task arithmetic:** *вектор задачи (task vector)* — это веса после fine-tuning минус веса базы. Прибавьте к базе несколько векторов задач, чтобы объединить навыки, или уменьшите один, чтобы смягчить его.
+    - **TIES и DARE** уменьшают конфликты при сложении векторов задач: отбрасывают мелкие изменения и разрешают несогласие знаков. **SLERP** интерполирует между двумя моделями.
+    - Интерполяция между базой и fine-tune — ещё и дешёвый способ обменять часть выигрыша на задаче на меньшее забывание.
+
+    Слияние дёшево попробовать, но результат непредсказуем. Всегда оценивайте слитую модель на полном наборе проверок.
+
+    **Сервинг многих fine-tune.** Полным fine-tune нужна своя копия модели каждому: десять клиентов = десять реплик 7B. Адаптеры LoRA могут делить одну базовую модель, даже в одном batch (multi-LoRA serving в vLLM и похожих движках). Часто именно это решает выбор в пользу LoRA в продуктах с многими клиентами. Подробности, планирование памяти и подводные камни — на [странице про LoRA](../lora/); движки для сервинга — на странице про [оптимизацию инференса](../inference-optimization/).
+
+    **Build vs buy (делать самим или купить).** Несколько провайдеров моделей предлагают fine-tuning через API — обычно SFT, иногда обучение на предпочтениях или в стиле RL. Компромисс такой:
+
+    - **Fine-tuning через API:** результат за дни, без инфраструктуры; но данные уходят за ваш периметр, веса остаются у провайдера, ручек мало, а провайдер может вывести базовую модель из эксплуатации.
+    - **Свой (открытая модель + LoRA):** полный контроль над данными, методом и сервингом, нет привязки (lock-in); но платите неделями работы инженеров, GPU и дежурствами.
+
+    Частый путь: прототип через API, чтобы доказать пользу, потом переход на своё, когда объём, приватность или контроль оправдывают команду. Полная таблица сравнения — на [странице про LoRA](../lora/).
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Fine-tune the model on our docs so it knows the facts." For facts that change, use RAG. Fine-tuning is best for behaviour, format and style, and it learns facts unreliably.
+    - "Mixed precision halves training memory." It does not change the 16 bytes per parameter (2 + 2 + 4 + 8). It halves activation memory and makes compute faster.
+    - "ZeRO / FSDP also splits the activations." It splits weights, gradients and optimizer states. Each GPU still holds the activations of its own micro-batch; use checkpointing for those.
+    - "Compute the SFT loss on the whole dialogue." Standard practice masks the prompt (labels = −100) and trains on assistant tokens, including the end-of-turn token.
+    - "DPO needs a reward model" or "DPO is just SFT on the chosen answers." DPO needs no reward model, but it is not SFT: it raises the chosen answer *relative to* the rejected one and to a frozen reference.
+    - "A falling DPO loss means the chosen answers became more likely." Both log-probs often fall; the loss only rewards the gap. Watch the chosen log-probs and answer length too.
+    - "GRPO needs a value network like PPO." It replaces the critic with the group's mean reward as the baseline: advantage = (reward − group mean) / group std.
+  ru: |
+    - «Дообучим модель на нашей документации, чтобы она знала факты». Для меняющихся фактов берите RAG. Fine-tuning лучше всего меняет поведение, формат и стиль, а факты выучивает ненадёжно.
+    - «Mixed precision вдвое уменьшает память при обучении». 16 байт на параметр (2 + 2 + 4 + 8) это не меняет. Вдвое уменьшается память на активации, и вычисления становятся быстрее.
+    - «ZeRO / FSDP делит и активации». Делятся веса, градиенты и состояния оптимизатора. Каждая GPU всё равно держит активации своего micro-batch; против них — checkpointing.
+    - «Считаем loss SFT по всему диалогу». Стандарт — маскировать промпт (метки = −100) и обучать на токенах ассистента, включая токен конца реплики.
+    - «DPO нужна модель награды» или «DPO — это просто SFT на выбранных ответах». Модель награды DPO не нужна, но это и не SFT: он поднимает выбранный ответ *относительно* отвергнутого и замороженной reference.
+    - «Loss DPO падает — значит, выбранные ответы стали вероятнее». Часто падают обе log-вероятности; loss награждает только разницу. Следите ещё за log-вероятностями chosen и длиной ответов.
+    - «GRPO нужна сеть ценности, как в PPO». Вместо critic он берёт за точку отсчёта среднюю награду группы: advantage = (награда − среднее по группе) / std по группе.
