@@ -1,0 +1,859 @@
+# Text of the inference-optimization concept page. Page structure: src/content/concepts/llm/inference-optimization.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "LLM inference optimization: speed and memory", ru: "Оптимизация инференса LLM: скорость и память" }
+summary:
+  en: "Where the time and the GPU memory go when an LLM serves users, how to measure it, and the tricks serving engines use to make it faster and cheaper: batching, paged KV memory, fused kernels, CUDA graphs, parallelism, disaggregation."
+  ru: "Куда уходят время и память GPU, когда LLM обслуживает пользователей, как это измерять и какими приёмами движки инференса делают это быстрее и дешевле: batching, страничная память под KV, fused kernels, CUDA graphs, параллелизм, разделение prefill и decode."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Serving an LLM means answering many users at once on expensive GPUs. "Optimization" means one of two things: **each user gets text faster**, or **one GPU serves more users**, so each token costs less. Often you trade one for the other.
+
+    Every request goes through two phases (the [KV cache page](../kv-cache/) explains them in detail):
+
+    - **Prefill.** The model reads the whole prompt in one forward pass. Thousands of tokens share each weight read, so the GPU is busy doing maths. The step is limited by compute (it is *compute-bound*).
+    - **Decode.** The model writes one token per forward pass. To make that one token, the GPU reads **all the weights** and **the whole KV cache** of the request. Very little maths per byte read. The step is limited by how fast the GPU reads memory (it is *memory-bandwidth-bound*).
+
+    So the two phases need different tricks. Prefill wants fewer FLOPs and better kernels. Decode wants **fewer bytes read per token**, or **more users sharing each read**.
+
+    An everyday picture: a bus. Driving the bus from stop to stop (reading the weights) costs about the same with 1 passenger or with 50. So you fill the bus. That is **batching**. But the bus is only so big (GPU memory), and each passenger brings luggage that grows on the way (their KV cache). Most memory tricks are about packing the luggage better.
+
+    In one sentence: decode speed is set by **bytes read per step**, and the number of users is set by **bytes of memory per user**. Almost every technique on this page reduces one of these two numbers.
+  ru: |
+    Сервинг LLM — это ответы многим пользователям одновременно на дорогих GPU. «Оптимизация» значит одно из двух: **каждый пользователь получает текст быстрее** или **одна GPU обслуживает больше пользователей**, и токен стоит дешевле. Часто одно меняют на другое.
+
+    Каждый запрос проходит две фазы (подробно они разобраны на [странице про KV cache](../kv-cache/)):
+
+    - **Prefill.** Модель читает весь промпт за один прямой проход. Тысячи токенов делят одно чтение каждого веса, поэтому GPU занята вычислениями. Шаг упирается в вычисления (он *compute-bound*).
+    - **Decode.** Модель пишет один токен за проход. Чтобы получить этот один токен, GPU читает **все веса** и **весь KV cache** запроса. Вычислений на каждый прочитанный байт очень мало. Шаг упирается в скорость чтения памяти (он *memory-bandwidth-bound*).
+
+    Поэтому фазам нужны разные приёмы. Prefill выигрывает от меньшего числа FLOPs и лучших ядер (kernels). Decode выигрывает, когда **на токен читается меньше байт** или когда **одно чтение делят больше пользователей**.
+
+    Бытовая картинка: автобус. Проехать от остановки до остановки (прочитать веса) стоит почти одинаково с 1 пассажиром и с 50. Поэтому автобус заполняют. Это **batching**. Но автобус не резиновый (память GPU), и у каждого пассажира есть багаж, который растёт в пути (его KV cache). Большинство приёмов с памятью — про то, как лучше уложить багаж.
+
+    Одной фразой: скорость decode задают **байты, прочитанные за шаг**, а число пользователей — **байты памяти на пользователя**. Почти каждый приём на этой странице уменьшает одно из этих двух чисел.
+
+h.see: { en: "See it: memory roof and compute roof", ru: "Посмотреть вживую: потолок памяти и потолок вычислений" }
+see.after:
+  en: |
+    What to try:
+
+    - **Batch 1, 8B, H100.** About 4.8 ms per token, so at most about 209 tokens/s. The GPU's compute units are almost idle.
+    - **Move the batch slider up.** Total tokens/s grows almost in proportion. Each user's speed drops only a little, because all users share one read of the weights.
+    - **Make the context long (16k–32k).** The cache now dominates the bytes read. Batching helps less, and the batch that fits in memory shrinks.
+    - **Switch to L4.** Its memory is about 11× slower than H100's (300 GB/s vs 3.35 TB/s), so batch-1 decode is about 11× slower too.
+    - **Pick int4 weights with a short context.** The memory limit rises 4×, so compute becomes the limit at a much smaller batch.
+  ru: |
+    Что попробовать:
+
+    - **Batch 1, 8B, H100.** Около 4,8 мс на токен, то есть максимум около 209 токенов/с. Вычислительные блоки GPU почти простаивают.
+    - **Двигайте batch вверх.** Общее число токенов/с растёт почти пропорционально. Скорость каждого пользователя падает совсем немного: все делят одно чтение весов.
+    - **Сделайте контекст длинным (16k–32k).** Теперь большую часть байт занимает кэш. Batching помогает меньше, и максимальный batch, который влезает в память, уменьшается.
+    - **Переключитесь на L4.** Её память примерно в 11 раз медленнее, чем у H100 (300 GB/s против 3,35 TB/s), поэтому decode при batch 1 тоже примерно в 11 раз медленнее.
+    - **Возьмите веса в int4 и короткий контекст.** Предел памяти поднимается в 4 раза, и вычисления становятся пределом при гораздо меньшем batch.
+
+h.metrics: { en: "What to measure", ru: "Что измерять" }
+metrics.body:
+  en: |
+    "Fast" means different things to a user and to the person paying for GPUs. Use these names in an interview:
+
+    <div class="table-wrap">
+
+    | Metric | What it means | What sets it |
+    |---|---|---|
+    | **TTFT** (time to first token) | from sending the request to seeing the first token | queue wait + prefill of the prompt |
+    | **TPOT** (time per output token) | average time between output tokens after the first | one decode step (plus any prefills mixed into it) |
+    | **ITL** (inter-token latency) | each single gap between two tokens; look at its tail (p99) | same as TPOT, but shows the stalls |
+    | **End-to-end latency** | until the last token | $\text{TTFT} + \text{TPOT} \times (n_\text{out} - 1)$ |
+    | **Throughput** | output tokens per second for the whole server (or requests per second) | batch size and step time |
+    | **Cost per million tokens** | money per $10^6$ tokens | GPU price per hour ÷ tokens per hour |
+
+    </div>
+
+    Example: TTFT 300 ms, TPOT 20 ms, 500 output tokens. The full answer takes 0.3 + 0.02 × 499 ≈ 10.3 s. The user sees text after 0.3 s and reads at 50 tokens/s.
+
+    **The main trade-off: latency vs throughput.** A bigger batch gives more tokens per second for the whole GPU, so each token is cheaper. But every step gets a bit longer, so each user's TPOT grows. New requests may also wait in a queue, so TTFT grows. You choose a target for latency (for example, p99 TPOT under 50 ms) and then push throughput as high as possible **inside** that target. Throughput that meets the latency targets is called **goodput**.
+
+    Always report **percentiles** (p50, p90, p99), not only averages. One long prompt can stall everybody else for a moment, and only the tail shows it.
+  ru: |
+    «Быстро» значит разное для пользователя и для того, кто платит за GPU. На интервью используйте такие названия:
+
+    <div class="table-wrap">
+
+    | Метрика | Что значит | От чего зависит |
+    |---|---|---|
+    | **TTFT** (time to first token) | от отправки запроса до первого токена | ожидание в очереди + prefill промпта |
+    | **TPOT** (time per output token) | среднее время между выходными токенами после первого | один шаг decode (плюс prefill, подмешанные в этот шаг) |
+    | **ITL** (inter-token latency) | каждый отдельный промежуток между двумя токенами; смотрят на хвост (p99) | то же, что TPOT, но видно подвисания |
+    | **Полная задержка** (end-to-end latency) | до последнего токена | $\text{TTFT} + \text{TPOT} \times (n_\text{out} - 1)$ |
+    | **Пропускная способность** (throughput) | выходных токенов в секунду на весь сервер (или запросов в секунду) | размер batch и время шага |
+    | **Цена за миллион токенов** | деньги за $10^6$ токенов | цена GPU в час ÷ токенов в час |
+
+    </div>
+
+    Пример: TTFT 300 мс, TPOT 20 мс, 500 выходных токенов. Весь ответ займёт 0,3 + 0,02 × 499 ≈ 10,3 с. Пользователь видит текст через 0,3 с и читает со скоростью 50 токенов/с.
+
+    **Главный компромисс: задержка против пропускной способности.** Больший batch даёт больше токенов в секунду на всю GPU, и каждый токен дешевле. Но каждый шаг становится чуть длиннее, и TPOT каждого пользователя растёт. Новые запросы могут ждать в очереди, и растёт TTFT. Вы выбираете цель по задержке (например, p99 TPOT меньше 50 мс) и затем выжимаете максимум пропускной способности **внутри** этой цели. Пропускную способность, при которой цели по задержке выполнены, называют **goodput**.
+
+    Всегда показывайте **перцентили** (p50, p90, p99), а не только среднее. Один длинный промпт может на миг затормозить всех остальных, и это видно только в хвосте.
+
+h.memory: { en: "Where GPU memory goes", ru: "Куда уходит память GPU" }
+memory.body:
+  en: |
+    GPU memory holds five kinds of things during serving:
+
+    1. **Weights.** Parameters × bytes per parameter. Fixed. Quantization makes it smaller (see [quantization](../quantization/)).
+    2. **KV cache.** Grows with every token of every running request. This is the part you want as big as possible, because it decides how many users fit.
+    3. **Activations.** Temporary tensors of one forward pass. At inference there is no backward pass, so they are freed layer by layer. The peak depends on how many tokens one step processes, not on the context length, as long as attention does not build the full $n \times n$ score matrix (FlashAttention does not).
+    4. **Framework overhead.** The CUDA context, library workspaces (cuBLAS, NCCL), CUDA graph buffers. Hundreds of MiB to a few GiB.
+    5. **Fragmentation.** Memory that is free but in pieces too small to use. It comes from the allocator, or from reserving space for tokens that never come.
+
+    **Worked example: an 8B model (Llama 3 8B shape) on one 80 GB H100, bf16.**
+
+    - The engine may use 90% of the GPU: 0.9 × 80 GiB = **72 GiB**. The rest is a safety margin.
+    - Weights: 8 × 10⁹ × 2 bytes = 16 GB ≈ **14.9 GiB**.
+    - Activations, CUDA graphs and buffers: assume about **3 GiB**. Engines measure this with a test forward pass at start-up.
+    - Left for the KV cache: 72 − 14.9 − 3 ≈ **54 GiB**.
+    - KV per token is 128 KiB (from the [KV cache page](../kv-cache/)). So the pool holds 54 GiB ÷ 128 KiB = 54 × 8,192 ≈ **442,000 tokens**.
+
+    How many users is that? It depends on how memory is handed out:
+
+    - **Reserve the maximum length** (8,192 tokens) for every request: 442,000 ÷ 8,192 = **54 requests**.
+    - **Give memory only as tokens arrive** (paged, blocks of 16), with requests that really average 1,500 tokens: 1,500 rounds up to 1,504 slots, and 442,000 ÷ 1,504 ≈ **294 requests**.
+
+    Same GPU, same model, about **5× more users**. This is why the way you allocate KV memory matters as much as its size.
+  ru: |
+    Во время сервинга в памяти GPU лежат пять видов данных:
+
+    1. **Веса.** Число параметров × байт на параметр. Не меняются. Квантизация делает их меньше (см. [квантизацию](../quantization/)).
+    2. **KV cache.** Растёт с каждым токеном каждого работающего запроса. Эту часть хочется сделать как можно больше: она решает, сколько пользователей влезет.
+    3. **Активации.** Временные тензоры одного прямого прохода. На инференсе нет обратного прохода, поэтому их освобождают слой за слоем. Пик зависит от того, сколько токенов обрабатывает один шаг, а не от длины контекста, — если attention не строит полную матрицу оценок $n \times n$ (FlashAttention её не строит).
+    4. **Накладные расходы фреймворка.** CUDA context, рабочие буферы библиотек (cuBLAS, NCCL), буферы CUDA graphs. От сотен MiB до нескольких GiB.
+    5. **Фрагментация** (fragmentation). Память свободна, но разбита на куски, слишком мелкие для использования. Она появляется из-за аллокатора или из-за резерва под токены, которые так и не придут.
+
+    **Посчитаем: модель 8B (форма Llama 3 8B) на одной H100 на 80 GB, bf16.**
+
+    - Движку разрешено занять 90% GPU: 0,9 × 80 GiB = **72 GiB**. Остальное — запас.
+    - Веса: 8 × 10⁹ × 2 байта = 16 GB ≈ **14,9 GiB**.
+    - Активации, CUDA graphs и буферы: допустим, около **3 GiB**. Движки меряют это пробным прямым проходом при запуске.
+    - Остаётся на KV cache: 72 − 14,9 − 3 ≈ **54 GiB**.
+    - KV на токен — 128 KiB (со [страницы про KV cache](../kv-cache/)). Значит, пул вмещает 54 GiB ÷ 128 KiB = 54 × 8 192 ≈ **442 000 токенов**.
+
+    Сколько это пользователей? Зависит от того, как раздаётся память:
+
+    - **Резервировать максимальную длину** (8 192 токена) под каждый запрос: 442 000 ÷ 8 192 = **54 запроса**.
+    - **Выдавать память по мере прихода токенов** (paged, блоки по 16), если реальные запросы в среднем 1 500 токенов: 1 500 округляется до 1 504 слотов, и 442 000 ÷ 1 504 ≈ **294 запроса**.
+
+    Та же GPU, та же модель — примерно **в 5 раз больше пользователей**. Поэтому то, как вы выделяете память под KV, важно не меньше, чем её размер.
+
+h.levers: { en: "The main levers, in one list", ru: "Главные рычаги одним списком" }
+levers.body:
+  en: |
+    When asked "how would you make inference faster or cheaper?", walk through this list. For each item, say what it reduces.
+
+    1. **Batching, done continuously.** Many requests share one read of the weights. Throughput goes up many times; cost per token goes down. Each user gets a bit slower.
+    2. **Weight quantization** (fp8, int8, int4). Fewer bytes per weight: faster decode, and big models fit on fewer GPUs. Small quality risk. Details on the [quantization page](../quantization/).
+    3. **A smaller KV cache.** GQA or MLA (a model choice, see [self-attention](../self-attention/#variants)), an fp8 KV cache, a sliding window. More users per GPU, faster long-context decode. See [making the cache smaller](../kv-cache/#shrink).
+    4. **Paged KV memory.** No space reserved for tokens that never come, so more requests fit. Free for quality.
+    5. **Prefix caching.** Reuse the KV cache of a shared beginning (system prompt, chat history). Cuts TTFT and prefill compute.
+    6. **FlashAttention and fused kernels.** Fewer trips to slow GPU memory. Faster prefill and long contexts, less memory for attention.
+    7. **Speculative decoding.** A small, fast draft model guesses several tokens. The big model checks them all in one pass and keeps the ones it agrees with. The output follows the same distribution, but each user gets tokens faster when the GPU has spare compute (small batches). See [speculative decoding](../decoding/#spec).
+    8. **Compiled graphs** (CUDA graphs, `torch.compile`). Remove the CPU time spent launching hundreds of small GPU kernels per step. Matters most for small models and small batches.
+    9. **Smarter scheduling.** Chunked prefill, priorities, separate prefill and decode machines. Protects TPOT and TTFT under load.
+    10. **Parallelism.** Split a model across GPUs (tensor, pipeline, expert parallel) when it does not fit or must be faster; add replicas for more throughput.
+  ru: |
+    На вопрос «как сделать инференс быстрее или дешевле?» пройдитесь по этому списку. Для каждого пункта скажите, что он уменьшает.
+
+    1. **Batching, причём непрерывный.** Много запросов делят одно чтение весов. Пропускная способность растёт в разы, цена токена падает. Каждый пользователь получает токены чуть медленнее.
+    2. **Квантизация весов** (fp8, int8, int4). Меньше байт на вес: быстрее decode, и большие модели влезают на меньшее число GPU. Небольшой риск для качества. Подробно — на [странице про квантизацию](../quantization/).
+    3. **Меньший KV cache.** GQA или MLA (это выбор модели, см. [self-attention](../self-attention/#variants)), KV cache в fp8, скользящее окно. Больше пользователей на GPU и быстрее decode на длинном контексте. См. [как уменьшить кэш](../kv-cache/#shrink).
+    4. **Страничная память под KV (paged).** Не резервируем место под токены, которые не придут, — влезает больше запросов. Качество не страдает.
+    5. **Prefix caching.** Переиспользуем KV cache общего начала (системный промпт, история чата). Снижает TTFT и вычисления на prefill.
+    6. **FlashAttention и fused kernels.** Меньше походов в медленную память GPU. Быстрее prefill и длинные контексты, меньше памяти на attention.
+    7. **Speculative decoding.** Маленькая быстрая модель-черновик (draft) угадывает несколько токенов. Большая модель проверяет их все за один проход и оставляет те, с которыми согласна. Распределение ответов то же, но каждый пользователь получает токены быстрее, когда у GPU есть свободные вычисления (маленькие batch). См. [speculative decoding](../decoding/#spec).
+    8. **Скомпилированные графы** (CUDA graphs, `torch.compile`). Убирают время CPU на запуск сотен маленьких GPU-ядер на каждом шаге. Важнее всего для маленьких моделей и маленьких batch.
+    9. **Умное планирование.** Chunked prefill, приоритеты, отдельные машины для prefill и decode. Защищает TPOT и TTFT под нагрузкой.
+    10. **Параллелизм.** Делим модель между GPU (tensor, pipeline, expert parallel), когда она не влезает или должна работать быстрее; добавляем реплики ради пропускной способности.
+
+h.code: { en: "Code: a continuous-batching loop and the knobs that matter", ru: "Код: цикл непрерывного batching и важные настройки" }
+code.body:
+  en: |
+    The heart of every serving engine is a loop that decides, **at every step**, which requests run. Here it is from scratch, without the model details:
+
+    ```python
+    from collections import deque
+
+    def serve(model, requests, max_seqs=64, token_budget=2048):
+        waiting, running = deque(requests), []
+        while waiting or running:
+            # 1. admit new requests while there is room (KV blocks, batch slots)
+            while waiting and len(running) < max_seqs and model.can_fit(waiting[0]):
+                r = waiting.popleft()
+                r.todo = list(r.prompt_tokens)          # prompt tokens not yet prefilled
+                running.append(r)
+            # 2. build one step: decodes first (1 token each), then prefill chunks fill the budget
+            batch, budget = [], token_budget
+            for r in running:
+                if not r.todo:
+                    batch.append((r, [r.last_token])); budget -= 1
+            for r in running:
+                if r.todo and budget > 0:
+                    chunk, r.todo = r.todo[:budget], r.todo[budget:]
+                    batch.append((r, chunk)); budget -= len(chunk)
+            # 3. ONE forward pass for everybody: the weights are read once
+            logits = model.forward(batch)               # writes new K/V into each request's blocks
+            for (r, _), lg in zip(batch, logits):
+                if r.todo:                               # prefill not finished yet: no token
+                    continue
+                r.last_token = sample(lg)
+                r.output.append(r.last_token)
+            # 4. finished requests leave at once and free their KV blocks
+            for r in [r for r in running if r.done()]:
+                model.free(r)
+                running.remove(r)
+    ```
+
+    What to notice:
+
+    - The batch changes **every step**. A request that finishes leaves at once, and a waiting one joins at once. This is *continuous batching*.
+    - Decodes go first, and prefills only fill the leftover token budget. A long prompt is cut into chunks, so it cannot freeze everyone's decode for a whole second. This is *chunked prefill*.
+    - `model.can_fit` asks the KV block allocator. You will build one in the drill.
+
+    Measuring TTFT and TPOT from a streaming client:
+
+    ```python
+    import time
+    t0, stamps = time.perf_counter(), []
+    for _ in client.stream(prompt):               # any streaming API, one token per event
+        stamps.append(time.perf_counter())
+    ttft = stamps[0] - t0
+    tpot = (stamps[-1] - stamps[0]) / (len(stamps) - 1)
+    ```
+
+    (Some servers send several tokens per event. Then count tokens, not events.)
+
+    The same ideas as settings of a real engine (vLLM):
+
+    ```python
+    from vllm import LLM
+    llm = LLM(
+        model="meta-llama/Llama-3.1-8B-Instruct",
+        gpu_memory_utilization=0.90,  # share of GPU memory the engine may take; the rest of it goes to the KV pool
+        max_model_len=8192,           # longest sequence you promise to support
+        max_num_seqs=256,             # most requests in one batch
+        max_num_batched_tokens=8192,  # token budget per step: smaller = smoother TPOT, larger = faster TTFT
+        enable_prefix_caching=True,   # reuse KV of shared prefixes
+        kv_cache_dtype="fp8",         # half-size KV cache
+        tensor_parallel_size=1,       # GPUs to split each layer across
+    )
+    ```
+  ru: |
+    Сердце любого движка инференса — цикл, который **на каждом шаге** решает, какие запросы работают. Вот он с нуля, без деталей модели:
+
+    ```python
+    from collections import deque
+
+    def serve(model, requests, max_seqs=64, token_budget=2048):
+        waiting, running = deque(requests), []
+        while waiting or running:
+            # 1. принимаем новые запросы, пока есть место (блоки KV, места в batch)
+            while waiting and len(running) < max_seqs and model.can_fit(waiting[0]):
+                r = waiting.popleft()
+                r.todo = list(r.prompt_tokens)          # токены промпта, которые ещё не прошли prefill
+                running.append(r)
+            # 2. собираем шаг: сначала decode (по 1 токену), потом куски prefill добивают бюджет
+            batch, budget = [], token_budget
+            for r in running:
+                if not r.todo:
+                    batch.append((r, [r.last_token])); budget -= 1
+            for r in running:
+                if r.todo and budget > 0:
+                    chunk, r.todo = r.todo[:budget], r.todo[budget:]
+                    batch.append((r, chunk)); budget -= len(chunk)
+            # 3. ОДИН прямой проход на всех: веса читаются один раз
+            logits = model.forward(batch)               # пишет новые K/V в блоки каждого запроса
+            for (r, _), lg in zip(batch, logits):
+                if r.todo:                               # prefill ещё не закончен: токена нет
+                    continue
+                r.last_token = sample(lg)
+                r.output.append(r.last_token)
+            # 4. законченные запросы уходят сразу и освобождают свои блоки KV
+            for r in [r for r in running if r.done()]:
+                model.free(r)
+                running.remove(r)
+    ```
+
+    На что обратить внимание:
+
+    - Batch меняется **на каждом шаге**. Законченный запрос уходит сразу, ждущий сразу входит. Это *непрерывный batching* (continuous batching).
+    - Сначала идут decode, а prefill только добивают оставшийся бюджет токенов. Длинный промпт режется на куски и не может заморозить decode всех остальных на целую секунду. Это *chunked prefill*.
+    - `model.can_fit` спрашивает аллокатор блоков KV. Его вы напишете в задаче (drill).
+
+    Как измерить TTFT и TPOT из потокового клиента:
+
+    ```python
+    import time
+    t0, stamps = time.perf_counter(), []
+    for _ in client.stream(prompt):               # любой потоковый API, один токен на событие
+        stamps.append(time.perf_counter())
+    ttft = stamps[0] - t0
+    tpot = (stamps[-1] - stamps[0]) / (len(stamps) - 1)
+    ```
+
+    (Некоторые серверы шлют несколько токенов в одном событии. Тогда считайте токены, а не события.)
+
+    Те же идеи в виде настроек реального движка (vLLM):
+
+    ```python
+    from vllm import LLM
+    llm = LLM(
+        model="meta-llama/Llama-3.1-8B-Instruct",
+        gpu_memory_utilization=0.90,  # доля памяти GPU, которую может занять движок; остаток от неё идёт в пул KV
+        max_model_len=8192,           # самая длинная последовательность, которую обещаем поддержать
+        max_num_seqs=256,             # максимум запросов в одном batch
+        max_num_batched_tokens=8192,  # бюджет токенов на шаг: меньше = ровнее TPOT, больше = быстрее TTFT
+        enable_prefix_caching=True,   # переиспользуем KV общих префиксов
+        kv_cache_dtype="fp8",         # KV cache вдвое меньше
+        tensor_parallel_size=1,       # на сколько GPU делим каждый слой
+    )
+    ```
+
+h.roofline: { en: "The roofline: why decode waits on memory", ru: "Roofline: почему decode ждёт память" }
+roofline.teaser: { en: "arithmetic intensity, the batch-1 speed limit, and why batching is almost free until compute runs out", ru: "arithmetic intensity, предел скорости при batch 1 и почему batching почти бесплатен, пока хватает вычислений" }
+roofline.body:
+  en: |
+    This is the one model that explains most serving decisions. Interviewers expect you to do the arithmetic.
+
+    **Two speeds of a GPU.** It can do maths at some peak rate (FLOP/s) and read memory at some peak rate (bytes/s). An H100 SXM does about 989 TFLOP/s in bf16 (dense) and reads about 3.35 TB/s.
+
+    **Arithmetic intensity** is how many FLOPs a step does per byte it reads. Divide the two speeds and you get the GPU's balance point (the *ridge point*): 989 / 3.35 ≈ **295 FLOPs per byte**. A step with lower intensity waits on memory. A step with higher intensity waits on compute. Drawn as a chart, speed rises with intensity and then hits a flat "roof": hence the name *roofline*.
+
+    **Decode at batch 1.** Each weight (2 bytes in bf16) is used for one multiply and one add: 2 FLOPs per 2 bytes, so about 1 FLOP per byte. That is 300× below the ridge. So the step time is simply the time to read everything once:
+
+    $$
+    \text{tokens/s per sequence} \lesssim \frac{\text{memory bandwidth}}{\text{weight bytes} + \text{KV bytes of this sequence}}
+    $$
+
+    In words: you cannot make a token faster than you can read the model. Examples (upper bounds, cache ignored):
+
+    - 8B, bf16 on H100: 16 GB ÷ 3.35 TB/s ≈ 4.8 ms → **≈ 209 tokens/s**.
+    - 8B, bf16 on L4 (300 GB/s): 16 GB ÷ 0.3 TB/s ≈ 53 ms → **≈ 19 tokens/s**. With int4 weights (4 GB): ≈ 13 ms → ≈ 75 tokens/s.
+    - 70B, fp8 on H100: 70 GB ÷ 3.35 TB/s ≈ 21 ms → **≈ 48 tokens/s**.
+
+    Real engines reach only part of peak bandwidth, so measured numbers are lower. But the ranking is right, and it tells you that **for single-user speed, memory bandwidth and bytes per weight matter, not TFLOPs**.
+
+    **Why batching is almost free.** With $B$ sequences in a step, the weights are read once and used $B$ times. The FLOPs grow $B$ times; the weight bytes do not. So while the step is memory-bound, adding sequences barely changes the step time, and total tokens/s grows almost $B$ times.
+
+    It stops when the maths catches up. Ignoring the cache, compute time equals memory time at
+
+    $$
+    B^* \approx \text{ridge} \times \frac{\text{bytes per weight}}{2}
+    $$
+
+    For bf16 on H100: 295 × 2 / 2 ≈ **295 sequences**. With int4 weights but bf16 maths: 295 × 0.5 / 2 ≈ **74**. So weight-only int4 helps most at small batches; at large batches the step becomes compute-bound sooner. That is one reason fp8 *weights and activations* (fp8 maths, about 2× the bf16 FLOP/s on H100) are popular for high-throughput serving.
+
+    **The cache breaks the free lunch.** Each sequence reads its own cache; batching does not share it. For the 8B model at 2,048 tokens of context, one more sequence adds:
+
+    - bytes: 2,048 × 128 KiB = 256 MiB ≈ 268 MB → 268 MB ÷ 3.35 TB/s ≈ **80 µs**;
+    - FLOPs: about 2 × 8 × 10⁹ + attention ≈ 17 GFLOP → 17 × 10⁹ ÷ 989 × 10¹² ≈ **17 µs**.
+
+    Memory time grows faster than compute time, so this step **never** becomes compute-bound. Batch 64 at 2k context: 16 GB + 17.2 GB = 33 GB per step → ≈ 9.9 ms → ≈ 6,460 tokens/s in total, ≈ 101 tokens/s per user. Batch 1 gives ≈ 206 tokens/s. So 64× the users gives ≈ 31× the throughput, and each user is about 2× slower. At long context, the batch is limited by **memory capacity and the latency target**, not by compute. Shrinking the cache (GQA, fp8 KV) is then the main lever.
+
+    **Prefill** is the opposite case. A 2,000-token prompt uses each weight read 2,000 times, so it is far above the ridge and compute-bound. There, FLOPs and kernel efficiency decide the speed. (The [KV cache page](../kv-cache/#speed) shows the same numbers from the cache side.)
+
+    Two utilisation numbers make this concrete. **MFU** (model FLOPs utilisation) = achieved FLOP/s ÷ peak FLOP/s, the right metric for prefill. **MBU** (model bandwidth utilisation) = achieved bytes/s ÷ peak bandwidth, the right metric for decode. A decode-heavy server with 5% MFU can be perfectly healthy if its MBU is high.
+  ru: |
+    Это одна модель, которая объясняет большинство решений в сервинге. На интервью ждут, что вы сами посчитаете.
+
+    **Две скорости GPU.** GPU умеет считать с некоторой пиковой скоростью (FLOP/s) и читать память с некоторой пиковой скоростью (байт/с). H100 SXM делает около 989 TFLOP/s в bf16 (dense) и читает около 3,35 TB/s.
+
+    **Arithmetic intensity** — сколько FLOPs шаг делает на каждый прочитанный байт. Поделите две скорости и получите точку баланса GPU (*ridge point*): 989 / 3,35 ≈ **295 FLOPs на байт**. Шаг с меньшей интенсивностью ждёт память. Шаг с большей — ждёт вычисления. Если нарисовать, скорость растёт с интенсивностью, а потом упирается в плоскую «крышу», отсюда название *roofline*.
+
+    **Decode при batch 1.** Каждый вес (2 байта в bf16) участвует в одном умножении и одном сложении: 2 FLOPs на 2 байта, то есть около 1 FLOP на байт. Это в 300 раз ниже точки баланса. Значит, время шага — это просто время один раз всё прочитать:
+
+    $$
+    \text{tokens/s per sequence} \lesssim \frac{\text{memory bandwidth}}{\text{weight bytes} + \text{KV bytes of this sequence}}
+    $$
+
+    Словами: нельзя сделать токен быстрее, чем прочитать модель. Примеры (верхние оценки, кэш не учитываем):
+
+    - 8B, bf16 на H100: 16 GB ÷ 3,35 TB/s ≈ 4,8 мс → **≈ 209 токенов/с**.
+    - 8B, bf16 на L4 (300 GB/s): 16 GB ÷ 0,3 TB/s ≈ 53 мс → **≈ 19 токенов/с**. С весами в int4 (4 GB): ≈ 13 мс → ≈ 75 токенов/с.
+    - 70B, fp8 на H100: 70 GB ÷ 3,35 TB/s ≈ 21 мс → **≈ 48 токенов/с**.
+
+    Реальные движки достигают только части пиковой пропускной способности, поэтому измеренные цифры ниже. Но порядок верный, и вывод такой: **для скорости одного пользователя важны пропускная способность памяти и байты на вес, а не TFLOPs**.
+
+    **Почему batching почти бесплатен.** Если в шаге $B$ последовательностей, веса читаются один раз и используются $B$ раз. FLOPs растут в $B$ раз, а байты весов — нет. Пока шаг упирается в память, добавление последовательностей почти не меняет время шага, а общее число токенов/с растёт почти в $B$ раз.
+
+    Это заканчивается, когда вычисления догоняют. Если не учитывать кэш, время вычислений сравнивается со временем чтения при
+
+    $$
+    B^* \approx \text{ridge} \times \frac{\text{bytes per weight}}{2}
+    $$
+
+    Для bf16 на H100: 295 × 2 / 2 ≈ **295 последовательностей**. С весами в int4, но с математикой в bf16: 295 × 0,5 / 2 ≈ **74**. Значит, квантизация только весов (weight-only) в int4 помогает в основном на маленьких batch, а на больших шаг раньше упирается в вычисления. Это одна из причин, почему для сервинга с большой пропускной способностью популярен fp8 *для весов и активаций* (математика в fp8, на H100 это примерно 2× от FLOP/s в bf16).
+
+    **Кэш ломает бесплатный обед.** Каждая последовательность читает свой кэш; batching его не делит. Для модели 8B при контексте 2 048 токенов одна дополнительная последовательность добавляет:
+
+    - байт: 2 048 × 128 KiB = 256 MiB ≈ 268 MB → 268 MB ÷ 3,35 TB/s ≈ **80 мкс**;
+    - FLOPs: около 2 × 8 × 10⁹ + attention ≈ 17 GFLOP → 17 × 10⁹ ÷ 989 × 10¹² ≈ **17 мкс**.
+
+    Время чтения растёт быстрее времени вычислений, поэтому такой шаг **никогда** не упрётся в вычисления. Batch 64 при контексте 2k: 16 GB + 17,2 GB = 33 GB за шаг → ≈ 9,9 мс → ≈ 6 460 токенов/с на всех, ≈ 101 токен/с на пользователя. Batch 1 даёт ≈ 206 токенов/с. Итого: в 64 раза больше пользователей дают примерно в 31 раз больше пропускной способности, а каждый пользователь получает токены примерно вдвое медленнее. На длинном контексте batch ограничен **объёмом памяти и целью по задержке**, а не вычислениями. Тогда главный рычаг — уменьшить кэш (GQA, KV в fp8).
+
+    **Prefill** — обратный случай. Промпт из 2 000 токенов использует каждое чтение веса 2 000 раз, поэтому он намного выше точки баланса и упирается в вычисления. Там скорость решают FLOPs и качество ядер. ([Страница про KV cache](../kv-cache/#speed) показывает те же цифры со стороны кэша.)
+
+    Два числа загрузки делают это наглядным. **MFU** (model FLOPs utilisation) = достигнутые FLOP/s ÷ пиковые FLOP/s — правильная метрика для prefill. **MBU** (model bandwidth utilisation) = достигнутые байт/с ÷ пиковая пропускная способность — правильная метрика для decode. Сервер, который в основном делает decode, может быть в полном порядке при MFU 5%, если у него высокий MBU.
+
+h.batching: { en: "Batching: static vs continuous", ru: "Batching: статический и непрерывный" }
+batching.intro:
+  en: |
+    **Static batching** collects a group of requests, runs them together, and returns when the **longest** one finishes. Short answers sit idle in the batch, and new requests wait for the whole group. If one answer is 20 tokens and another is 2,000, the GPU runs the short one's slot empty for 1,980 steps.
+
+    **Continuous batching** (also *in-flight batching*) decides the batch **at every decode step**. A request that finishes leaves at once; a waiting one joins at the next step. The batch stays full, so throughput goes up a lot for the same latency. Every modern engine works this way.
+  ru: |
+    **Статический batching** собирает группу запросов, запускает их вместе и отдаёт результат, когда закончится **самый длинный**. Короткие ответы простаивают в batch, а новые запросы ждут всю группу. Если один ответ — 20 токенов, а другой — 2 000, слот короткого ответа крутится впустую 1 980 шагов.
+
+    **Непрерывный batching** (continuous batching, также *in-flight batching*) решает состав batch **на каждом шаге decode**. Законченный запрос уходит сразу; ждущий входит на следующем шаге. Batch остаётся полным, и пропускная способность сильно растёт при той же задержке. Так работают все современные движки.
+batching.teaser: { en: "Orca's iteration-level scheduling, chunked prefill, and what happens when memory runs out", ru: "iteration-level scheduling из Orca, chunked prefill и что происходит, когда кончается память" }
+batching.body:
+  en: |
+    Scheduling decides your latency tails. Most p99 problems in production come from here, not from the model.
+
+    **Where it comes from.** The Orca paper (OSDI 2022) introduced *iteration-level scheduling*: the scheduler runs the model for one step, then decides again. To batch requests of different lengths, Orca also used *selective batching*. The big matrix multiplications (QKV, MLP) run on all tokens of all requests flattened together. Attention runs per request, because each request has its own cache length. vLLM, SGLang and TensorRT-LLM ("in-flight batching") all use this idea.
+
+    **The new problem: prefill stalls decode.** When a 10,000-token prompt joins, its prefill takes a long step. Every running user waits for that step, so their inter-token gap jumps (a *generation stall*). Average TPOT looks fine; p99 ITL does not.
+
+    **Chunked prefill** fixes most of it. The Sarathi-Serve paper (OSDI 2024) cut prefills into chunks and mixed them with decodes under a fixed **token budget per step**:
+
+    - Each step: all running decodes (1 token each) first, then prefill chunks up to the budget.
+    - Decode-only steps are memory-bound and leave compute idle. The prefill chunk fills that idle compute almost for free.
+    - The budget is the knob. In vLLM it is `max_num_batched_tokens`. Smaller: steadier TPOT, slower TTFT for long prompts. Larger: faster TTFT, bumpier TPOT. vLLM V1 turns chunked prefill on by default and schedules decodes first.
+
+    **When KV memory runs out.** With paging, the engine admits requests optimistically, because it does not know how long each answer will be. If the pool fills up mid-generation, it must *preempt* a request (usually the newest):
+
+    - **Recompute:** drop its KV blocks. Later, run prefill again over prompt + tokens generated so far. Prefill is compute-bound and fast, so this is often cheaper than it sounds. It is vLLM's default.
+    - **Swap:** copy its blocks to CPU memory over PCIe and copy them back later. Costs bandwidth both ways, and CPU memory.
+
+    Frequent preemption is a warning sign: the batch limit is too high for your real lengths. Lower `max_num_seqs`, give the KV pool more memory, or shrink the cache.
+
+    **Other knobs:** first-come-first-served vs priority queues (paying users, interactive vs batch jobs); a cap on queue length with fast rejection, so that overload gives errors instead of 60-second TTFTs; routing requests with the same prefix to the same replica.
+  ru: |
+    Планирование определяет хвосты задержки. Большинство проблем с p99 в продакшене возникают здесь, а не в модели.
+
+    **Откуда это.** Статья Orca (OSDI 2022) ввела *планирование на уровне итераций* (iteration-level scheduling): планировщик запускает модель на один шаг и потом решает заново. Чтобы объединять в batch запросы разной длины, Orca использовала ещё и *selective batching*. Большие матричные умножения (QKV, MLP) идут сразу по всем токенам всех запросов, сложенным в одну плоскую матрицу. Attention идёт по каждому запросу отдельно, потому что у каждого своя длина кэша. Эту идею используют vLLM, SGLang и TensorRT-LLM («in-flight batching»).
+
+    **Новая проблема: prefill тормозит decode.** Когда приходит промпт на 10 000 токенов, его prefill занимает длинный шаг. Все работающие пользователи ждут этот шаг, и промежуток между их токенами резко растёт (*generation stall*). Средний TPOT выглядит нормально, p99 ITL — нет.
+
+    **Chunked prefill** чинит большую часть этого. Статья Sarathi-Serve (OSDI 2024) режет prefill на куски и смешивает их с decode при фиксированном **бюджете токенов на шаг**:
+
+    - На каждом шаге: сначала все работающие decode (по 1 токену), потом куски prefill до бюджета.
+    - Шаги только с decode упираются в память, и вычисления простаивают. Кусок prefill занимает эти простаивающие вычисления почти бесплатно.
+    - Бюджет — это ручка настройки. В vLLM это `max_num_batched_tokens`. Меньше — ровнее TPOT, но медленнее TTFT для длинных промптов. Больше — быстрее TTFT, но TPOT скачет. В vLLM V1 chunked prefill включён по умолчанию, и decode планируются первыми.
+
+    **Когда кончается память под KV.** С paging движок принимает запросы оптимистично: он не знает, какой длины будет каждый ответ. Если пул заполнился посреди генерации, приходится *вытеснить* (preempt) запрос, обычно самый новый:
+
+    - **Пересчёт (recompute):** выбрасываем его блоки KV. Позже снова делаем prefill по промпту + уже сгенерированным токенам. Prefill упирается в вычисления и идёт быстро, поэтому это часто дешевле, чем кажется. В vLLM это вариант по умолчанию.
+    - **Выгрузка (swap):** копируем его блоки в память CPU по PCIe и потом обратно. Стоит пропускной способности в обе стороны и памяти CPU.
+
+    Частые вытеснения — тревожный сигнал: лимит batch слишком велик для ваших реальных длин. Уменьшите `max_num_seqs`, дайте пулу KV больше памяти или уменьшите кэш.
+
+    **Другие ручки:** очередь по порядку прихода (FCFS) или с приоритетами (платные пользователи, интерактивные запросы против фоновых задач); ограничение длины очереди с быстрым отказом, чтобы перегрузка давала ошибки, а не TTFT в 60 секунд; маршрутизация запросов с одинаковым префиксом на одну и ту же реплику.
+
+h.paged: { en: "Paged KV memory", ru: "Страничная память под KV (paged)" }
+paged.intro:
+  en: |
+    Each request's KV cache grows by one token per step, and nobody knows its final length in advance. Older engines solved this by **reserving one contiguous piece of memory per request, sized for the maximum length**. Most of that piece stays empty. **Paged** memory hands out small fixed-size blocks only when a request needs them, like pages of virtual memory in an operating system. Step through both schemes below.
+  ru: |
+    KV cache каждого запроса растёт на один токен за шаг, и никто заранее не знает его итоговую длину. Старые движки решали это так: **резервировали под каждый запрос один сплошной кусок памяти под максимальную длину**. Большая часть куска оставалась пустой. **Страничная (paged)** память выдаёт маленькие блоки фиксированного размера, только когда они нужны запросу, — как страницы виртуальной памяти в операционной системе. Пройдите по шагам обе схемы ниже.
+paged.teaser: { en: "the three kinds of waste, the paper's numbers, block tables, copy-on-write, prefix sharing", ru: "три вида потерь, цифры из статьи, таблицы блоков, copy-on-write, общие префиксы" }
+paged.body:
+  en: |
+    This is the single change that made high-throughput LLM serving practical. Expect to explain it like an OS concept.
+
+    **Three kinds of waste with contiguous reservation** (as named in the vLLM paper, SOSP 2023):
+
+    - **Reserved slots:** space for tokens that will come later. It will be used, but it blocks other requests until then.
+    - **Internal fragmentation:** space between the final length and the reserved maximum. Never used.
+    - **External fragmentation:** free gaps between reservations that are too small for the next request. In the animation, request 4 waits at tick 4 with 128 free slots, because the largest gap is 64.
+
+    The paper profiled earlier systems and found that only **20.4%–38.2%** of KV cache memory held real tokens. The vLLM team's blog put it as "existing systems waste 60%–80% of memory", and vLLM's waste as **under 4%**. The paper reported **2–4× higher throughput** than FasterTransformer and Orca at the same latency.
+
+    **How paging works (PagedAttention):**
+
+    - GPU memory for KV is one big pool of physical blocks. Each block holds K and V for a fixed number of tokens. vLLM's default is **16 tokens**.
+    - Each sequence has a **block table**: logical block $i$ of the sequence → physical block id. Like a page table.
+    - A new block is taken from the free list only when the last block is full. So the waste is at most **block size − 1 slots per sequence** (15 tokens for blocks of 16).
+    - The attention kernel reads K and V through the block table, so blocks can sit anywhere. This needs a custom kernel (PagedAttention, or FlashInfer/FlashAttention kernels with paging support).
+
+    **Block size is a trade-off.** Small blocks waste less but mean a bigger block table and less efficient memory reads. Large blocks waste more for short sequences. The paper found 16 a good default.
+
+    **Sharing blocks: copy-on-write.** Blocks have reference counts. When one prompt produces several outputs (parallel sampling, beam search), all of them point to the same prompt blocks. A block is copied only when a sequence needs to write into a shared block. The paper measured memory savings of about 6%–30% for parallel sampling and 38%–66% for beam search, depending on the dataset.
+
+    **Prefix caching** reuses blocks across *different* requests with the same beginning: vLLM finds full blocks by a hash of their tokens plus everything before them (automatic prefix caching); SGLang keeps a radix tree of token prefixes with LRU eviction (RadixAttention). The [KV cache page](../kv-cache/#shrink) covers the details and the "exact prefix from token one" rule.
+
+    **Why paging raises throughput.** Paging does not make attention itself faster. It makes **more requests fit at once**, and from the roofline section, a bigger batch gives nearly free throughput.
+  ru: |
+    Это та самая перемена, которая сделала сервинг LLM с высокой пропускной способностью практичным. Будьте готовы объяснить её как понятие из операционных систем.
+
+    **Три вида потерь при сплошном резервировании** (названия из статьи про vLLM, SOSP 2023):
+
+    - **Зарезервированные слоты** (reserved): место под токены, которые придут позже. Оно пригодится, но до тех пор не даёт войти другим запросам.
+    - **Внутренняя фрагментация** (internal fragmentation): место между итоговой длиной и зарезервированным максимумом. Не используется никогда.
+    - **Внешняя фрагментация** (external fragmentation): свободные дыры между резервами, слишком маленькие для следующего запроса. В анимации запрос 4 на такте 4 ждёт при 128 свободных слотах, потому что самая большая дыра — 64.
+
+    Авторы статьи измерили прежние системы: только **20,4%–38,2%** памяти под KV cache хранили настоящие токены. В блоге команды vLLM это сформулировано так: «существующие системы теряют 60%–80% памяти», а потери vLLM — **меньше 4%**. В статье пропускная способность в **2–4 раза выше**, чем у FasterTransformer и Orca при той же задержке.
+
+    **Как работает paging (PagedAttention):**
+
+    - Память GPU под KV — один большой пул физических блоков. Каждый блок хранит K и V фиксированного числа токенов. В vLLM по умолчанию — **16 токенов**.
+    - У каждой последовательности есть **таблица блоков** (block table): логический блок $i$ последовательности → номер физического блока. Как таблица страниц.
+    - Новый блок берут из списка свободных, только когда последний блок заполнен. Поэтому потери — максимум **размер блока − 1 слот на последовательность** (15 токенов для блоков по 16).
+    - Ядро attention читает K и V через таблицу блоков, поэтому блоки могут лежать где угодно. Для этого нужно специальное ядро (PagedAttention или ядра FlashInfer/FlashAttention с поддержкой страниц).
+
+    **Размер блока — компромисс.** Маленькие блоки теряют меньше, но таблица больше, а чтение памяти менее эффективно. Большие блоки теряют больше на коротких последовательностях. В статье хорошим значением по умолчанию оказалось 16.
+
+    **Общие блоки: copy-on-write.** У блоков есть счётчики ссылок. Когда один промпт даёт несколько ответов (параллельное сэмплирование, beam search), все они указывают на одни и те же блоки промпта. Блок копируется, только когда последовательности нужно писать в общий блок. В статье экономия памяти — примерно 6%–30% на параллельном сэмплировании и 38%–66% на beam search, в зависимости от датасета.
+
+    **Prefix caching** переиспользует блоки между *разными* запросами с одинаковым началом: vLLM находит полные блоки по хэшу их токенов вместе со всем, что было до них (automatic prefix caching); SGLang хранит radix-дерево префиксов токенов и вытесняет по LRU (RadixAttention). Подробности и правило «точный префикс с первого токена» — на [странице про KV cache](../kv-cache/#shrink).
+
+    **Почему paging поднимает пропускную способность.** Сам attention от paging быстрее не становится. Зато **одновременно влезает больше запросов**, а из раздела про roofline мы знаем: больший batch даёт почти бесплатную пропускную способность.
+
+h.kernels: { en: "Kernels: FlashAttention, fusion, CUDA graphs, torch.compile", ru: "Ядра: FlashAttention, fusion, CUDA graphs, torch.compile" }
+kernels.intro:
+  en: |
+    A GPU has a large, slow memory (HBM, tens of GB) and a tiny, fast memory on the chip (SRAM and registers, tens of MB in total). A *kernel* is one function that runs on the GPU. Each kernel usually reads its inputs from HBM and writes its outputs back. So a chain of small kernels moves the same data back and forth many times. Faster kernels mostly **move less data**: they keep intermediate results on the chip.
+  ru: |
+    У GPU есть большая медленная память (HBM, десятки GB) и крошечная быстрая память на чипе (SRAM и регистры, в сумме десятки MB). *Ядро* (kernel) — это одна функция, которая выполняется на GPU. Обычно ядро читает входы из HBM и пишет выходы обратно. Поэтому цепочка маленьких ядер гоняет одни и те же данные туда-сюда много раз. Быстрые ядра в основном **меньше перемещают данных**: держат промежуточные результаты на чипе.
+kernels.teaser: { en: "what FlashAttention changes (and doesn't), fusion, launch overhead and CUDA graphs", ru: "что меняет FlashAttention (и что нет), слияние ядер, накладные расходы на запуск и CUDA graphs" }
+kernels.body:
+  en: |
+    These are the "make the same maths cheaper" tricks. They change no outputs, only speed and memory.
+
+    **FlashAttention** (Dao et al., 2022). Plain attention writes the full $n \times n$ score matrix to HBM, reads it back for the softmax, writes the probabilities, and reads them again. FlashAttention instead:
+
+    - splits Q, K and V into tiles that fit in on-chip SRAM;
+    - computes scores, softmax and the weighted sum for one tile at a time, keeping a running maximum and running sum (the *online softmax* trick) so the result is still exact;
+    - never stores the $n \times n$ matrix in HBM.
+
+    Results: extra memory for attention drops from $O(n^2)$ to $O(n)$, and HBM traffic drops a lot, so attention runs several times faster. It is **exact**, not an approximation, and does the same FLOPs. It helps most where attention is big: prefill, training, long contexts. Later versions improved GPU usage (FlashAttention-2) and used Hopper features such as asynchronous copies and fp8 (FlashAttention-3). For decode, where one query reads a long cache, *split-KV* kernels (Flash-Decoding) split the cache across many thread blocks, so even batch 1 uses the whole GPU. The cost of attention is on the [self-attention page](../self-attention/#cost).
+
+    **Kernel fusion.** Element-wise steps like RMSNorm, RoPE, the SiLU gate and residual adds do very little maths each. Run one by one, each is a full round trip through HBM. Fused into one kernel, the data stays in registers. Engines ship fused kernels for these, for QKV projections, and for MoE routing.
+
+    **CUDA graphs.** A decode step of a 32-layer model launches hundreds of small kernels. Each launch costs the CPU a few microseconds. At small batch with a small model, the GPU finishes a kernel before the CPU has launched the next one, so the GPU waits on Python. A CUDA graph records the whole sequence of kernels once and replays it with a single launch. PyTorch's docs call removing this CPU overhead the main benefit. The catch: a graph has fixed shapes and fixed memory addresses. So engines capture graphs for a set of batch sizes (for example 1, 2, 4, 8, … up to a limit) and pad each batch up to the nearest captured size. Capturing takes start-up time and some memory.
+
+    **torch.compile.** It traces the model into a graph, fuses operations and generates kernels (by default through Triton). With `mode="reduce-overhead"` it also uses CUDA graphs. vLLM uses torch.compile plus CUDA graphs by default. Costs: compile time at start-up, recompiles when shapes change, and harder debugging. TensorRT-LLM goes further and builds an optimised engine for a given model and GPU ahead of time.
+  ru: |
+    Это приёмы «та же математика, но дешевле». Выходы не меняются, меняются только скорость и память.
+
+    **FlashAttention** (Dao и др., 2022). Обычный attention пишет полную матрицу оценок $n \times n$ в HBM, читает её обратно для softmax, пишет вероятности и снова их читает. FlashAttention вместо этого:
+
+    - делит Q, K и V на плитки (tiles), которые помещаются в SRAM на чипе;
+    - считает оценки, softmax и взвешенную сумму по одной плитке за раз, держа текущий максимум и текущую сумму (приём *online softmax*), так что результат остаётся точным;
+    - никогда не хранит матрицу $n \times n$ в HBM.
+
+    Итог: дополнительная память на attention падает с $O(n^2)$ до $O(n)$, обмен с HBM сильно сокращается, и attention работает в несколько раз быстрее. Это **точный** алгоритм, а не приближение, и FLOPs те же. Больше всего он помогает там, где attention большой: prefill, обучение, длинный контекст. Следующие версии лучше загружали GPU (FlashAttention-2) и использовали возможности Hopper, например асинхронные копирования и fp8 (FlashAttention-3). Для decode, где один query читает длинный кэш, ядра с *разбиением KV* (split-KV, Flash-Decoding) делят кэш между многими блоками потоков, и даже batch 1 загружает всю GPU. Стоимость attention разобрана на [странице про self-attention](../self-attention/#cost).
+
+    **Слияние ядер (kernel fusion).** Поэлементные шаги вроде RMSNorm, RoPE, гейта SiLU и residual-сложений делают очень мало вычислений. Если запускать их по одному, каждый — это полный проход туда и обратно через HBM. Если слить их в одно ядро, данные остаются в регистрах. Движки поставляют fused kernels для этих шагов, для проекций QKV и для маршрутизации в MoE.
+
+    **CUDA graphs.** Шаг decode модели из 32 слоёв запускает сотни маленьких ядер. Каждый запуск стоит CPU несколько микросекунд. При маленьком batch и маленькой модели GPU заканчивает ядро раньше, чем CPU успевает запустить следующее, и GPU ждёт Python. CUDA graph один раз записывает всю последовательность ядер и потом воспроизводит её одним запуском. В документации PyTorch главная польза названа так: убрать эти накладные расходы CPU. Подвох: у графа фиксированные размеры и фиксированные адреса памяти. Поэтому движки записывают графы для набора размеров batch (например, 1, 2, 4, 8, … до лимита) и дополняют каждый batch до ближайшего записанного размера. Запись графов стоит времени при запуске и немного памяти.
+
+    **torch.compile.** Он превращает модель в граф, сливает операции и генерирует ядра (по умолчанию через Triton). В режиме `mode="reduce-overhead"` он ещё и использует CUDA graphs. vLLM по умолчанию использует torch.compile вместе с CUDA graphs. Цена: время компиляции при запуске, перекомпиляции при смене размеров и более сложная отладка. TensorRT-LLM идёт дальше и заранее собирает оптимизированный движок под конкретную модель и GPU.
+
+h.memtricks: { en: "Memory tricks: allocators, pre-allocation, offload, preemption", ru: "Приёмы с памятью: аллокаторы, предвыделение, offload, вытеснение" }
+memtricks.teaser: { en: "the PyTorch caching allocator, expandable segments, KV pool pre-allocation, logits, offload and eviction", ru: "кэширующий аллокатор PyTorch, expandable segments, предвыделение пула KV, логиты, offload и вытеснение" }
+memtricks.body:
+  en: |
+    "Out of memory" in serving rarely means the model is too big. Usually memory is held, split into pieces, or reserved by someone else.
+
+    **The PyTorch caching allocator.** Asking CUDA for memory (`cudaMalloc`) is slow and can force the GPU to synchronise. So PyTorch keeps freed blocks and reuses them.
+
+    - `torch.cuda.memory_allocated()` = memory in live tensors. `torch.cuda.memory_reserved()` = everything the allocator holds. `nvidia-smi` shows the reserved number, so "the GPU is full" may just mean "PyTorch keeps a cache".
+    - `torch.cuda.empty_cache()` gives back only **unused** cached blocks. It cannot free memory still held by tensors.
+    - **Fragmentation:** when tensor sizes keep changing (a different batch size each step), free memory ends up in pieces that do not fit the next request. The OOM message shows a large "reserved but unallocated" amount. The fix is `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (newer PyTorch also reads `PYTORCH_ALLOC_CONF`). The allocator then grows one segment instead of creating many, and leaves fewer unusable slivers.
+
+    **Pre-allocate the KV pool once.** vLLM loads the weights, runs a test forward pass at the largest batch to measure peak activation memory, and gives the rest of its share (`gpu_memory_utilization`) to KV blocks in one go. Its log shows how many blocks and how many maximum-length requests fit. No allocations happen while serving, so there is no fragmentation and capacity is predictable. Side effects: `nvidia-smi` shows the GPU as full at once, and two engines on one GPU must split the share explicitly. (Check your version's default for this setting; it has changed over time.)
+
+    **Small tricks with big effect:**
+
+    - **Compute logits only where you need them.** The vocabulary of Llama 3 has 128,256 tokens. Logits for every prompt token of an 8k prefill in fp32 would take 128,256 × 8,192 × 4 bytes ≈ 4.2 GB. Engines compute them only for the last position of each sequence.
+    - **Cap the tokens per step** (the chunked-prefill budget). This also caps the activation peak.
+    - **Static buffers for CUDA graphs**, allocated once.
+
+    **Offload KV to CPU or SSD.** Keep the cache of idle chats or popular prefixes in CPU memory (or on disk) instead of dropping it, and copy it back on the next turn. PCIe is much slower than HBM, so this pays off only when the alternative is a long prefill. Tools: LMCache, the Mooncake store, the KV offload in vLLM and SGLang.
+
+    **Evict or compress KV.** Keep only "important" tokens (attention sinks plus a recent window; score-based methods such as H2O or SnapKV), or quantise the cache. Unlike everything else on this page, these **change the model's outputs**. Use them only with long-context evaluations. Details on the [KV cache page](../kv-cache/#shrink).
+
+    **Preemption: swap or recompute.** When the pool is full (see the batching section): recompute costs one prefill (compute); swap costs two PCIe copies and CPU memory. For short and medium contexts, recompute usually wins.
+  ru: |
+    «Out of memory» в сервинге редко значит, что модель слишком большая. Обычно память кем-то удерживается, разбита на куски или зарезервирована.
+
+    **Кэширующий аллокатор PyTorch.** Запрос памяти у CUDA (`cudaMalloc`) медленный и может заставить GPU синхронизироваться. Поэтому PyTorch держит освобождённые блоки у себя и переиспользует их.
+
+    - `torch.cuda.memory_allocated()` — память в живых тензорах. `torch.cuda.memory_reserved()` — всё, что держит аллокатор. `nvidia-smi` показывает второе число, поэтому «GPU заполнена» может значить просто «PyTorch держит кэш».
+    - `torch.cuda.empty_cache()` отдаёт только **неиспользуемые** закэшированные блоки. Память, занятую тензорами, он освободить не может.
+    - **Фрагментация:** когда размеры тензоров всё время меняются (на каждом шаге другой batch), свободная память распадается на куски, которые не подходят под следующий запрос. В сообщении об OOM видно большое количество «reserved but unallocated». Лечится так: `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (новые версии PyTorch читают и `PYTORCH_ALLOC_CONF`). Тогда аллокатор расширяет один сегмент вместо создания многих и оставляет меньше бесполезных обрезков.
+
+    **Выделить пул KV один раз заранее.** vLLM загружает веса, делает пробный прямой проход на самом большом batch, чтобы измерить пик памяти активаций, и отдаёт остаток своей доли (`gpu_memory_utilization`) под блоки KV одним махом. В логе видно, сколько блоков и сколько запросов максимальной длины влезает. Во время работы память не выделяется, поэтому фрагментации нет, а ёмкость предсказуема. Побочные эффекты: `nvidia-smi` сразу показывает GPU заполненной, а двум движкам на одной GPU нужно явно поделить долю. (Проверьте значение по умолчанию в своей версии: оно менялось.)
+
+    **Маленькие приёмы с большим эффектом:**
+
+    - **Считайте логиты только там, где они нужны.** Словарь Llama 3 — 128 256 токенов. Логиты для каждого токена промпта при prefill на 8k в fp32 заняли бы 128 256 × 8 192 × 4 байта ≈ 4,2 GB. Движки считают их только для последней позиции каждой последовательности.
+    - **Ограничьте число токенов на шаг** (бюджет chunked prefill). Это заодно ограничивает пик активаций.
+    - **Статические буферы для CUDA graphs**, выделенные один раз.
+
+    **Выгрузка KV в CPU или на SSD (offload).** Кэш молчащих чатов или популярных префиксов держат в памяти CPU (или на диске), а не выбрасывают, и копируют обратно на следующей реплике. PCIe намного медленнее HBM, поэтому это окупается, только если иначе пришлось бы делать длинный prefill. Инструменты: LMCache, хранилище Mooncake, offload KV в vLLM и SGLang.
+
+    **Вытеснить или сжать KV.** Храним только «важные» токены (attention sinks плюс свежее окно; методы по оценкам вроде H2O или SnapKV) или квантизуем кэш. В отличие от всего остального на этой странице, это **меняет ответы модели**. Используйте только вместе с проверками на длинном контексте. Подробности — на [странице про KV cache](../kv-cache/#shrink).
+
+    **Вытеснение запроса: swap или recompute.** Когда пул полон (см. раздел про batching): пересчёт стоит одного prefill (вычисления); выгрузка стоит двух копирований по PCIe и памяти CPU. Для коротких и средних контекстов обычно выигрывает пересчёт.
+
+h.parallel: { en: "Parallelism for serving", ru: "Параллелизм при сервинге" }
+parallel.teaser: { en: "tensor, pipeline, expert and data parallel: what each costs and when to use it", ru: "tensor, pipeline, expert и data parallel: чего стоит каждый и когда его брать" }
+parallel.body:
+  en: |
+    Once a model does not fit on one GPU, or one GPU is too slow, you must choose how to split it. Each option trades communication for memory or speed.
+
+    <div class="table-wrap">
+
+    | Scheme | What is split | Communication | Good for |
+    |---|---|---|---|
+    | **Data parallel (replicas)** | nothing: each GPU has a full copy | none between replicas | more throughput, when the model fits on one GPU |
+    | **Tensor parallel (TP)** | each weight matrix, across GPUs | an all-reduce after attention and after the MLP, in every layer | lower latency, models too big for one GPU; needs NVLink |
+    | **Pipeline parallel (PP)** | the layers: GPU 1 has layers 1–40, GPU 2 has 41–80 | activations between stages only | spanning nodes with slower links; does not cut per-token latency |
+    | **Expert parallel (EP)** | MoE experts, across GPUs | all-to-all: send each token to its experts and back | large MoE models |
+
+    </div>
+
+    **Tensor parallel in numbers.** A 70B model in bf16 is 140 GB. With TP = 4 on H100s, each GPU holds 35 GB of weights and 2 of the 8 KV heads. The four GPUs read their parts **at the same time**, so the bandwidth adds up: 4 × 3.35 = 13.4 TB/s. The batch-1 bound becomes 140 GB ÷ 13.4 TB/s ≈ 10.4 ms per token, about 96 tokens/s, minus communication time. Each layer needs two all-reduces, so TP needs a fast link: NVLink on H100 SXM gives 900 GB/s per GPU, while PCIe is far slower. That is why TP is usually kept **inside one node** (up to 8 GPUs).
+
+    **Limits of TP.** With 8 KV heads, TP up to 8 splits the cache cleanly. Beyond that, KV heads must be copied, which wastes memory. Communication also grows, so efficiency per GPU falls.
+
+    **Pipeline parallel** sends only one activation vector per token between stages, so slower links are fine. But one token still passes through all stages in order, so it does not make one user faster. You also need several batches in flight to keep every stage busy; otherwise stages sit idle (*pipeline bubbles*).
+
+    **Expert parallel.** In an MoE model, each token uses only a few experts. Spread the experts over GPUs and route tokens with an all-to-all. Risks: uneven load (a "hot" expert slows everybody) and all-to-all cost across nodes. Large MoE deployments often combine EP for the experts with data parallel for attention.
+
+    **A sensible default:** TP inside a node until the model fits with enough KV room; PP or EP across nodes only for very large models; then add replicas (data parallel) for throughput. For a model that fits on one GPU, replicas usually give better throughput per GPU than TP, because they spend nothing on communication. Use TP when you need lower latency per user.
+  ru: |
+    Когда модель не влезает на одну GPU или одна GPU слишком медленная, приходится выбирать, как её делить. Каждый вариант меняет коммуникацию на память или скорость.
+
+    <div class="table-wrap">
+
+    | Схема | Что делим | Коммуникация | Когда хороша |
+    |---|---|---|---|
+    | **Data parallel (реплики)** | ничего: у каждой GPU полная копия | между репликами нет | больше пропускной способности, если модель влезает на одну GPU |
+    | **Tensor parallel (TP)** | каждую матрицу весов между GPU | all-reduce после attention и после MLP в каждом слое | ниже задержка, модели больше одной GPU; нужен NVLink |
+    | **Pipeline parallel (PP)** | слои: на GPU 1 слои 1–40, на GPU 2 — 41–80 | только активации между стадиями | несколько узлов с медленной связью; задержку на токен не снижает |
+    | **Expert parallel (EP)** | эксперты MoE между GPU | all-to-all: каждый токен к своим экспертам и обратно | большие MoE-модели |
+
+    </div>
+
+    **Tensor parallel в цифрах.** Модель 70B в bf16 — это 140 GB. При TP = 4 на H100 каждая GPU держит 35 GB весов и 2 из 8 KV-голов. Четыре GPU читают свои части **одновременно**, поэтому пропускная способность складывается: 4 × 3,35 = 13,4 TB/s. Предел при batch 1 становится 140 GB ÷ 13,4 TB/s ≈ 10,4 мс на токен, около 96 токенов/с, минус время на коммуникацию. Каждому слою нужны два all-reduce, поэтому TP нужна быстрая связь: NVLink у H100 SXM даёт 900 GB/s на GPU, а PCIe намного медленнее. Поэтому TP обычно держат **внутри одного узла** (до 8 GPU).
+
+    **Пределы TP.** При 8 KV-головах TP до 8 делит кэш ровно. Дальше KV-головы приходится копировать, а это лишняя память. Коммуникация тоже растёт, и эффективность на GPU падает.
+
+    **Pipeline parallel** передаёт между стадиями только один вектор активаций на токен, поэтому медленная связь не страшна. Но один токен всё равно проходит все стадии по очереди, так что конкретному пользователю быстрее не становится. Ещё нужно держать в работе несколько batch одновременно, иначе стадии простаивают (*pipeline bubbles*).
+
+    **Expert parallel.** В MoE-модели каждый токен использует лишь несколько экспертов. Раскладываем экспертов по GPU и рассылаем токены через all-to-all. Риски: неравномерная нагрузка («горячий» эксперт тормозит всех) и цена all-to-all между узлами. Большие MoE-развёртывания часто сочетают EP для экспертов и data parallel для attention.
+
+    **Разумный выбор по умолчанию:** TP внутри узла, пока модель не влезет с достаточным местом под KV; PP или EP между узлами — только для очень больших моделей; потом добавляем реплики (data parallel) ради пропускной способности. Если модель влезает на одну GPU, реплики обычно дают больше пропускной способности на GPU, чем TP: они ничего не тратят на коммуникацию. TP берите, когда нужна меньшая задержка на пользователя.
+
+h.disagg: { en: "Disaggregated prefill and decode", ru: "Раздельные prefill и decode (disaggregation)" }
+disagg.teaser: { en: "why to split the two phases onto different GPUs, goodput, DistServe, Mooncake, Dynamo", ru: "зачем разносить две фазы на разные GPU, goodput, DistServe, Mooncake, Dynamo" }
+disagg.body:
+  en: |
+    At large scale, the two phases fight over the same GPUs. Splitting them is the current big architectural change in LLM serving.
+
+    **The problem.** Prefill is compute-bound and bursty. Decode is memory-bound and steady. On one GPU they interfere: a long prefill stalls decodes (TPOT spikes), and a big decode batch delays new prefills (TTFT grows). Chunked prefill softens this, but both phases still share one GPU and one parallel layout.
+
+    **The idea.** Run prefill on one pool of GPUs and decode on another. After prefill, send the request's KV cache to a decode GPU over a fast network (NVLink, InfiniBand, RDMA). Then:
+
+    - each pool gets its own setup: for example, prefill with more tensor parallel for fast TTFT, and decode with huge batches;
+    - each pool scales on its own SLO: more prefill GPUs if TTFT is too high, more decode GPUs if TPOT is;
+    - prefills never stall decodes.
+
+    **The cost** is moving the cache. For the 8B model, a 2,048-token prompt has 256 MiB ≈ 268 MB of KV. Over a 400 Gb/s link (50 GB/s) that is about 5 ms, small next to the prefill itself. For short prompts on one machine, the gain may not pay for the complexity.
+
+    **Names to know:**
+
+    - **DistServe** (OSDI 2024) assigned prefill and decode to different GPUs and optimised **goodput**: the highest request rate per GPU at which both TTFT and TPOT targets are met. It reported up to 7.4× more requests, or 12.6× tighter latency targets, than earlier systems.
+    - **Mooncake** is the serving platform of Kimi (Moonshot AI). It separates prefill and decode clusters and builds a large KV cache pool from the CPU memory and SSDs of the GPU servers.
+    - **NVIDIA Dynamo** (open source, announced March 2025) is a serving framework with disaggregated prefill/decode, KV-aware routing (send a request to the worker that already holds its prefix) and fast KV transfer (the NIXL library). It runs on top of vLLM, SGLang or TensorRT-LLM.
+    - vLLM and SGLang also support prefill/decode disaggregation themselves.
+
+    **SLO-aware scheduling** is the same idea at a smaller scale. Decide with latency targets in mind: admit or reject, route to the replica with the best prefix-cache hit and enough room, and autoscale on queue length and TTFT, not on "GPU utilisation".
+  ru: |
+    На больших масштабах две фазы дерутся за одни и те же GPU. Их разделение — главная архитектурная перемена в сервинге LLM последнего времени.
+
+    **Проблема.** Prefill упирается в вычисления и приходит всплесками. Decode упирается в память и идёт ровно. На одной GPU они мешают друг другу: длинный prefill тормозит decode (TPOT скачет), а большой batch decode задерживает новые prefill (растёт TTFT). Chunked prefill это смягчает, но обе фазы всё равно делят одну GPU и одну схему параллелизма.
+
+    **Идея.** Prefill выполняем на одном пуле GPU, decode — на другом. После prefill отправляем KV cache запроса на GPU для decode по быстрой сети (NVLink, InfiniBand, RDMA). Тогда:
+
+    - у каждого пула своя настройка: например, prefill с бо́льшим tensor parallel ради быстрого TTFT, а decode с огромными batch;
+    - каждый пул масштабируется под свою цель (SLO): больше GPU под prefill, если высокий TTFT, больше под decode, если высокий TPOT;
+    - prefill никогда не тормозит decode.
+
+    **Цена** — перенос кэша. Для модели 8B у промпта на 2 048 токенов 256 MiB ≈ 268 MB KV. По каналу 400 Gb/s (50 GB/s) это около 5 мс — мало по сравнению с самим prefill. Для коротких промптов на одной машине выигрыш может не окупить сложность.
+
+    **Названия, которые стоит знать:**
+
+    - **DistServe** (OSDI 2024) назначил prefill и decode на разные GPU и оптимизировал **goodput**: максимальную частоту запросов на GPU, при которой выполнены цели и по TTFT, и по TPOT. Авторы сообщили о росте до 7,4 раза по числу запросов или о целях по задержке в 12,6 раза строже, чем у прежних систем.
+    - **Mooncake** — платформа сервинга Kimi (Moonshot AI). Она разделяет кластеры prefill и decode и строит большой пул KV cache из памяти CPU и SSD самих GPU-серверов.
+    - **NVIDIA Dynamo** (открытый код, анонсирован в марте 2025) — фреймворк сервинга с раздельными prefill/decode, маршрутизацией с учётом KV (запрос идёт к воркеру, у которого уже есть его префикс) и быстрой передачей KV (библиотека NIXL). Работает поверх vLLM, SGLang или TensorRT-LLM.
+    - vLLM и SGLang тоже умеют разделять prefill и decode сами.
+
+    **Планирование с учётом SLO** — та же идея в меньшем масштабе. Решения принимаются с оглядкой на цели по задержке: принять или отказать, отправить на реплику с лучшим попаданием в prefix cache и свободным местом, автомасштабировать по длине очереди и TTFT, а не по «загрузке GPU».
+
+h.choose: { en: "Choosing an engine and a GPU; many LoRAs on one GPU", ru: "Выбор движка и GPU; много LoRA на одной GPU" }
+choose.teaser: { en: "vLLM vs SGLang vs TensorRT-LLM vs llama.cpp, how to pick hardware, multi-LoRA serving", ru: "vLLM, SGLang, TensorRT-LLM или llama.cpp, как выбирать железо, сервинг многих LoRA" }
+choose.body:
+  en: |
+    A lead is asked "what would you deploy this on?". Answer with a short list and a benchmark plan, not with a favourite.
+
+    <div class="table-wrap">
+
+    | Engine | Strengths | Watch out for |
+    |---|---|---|
+    | **vLLM** | the default choice; PagedAttention, continuous batching, prefix caching, many models and hardware types, multi-LoRA, OpenAI-compatible server | many knobs; defaults change between versions |
+    | **SGLang** | RadixAttention (strong when requests share prefixes: agents, multi-turn, few-shot), fast structured output, strong large-MoE support | smaller ecosystem than vLLM |
+    | **TensorRT-LLM** | NVIDIA's own; often the highest peak speed on NVIDIA GPUs, fp8/fp4 kernels | NVIDIA only; more build and ops work |
+    | **llama.cpp / Ollama** | CPUs, Apple Silicon, consumer GPUs; GGUF quantised files; easy local use | built for one or a few users, not high concurrency |
+
+    </div>
+
+    **How to choose the GPU.** Go through four numbers:
+
+    1. **Memory capacity:** do the weights plus enough KV cache for your target batch and context fit?
+    2. **Memory bandwidth:** sets decode speed (3.35 TB/s on H100 SXM, 2.04 TB/s on A100 80GB SXM, 1.0 TB/s on RTX 4090, 0.3 TB/s on L4).
+    3. **Compute:** sets prefill speed and the batch where decode turns compute-bound.
+    4. **Interconnect:** NVLink if you need tensor parallel.
+
+    Then compare **cost per million tokens at your latency target**, not price per hour. A cheap L4 is a fine choice for a small model at low traffic, and a poor one for a 70B model.
+
+    **Many LoRA adapters on one GPU.** You have one base model and hundreds of customers, each with a fine-tuned [LoRA](../lora/) adapter. One deployment per adapter wastes GPUs. Instead:
+
+    - batch requests for **different adapters together**: the base model's matmuls are shared; each request adds its own small $B A x$;
+    - **Punica** introduced a kernel (SGMV) that applies many different adapters inside one batch efficiently;
+    - **S-LoRA** keeps all adapters in CPU memory and pages the active ones into GPU memory, in one unified pool with the KV cache, so one GPU can serve thousands of adapters;
+    - vLLM and SGLang support this (in vLLM, for example, `enable_lora`, `max_loras`, `max_lora_rank`).
+
+    Costs: some extra compute per token, a little latency when an adapter is loaded for the first time, and prefix caching must be keyed per adapter.
+  ru: |
+    Лиду задают вопрос «на чём вы бы это развернули?». Отвечайте коротким списком и планом бенчмарка, а не любимым инструментом.
+
+    <div class="table-wrap">
+
+    | Движок | Сильные стороны | На что смотреть |
+    |---|---|---|
+    | **vLLM** | выбор по умолчанию; PagedAttention, continuous batching, prefix caching, много моделей и типов железа, multi-LoRA, сервер с API как у OpenAI | много ручек настройки; значения по умолчанию меняются между версиями |
+    | **SGLang** | RadixAttention (силён, когда у запросов общие префиксы: агенты, многоходовые диалоги, few-shot), быстрый структурированный вывод, хорошая поддержка больших MoE | экосистема меньше, чем у vLLM |
+    | **TensorRT-LLM** | собственный движок NVIDIA; часто самая высокая пиковая скорость на GPU NVIDIA, ядра fp8/fp4 | только NVIDIA; больше работы по сборке и эксплуатации |
+    | **llama.cpp / Ollama** | CPU, Apple Silicon, игровые GPU; квантизованные файлы GGUF; легко запустить локально | сделаны для одного или нескольких пользователей, а не для высокой нагрузки |
+
+    </div>
+
+    **Как выбрать GPU.** Пройдитесь по четырём числам:
+
+    1. **Объём памяти:** влезут ли веса плюс достаточно KV cache для вашего целевого batch и контекста?
+    2. **Пропускная способность памяти:** задаёт скорость decode (3,35 TB/s у H100 SXM, 2,04 TB/s у A100 80GB SXM, 1,0 TB/s у RTX 4090, 0,3 TB/s у L4).
+    3. **Вычисления:** задают скорость prefill и тот batch, на котором decode начинает упираться в вычисления.
+    4. **Связь между GPU:** NVLink, если нужен tensor parallel.
+
+    Потом сравнивайте **цену за миллион токенов при вашей цели по задержке**, а не цену за час. Дешёвая L4 — хороший выбор для маленькой модели при небольшом трафике и плохой для модели 70B.
+
+    **Много LoRA-адаптеров на одной GPU.** У вас одна базовая модель и сотни клиентов, у каждого свой дообученный [LoRA](../lora/)-адаптер. Отдельное развёртывание на каждый адаптер тратит GPU впустую. Вместо этого:
+
+    - собирайте в один batch запросы **к разным адаптерам**: матричные умножения базовой модели общие, а каждый запрос добавляет свой маленький $B A x$;
+    - **Punica** предложила ядро (SGMV), которое эффективно применяет много разных адаптеров внутри одного batch;
+    - **S-LoRA** держит все адаптеры в памяти CPU и подгружает активные в память GPU, в один общий пул вместе с KV cache, так что одна GPU может обслуживать тысячи адаптеров;
+    - vLLM и SGLang это поддерживают (в vLLM, например, `enable_lora`, `max_loras`, `max_lora_rank`).
+
+    Цена: немного лишних вычислений на токен, небольшая задержка при первой загрузке адаптера, и ключ prefix cache должен учитывать адаптер.
+
+h.cost: { en: "Cost per token and honest benchmarks", ru: "Цена токена и честные бенчмарки" }
+cost.teaser: { en: "from GPU-hours to dollars per million tokens, and how to measure an engine without fooling yourself", ru: "от GPU-часов к долларам за миллион токенов и как измерить движок, не обманывая себя" }
+cost.body:
+  en: |
+    Every optimisation ends up as one number for the business: dollars per million tokens at the promised latency.
+
+    **The formula:**
+
+    $$
+    \text{cost per 1M tokens} = \frac{\text{price per GPU-hour} \times n_\text{GPU}}{\text{tokens/s} \times 3600} \times 10^6
+    $$
+
+    In words: what you pay per hour, divided by how many tokens you produce per hour, scaled to a million.
+
+    **Worked example** (made-up prices and throughputs; use your own):
+
+    - 8B model on one H100 at \$3 per hour. Measured at your latency target: 2,500 output tokens/s.
+    - Tokens per hour: 2,500 × 3,600 = 9 million. Cost: \$3 ÷ 9 ≈ **\$0.33 per million output tokens**.
+    - The same GPU at 30% average load (quiet nights, traffic peaks) produces only 2.7 million tokens per hour of paid time: about **\$1.11 per million**. Utilisation matters as much as kernels.
+    - 70B on 4 × H100 with TP = 4, \$12 per hour, measured 3,000 tokens/s → 10.8 million per hour → **≈ \$1.11 per million**.
+
+    **Input tokens are cheaper than output tokens.** Prefill handles thousands of tokens per step and is compute-bound. Decode makes one token per sequence per step. That is why API prices list input tokens lower, and cached input lower still.
+
+    **Where the money is saved**, roughly in order of effort: continuous batching and paging (engine defaults), prefix caching for shared prompts, fp8 weights and KV, the right GPU for the model size, autoscaling to real traffic, then speculative decoding and disaggregation for latency-critical traffic.
+
+    **How to benchmark honestly:**
+
+    1. **Realistic traffic.** Input and output lengths sampled from your logs, not a fixed 128-in / 128-out. Requests arrive at a set rate (for example, random Poisson arrivals), not all at time zero.
+    2. **Sweep the load.** Raise the request rate step by step and plot latency against throughput. The useful number is the knee before latency explodes.
+    3. **Measure percentiles:** p50 and p99 of TTFT, TPOT (or ITL) and end-to-end latency, plus output tokens/s.
+    4. **Report goodput:** the highest request rate at which, say, 99% of requests meet TTFT < 1 s and TPOT < 50 ms.
+    5. **Same conditions for every engine:** same model weights and precision, same sampling settings, fixed output lengths if needed (ignore the end-of-sequence token), warm-up first. Shared prefixes only if your traffic has them, because prefix caching changes results a lot.
+    6. **Check quality too.** A faster setup with fp8 or speculative decoding must give the same quality on your evals.
+
+    Tools: the benchmark scripts that ship with vLLM and SGLang, and NVIDIA's GenAI-Perf. Use them as a starting point, then replay your own traffic.
+  ru: |
+    Любая оптимизация в итоге превращается для бизнеса в одно число: доллары за миллион токенов при обещанной задержке.
+
+    **Формула:**
+
+    $$
+    \text{cost per 1M tokens} = \frac{\text{price per GPU-hour} \times n_\text{GPU}}{\text{tokens/s} \times 3600} \times 10^6
+    $$
+
+    Словами: сколько вы платите в час, делённое на то, сколько токенов вы выдаёте в час, в пересчёте на миллион.
+
+    **Пример** (цены и пропускная способность условные; подставьте свои):
+
+    - Модель 8B на одной H100 за \$3 в час. Измерено при вашей цели по задержке: 2 500 выходных токенов/с.
+    - Токенов в час: 2 500 × 3 600 = 9 миллионов. Цена: \$3 ÷ 9 ≈ **\$0,33 за миллион выходных токенов**.
+    - Та же GPU при средней загрузке 30% (тихие ночи, пики трафика) выдаёт только 2,7 миллиона токенов за оплаченный час: около **\$1,11 за миллион**. Загрузка важна не меньше ядер.
+    - 70B на 4 × H100 с TP = 4, \$12 в час, измерено 3 000 токенов/с → 10,8 миллиона в час → **≈ \$1,11 за миллион**.
+
+    **Входные токены дешевле выходных.** Prefill обрабатывает тысячи токенов за шаг и упирается в вычисления. Decode даёт один токен на последовательность за шаг. Поэтому в прайсах API входные токены дешевле, а закэшированные входные — ещё дешевле.
+
+    **Где экономятся деньги**, примерно по возрастанию усилий: continuous batching и paging (стандарт в движках), prefix caching для общих промптов, веса и KV в fp8, правильная GPU под размер модели, автомасштабирование под реальный трафик, затем speculative decoding и разделение prefill/decode для трафика, где критична задержка.
+
+    **Как честно мерить:**
+
+    1. **Реалистичный трафик.** Длины входа и выхода берутся из ваших логов, а не фиксированные 128 на входе / 128 на выходе. Запросы приходят с заданной частотой (например, случайные пуассоновские приходы), а не все в нулевой момент.
+    2. **Прогон по нагрузке.** Поднимайте частоту запросов шаг за шагом и стройте задержку против пропускной способности. Полезное число — излом перед тем, как задержка взлетает.
+    3. **Меряйте перцентили:** p50 и p99 для TTFT, TPOT (или ITL) и полной задержки, плюс выходные токены/с.
+    4. **Показывайте goodput:** максимальная частота запросов, при которой, скажем, 99% запросов укладываются в TTFT < 1 с и TPOT < 50 мс.
+    5. **Одинаковые условия для всех движков:** те же веса и точность, те же настройки сэмплирования, при необходимости фиксированная длина ответа (игнорировать токен конца последовательности), сначала прогрев. Общие префиксы — только если они есть в вашем трафике: prefix caching сильно меняет результат.
+    6. **Проверяйте и качество.** Более быстрая настройка с fp8 или speculative decoding должна давать то же качество на ваших evals.
+
+    Инструменты: скрипты бенчмарков, которые идут вместе с vLLM и SGLang, и GenAI-Perf от NVIDIA. Начните с них, потом прогоните свой собственный трафик.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Decode is slow because of the matrix-multiplication FLOPs." At small batch, decode waits on reading the weights and the cache; the compute units are mostly idle.
+    - "A bigger batch makes everything better." It raises total throughput almost for free while decode is memory-bound, but each user's TPOT grows and queueing raises TTFT, so you push it only up to the latency target.
+    - "FlashAttention is an approximation that cuts FLOPs." It is exact and does the same FLOPs; it saves memory traffic and the $O(n^2)$ score matrix.
+    - "PagedAttention makes the attention kernel faster." Paging removes wasted KV memory so more requests fit; the speed-up comes from the bigger batch.
+    - "`nvidia-smi` shows the GPU full, so it is saturated." The memory number includes the caching allocator and a pre-allocated KV pool, and the utilisation number only says some kernel was running; judge by tokens/s, MBU and MFU.
+    - "Int4 weights always make serving faster." They help most at small batch; at large batch the step can become compute-bound, and dequantisation costs extra maths.
+    - "Tensor parallelism is free speed." Every layer needs all-reduces; without NVLink it can be slower, and for a model that fits on one GPU replicas usually give more throughput per GPU.
+  ru: |
+    - «Decode медленный из-за FLOPs матричных умножений». При маленьком batch decode ждёт чтения весов и кэша; вычислительные блоки в основном простаивают.
+    - «Больший batch улучшает всё». Он почти бесплатно поднимает общую пропускную способность, пока decode упирается в память, но TPOT каждого пользователя растёт, а очередь увеличивает TTFT, поэтому batch поднимают только до цели по задержке.
+    - «FlashAttention — приближение, которое сокращает FLOPs». Он точный и делает те же FLOPs; экономит он обмен с памятью и матрицу оценок $O(n^2)$.
+    - «PagedAttention ускоряет ядро attention». Paging убирает потери памяти под KV, и одновременно влезает больше запросов; ускорение даёт больший batch.
+    - «`nvidia-smi` показывает, что GPU заполнена, значит, она загружена». Число памяти включает кэширующий аллокатор и заранее выделенный пул KV, а процент загрузки говорит только, что какое-то ядро работало; судите по токенам/с, MBU и MFU.
+    - «Веса в int4 всегда ускоряют сервинг». Больше всего они помогают при маленьком batch; при большом шаг может упереться в вычисления, а распаковка весов стоит лишней математики.
+    - «Tensor parallelism — бесплатная скорость». Каждому слою нужны all-reduce; без NVLink это может быть медленнее, а для модели, которая влезает на одну GPU, реплики обычно дают больше пропускной способности на GPU.
