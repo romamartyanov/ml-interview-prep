@@ -1,0 +1,678 @@
+# Text of the DiT and flow matching concept page. Page structure: src/content/concepts/gen/dit-flow-matching.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Modern image and video generation: DiT and flow matching", ru: "Современная генерация картинок и видео: DiT и flow matching" }
+summary:
+  en: "How today's image and video generators work: a transformer over latent patches (DiT, MM-DiT) trained with flow matching on straight noise-to-data paths, how video adds a time axis, and what made them faster and cheaper."
+  ru: "Как устроены современные генераторы картинок и видео: трансформер над патчами латента (DiT, MM-DiT), обученный flow matching на прямых путях от шума к данным; что добавляет видео с осью времени и что сделало их быстрее и дешевле."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Modern generators such as Stable Diffusion 3, FLUX.1, HunyuanVideo and Wan keep the recipe of [diffusion](../diffusion/): start from random noise in a compressed latent space, remove the noise step by step, follow a text prompt, decode with a VAE. Two parts were replaced.
+
+    - **The network: U-Net → transformer (DiT).** Cut the latent into small patches, like a [ViT](../../cv/vit-patching/) cuts an image. Each patch is a token. A plain transformer processes the tokens. The noise level and the prompt steer every block.
+    - **The training target: noise → velocity (flow matching).** Draw a straight line from a clean latent to a noise sample. The network learns the direction and speed of travel along that line: the **velocity**. To generate, start at noise and follow the predicted velocity back to data, in a few big steps.
+
+    An everyday picture: a GPS that shows an arrow at every point of the map. Flow matching trains the arrows. If the roads are straight, a few long moves get you home. If they curve, you need many short moves.
+
+    **Video** is the same machine with a time axis. A 3D VAE compresses space *and* time. Small blocks of the video volume (spacetime patches) become tokens. The hard part is the number of tokens: a 5-second 720p clip can be over 100,000 tokens, and attention cost grows with the square of that number.
+
+    Why the field moved: transformers get better in a predictable way as you add compute, and they reuse all the LLM tooling. Flow matching has a simpler objective and paths that are easier to follow in few steps. Most of the "faster and cheaper" story is about fewer steps, fewer tokens, and cheaper steps.
+  ru: |
+    Современные генераторы — Stable Diffusion 3, FLUX.1, HunyuanVideo, Wan — сохраняют рецепт [диффузии](../diffusion/): начать со случайного шума в сжатом латентном пространстве, шаг за шагом убирать шум, следовать текстовому промпту, раскодировать VAE. Заменили две части.
+
+    - **Сеть: U-Net → трансформер (DiT).** Латент режут на маленькие патчи, как [ViT](../../cv/vit-patching/) режет картинку. Каждый патч — токен. Обычный трансформер обрабатывает токены. Уровень шума и промпт управляют каждым блоком.
+    - **Цель обучения: шум → скорость (flow matching).** Проводим прямую линию от чистого латента к сэмплу шума. Сеть учит направление и скорость движения по этой линии — **скорость (velocity)**. Чтобы сгенерировать, стартуем из шума и идём по предсказанной скорости обратно к данным, несколькими большими шагами.
+
+    Бытовая картинка: навигатор, который в каждой точке карты рисует стрелку. Flow matching обучает стрелки. Если дороги прямые, хватит нескольких длинных переходов. Если дороги петляют, нужно много коротких.
+
+    **Видео** — та же машина с осью времени. 3D VAE сжимает и пространство, *и* время. Маленькие кубики видео (spacetime patches) становятся токенами. Сложность — в числе токенов: 5-секундный ролик 720p может дать больше 100 000 токенов, а стоимость attention растёт как квадрат этого числа.
+
+    Почему область сменила подход: трансформеры предсказуемо улучшаются при росте вычислений и используют весь инструментарий LLM. У flow matching проще цель обучения, а пути легче проходить за несколько шагов. Почти вся история «быстрее и дешевле» — это меньше шагов, меньше токенов и дешевле каждый шаг.
+
+h.see: { en: "See it: paths from noise to data", ru: "Посмотреть: пути от шума к данным" }
+see.body:
+  en: |
+    Each panel starts 18 noise points and follows the exact velocity field to the data with a few Euler steps. Move the step slider. With few steps, the sampler cuts corners where the paths bend; where paths are straight, big steps stay accurate. The panel also shows a less famous fact: the paths the sampler follows are *not* perfectly straight even in rectified flow. Reflow fixes that.
+  ru: |
+    Каждая панель запускает 18 точек шума и ведёт их по точному полю скоростей к данным несколькими шагами Эйлера. Двигайте ползунок шагов. При малом числе шагов сэмплер «срезает углы» там, где пути изгибаются; на прямых путях большие шаги остаются точными. Панель показывает и менее известный факт: пути, по которым идёт сэмплер, *не* идеально прямые даже в rectified flow. Это исправляет reflow.
+
+h.dit: { en: "DiT: a transformer instead of the U-Net", ru: "DiT: трансформер вместо U-Net" }
+dit.body:
+  en: |
+    **DiT** (Diffusion Transformer, Peebles & Xie, 2023) asked a simple question: does diffusion need the U-Net? They replaced it with a plain ViT-style transformer and kept everything else of latent diffusion.
+
+    **Step 1: patchify the latent.** A 256 × 256 image goes through the Stable Diffusion VAE and becomes a 32 × 32 × 4 latent. Cut it into $p \times p$ patches. With $p = 2$ that is 16 × 16 = **256 tokens**, each made of 2 × 2 × 4 = 16 numbers. A linear layer maps each token to width $d$ and position embeddings are added, exactly as in a [ViT](../../cv/vit-patching/).
+
+    **Step 2: transformer blocks** (self-attention + MLP), $N$ times. DiT-XL has 28 blocks of width 1152.
+
+    **Step 3: unpatchify.** A final linear layer maps every token back to $p \times p \times C$ numbers, and they are put back in place. The output has the same shape as the input latent: the predicted noise (later: the velocity).
+
+    **How the noise level and the condition get in: adaLN-Zero.** The network must know *which* noise level it sees ($t$) and *what* to draw (a class in DiT, text later). DiT turns $t$ and the class into one vector $c$. A small MLP maps $c$ to six vectors per block: a scale $\gamma$, a shift $\beta$ and a gate $\alpha$, for the attention part and for the MLP part:
+
+    $$
+    x \leftarrow x + \alpha_1 \odot \mathrm{Attn}\big(\mathrm{LN}(x) \odot (1 + \gamma_1) + \beta_1\big), \qquad
+    x \leftarrow x + \alpha_2 \odot \mathrm{MLP}\big(\mathrm{LN}(x) \odot (1 + \gamma_2) + \beta_2\big)
+    $$
+
+    In words: the condition decides how each block rescales and shifts its normalised input (that is *adaptive LayerNorm*, adaLN), and how much of the block's output to add. **"Zero"**: the MLP that outputs $\alpha$ is initialised to zero. So at the start every block adds nothing: the whole network starts as the identity. This makes deep models train stably, the same idea as zero-initialising the last layer of a residual branch.
+
+    DiT compared four ways to add the condition: extra tokens in the sequence ("in-context"), cross-attention, adaLN and adaLN-Zero. **adaLN-Zero gave the best FID** and costs little compute.
+
+    **Why transformers won: predictable scaling.** DiT measured model compute in Gflops per forward pass. More Gflops, from a deeper or wider model *or* from more tokens (smaller patches), gave lower (better) FID, with a strong correlation. Their largest model, DiT-XL/2 (675M parameters, 118.6 Gflops at 256 × 256), reached **FID 2.27** on class-conditional ImageNet 256 × 256 with guidance, the best result at the time. Other reasons:
+
+    - One simple block repeated. Easy to scale, easy to optimise.
+    - All the LLM tooling works: FlashAttention, tensor and sequence parallelism, fused kernels, quantization.
+    - Tokens are a natural interface: text, image and video tokens can share one sequence.
+    - Variable size is easy: more patches for a bigger image or a longer video.
+
+    **Patch size is a dial.** Halving $p$ gives 4 times more tokens: more compute and better quality. At 256 × 256, $p = 8, 4, 2$ give 16, 64 and 256 tokens.
+  ru: |
+    **DiT** (Diffusion Transformer, Peebles & Xie, 2023) задал простой вопрос: нужна ли диффузии U-Net? Её заменили обычным трансформером в стиле ViT, а всё остальное от латентной диффузии оставили.
+
+    **Шаг 1: patchify латента.** Картинка 256 × 256 проходит через VAE от Stable Diffusion и становится латентом 32 × 32 × 4. Режем его на патчи $p \times p$. При $p = 2$ получается 16 × 16 = **256 токенов**, в каждом 2 × 2 × 4 = 16 чисел. Линейный слой переводит каждый токен в ширину $d$, добавляются position embeddings — ровно как в [ViT](../../cv/vit-patching/).
+
+    **Шаг 2: блоки трансформера** (self-attention + MLP), $N$ раз. У DiT-XL 28 блоков ширины 1152.
+
+    **Шаг 3: unpatchify.** Последний линейный слой переводит каждый токен обратно в $p \times p \times C$ чисел, их ставят на место. Выход той же формы, что и входной латент: предсказанный шум (позже — скорость).
+
+    **Как в сеть попадают уровень шума и условие: adaLN-Zero.** Сеть должна знать, *какой* уровень шума она видит ($t$), и *что* рисовать (класс в DiT, позже — текст). DiT превращает $t$ и класс в один вектор $c$. Маленький MLP переводит $c$ в шесть векторов на блок: масштаб $\gamma$, сдвиг $\beta$ и «заслонку» (gate) $\alpha$ — для части attention и для части MLP:
+
+    $$
+    x \leftarrow x + \alpha_1 \odot \mathrm{Attn}\big(\mathrm{LN}(x) \odot (1 + \gamma_1) + \beta_1\big), \qquad
+    x \leftarrow x + \alpha_2 \odot \mathrm{MLP}\big(\mathrm{LN}(x) \odot (1 + \gamma_2) + \beta_2\big)
+    $$
+
+    Словами: условие решает, как каждый блок масштабирует и сдвигает свой нормализованный вход (это *адаптивная LayerNorm*, adaLN), и сколько выхода блока добавить. **«Zero»**: MLP, который выдаёт $\alpha$, инициализирован нулями. Поэтому в начале каждый блок ничего не добавляет, и вся сеть стартует как тождественное отображение. Так глубокие модели обучаются стабильно — та же идея, что инициализация нулём последнего слоя residual-ветки.
+
+    DiT сравнил четыре способа подать условие: дополнительные токены в последовательности («in-context»), cross-attention, adaLN и adaLN-Zero. **У adaLN-Zero лучший FID**, и стоит он мало вычислений.
+
+    **Почему победили трансформеры: предсказуемое масштабирование.** DiT мерил вычисления модели в Gflops на один прямой проход. Больше Gflops — за счёт более глубокой или широкой модели *или* за счёт большего числа токенов (меньших патчей) — давало ниже (лучше) FID, с сильной корреляцией. Самая большая модель, DiT-XL/2 (675M параметров, 118,6 Gflops при 256 × 256), достигла **FID 2,27** на ImageNet 256 × 256 с условием на класс и с guidance — лучший результат на тот момент. Другие причины:
+
+    - Один простой блок, повторённый много раз. Легко масштабировать и оптимизировать.
+    - Работает весь инструментарий LLM: FlashAttention, tensor и sequence parallelism, fused kernels, квантизация.
+    - Токены — естественный интерфейс: токены текста, картинки и видео могут жить в одной последовательности.
+    - Разный размер входа — не проблема: больше патчей для большей картинки или длинного видео.
+
+    **Размер патча — это ручка.** Уменьшили $p$ вдвое — токенов в 4 раза больше: больше вычислений и лучше качество. При 256 × 256 значения $p = 8, 4, 2$ дают 16, 64 и 256 токенов.
+
+h.text: { en: "Text conditioning: cross-attention and MM-DiT", ru: "Условие на текст: cross-attention и MM-DiT" }
+text.body:
+  en: |
+    A class label fits in one vector. A prompt is a sequence of text tokens from a text encoder (CLIP, T5, or an LLM). There are two common ways to bring it in:
+
+    - **Cross-attention** (as in the Stable Diffusion U-Net and in Wan): image tokens are queries, text tokens are keys and values. Text flows into the image, never back. The pooled text vector and $t$ still go through adaLN. See [cross-attention](../../llm/self-attention/).
+    - **Joint attention, MM-DiT** (Stable Diffusion 3, Esser et al., 2024). Put text tokens and image tokens in **one sequence** and run ordinary self-attention over all of them. Each modality keeps **its own weights**: separate QKV projections, MLPs and adaLN modulation for text and for image. Only the attention step is shared. So text tokens are updated by the image too, layer after layer.
+
+    Why MM-DiT: the text representation can adapt to the image being made, and the SD3 paper found this design better than cross-attention-style variants in its comparisons. The cost: attention now runs over image + text tokens, and the text side has its own full set of weights.
+
+    Real models mix both ideas. **FLUX.1** has 19 "double-stream" blocks (MM-DiT style, separate weights) followed by 38 "single-stream" blocks where text and image tokens share one set of weights. **HunyuanVideo** uses the same "dual-stream, then single-stream" layout with full attention. **Wan** keeps cross-attention to the text, and the LTX-Video paper says cross-attention worked better than MM-DiT in their setup. So neither design wins everywhere. All of them use adaLN-style modulation for the timestep.
+
+    **Text encoders matter a lot.** SD3 uses two CLIP encoders and T5-XXL (4.7B parameters, a large share of the memory). HunyuanVideo uses a decoder-only multimodal LLM. A stronger text encoder is one of the main reasons newer models follow long prompts and can write text in images.
+  ru: |
+    Метка класса помещается в один вектор. Промпт — это последовательность текстовых токенов из текстового энкодера (CLIP, T5 или LLM). Есть два распространённых способа его подать:
+
+    - **Cross-attention** (как в U-Net Stable Diffusion и в Wan): токены картинки — queries, токены текста — keys и values. Текст втекает в картинку, но не наоборот. Сжатый (pooled) вектор текста и $t$ всё равно идут через adaLN. См. [cross-attention](../../llm/self-attention/).
+    - **Совместный attention, MM-DiT** (Stable Diffusion 3, Esser et al., 2024). Токены текста и картинки кладут в **одну последовательность** и запускают обычный self-attention по всем. При этом у каждой модальности **свои веса**: отдельные проекции QKV, MLP и модуляция adaLN для текста и для картинки. Общий только шаг attention. Поэтому токены текста тоже обновляются под влиянием картинки, слой за слоем.
+
+    Зачем MM-DiT: представление текста может подстраиваться под картинку, которая рисуется, и в статье SD3 этот вариант оказался лучше вариантов в духе cross-attention. Цена: attention теперь идёт по токенам картинки + текста, а у текстовой стороны свой полный набор весов.
+
+    Настоящие модели смешивают обе идеи. У **FLUX.1** 19 блоков «double-stream» (в стиле MM-DiT, раздельные веса), за ними 38 блоков «single-stream», где токены текста и картинки используют общие веса. **HunyuanVideo** использует ту же схему «сначала dual-stream, потом single-stream» с полным attention. **Wan** оставляет cross-attention к тексту, а в статье LTX-Video пишут, что cross-attention у них работал лучше MM-DiT. Значит, ни один вариант не выигрывает везде. У всех шаг по времени подаётся модуляцией в стиле adaLN.
+
+    **Текстовый энкодер очень важен.** SD3 использует два энкодера CLIP и T5-XXL (4,7B параметров — большая доля памяти). HunyuanVideo использует мультимодальную LLM только с декодером (decoder-only). Более сильный текстовый энкодер — одна из главных причин, почему новые модели следуют длинным промптам и умеют писать текст на картинках.
+
+h.fm: { en: "Flow matching in plain words", ru: "Flow matching простыми словами" }
+fm.body:
+  en: |
+    **The convention first.** Papers disagree on which end is noise. This page uses the Stable Diffusion 3 convention: **$t = 0$ is data, $t = 1$ is noise.** Lipman et al., Liu et al. and Wan use the opposite ($t = 0$ noise, $t = 1$ data), so their velocity has the opposite sign. Always check before you copy code.
+
+    **The straight path.** Take a clean latent $x_0$ and a noise sample $\varepsilon \sim \mathcal{N}(0, I)$. Mix them linearly:
+
+    $$
+    x_t = (1 - t)\, x_0 + t\, \varepsilon, \qquad t \in [0, 1]
+    $$
+
+    In words: at $t = 0$ you have the image, at $t = 1$ pure noise, and in between a straight line. At $t = 0.25$ it is 75% image and 25% noise.
+
+    **The target: velocity.** How fast does $x_t$ move as $t$ grows? Take the derivative:
+
+    $$
+    v = \frac{dx_t}{dt} = \varepsilon - x_0
+    $$
+
+    In words: the velocity points from the image to the noise, and it is **the same at every $t$**, because the path is a straight line. This method is called **rectified flow** (Liu et al., 2022). **Flow matching** (Lipman et al., 2022) is the general framework: any path between noise and data, with the network trained to match its velocity. The straight path is their "optimal transport" case.
+
+    **Training** is regression. Pick a random image, a random noise, a random $t$; build $x_t$; ask the network $v_\theta(x_t, t, \text{prompt})$ for the velocity; take the squared error:
+
+    $$
+    \mathcal{L} = \mathbb{E}_{x_0, \varepsilon, t}\, \big\| v_\theta(x_t, t) - (\varepsilon - x_0) \big\|^2
+    $$
+
+    **Sampling** solves an ordinary differential equation (ODE) backwards in time, from noise to data. Start with $x_1 = \varepsilon$. Pick times $1 = t_0 > t_1 > \dots > t_n = 0$. Each **Euler step** moves along the predicted velocity:
+
+    $$
+    x_{t_{i+1}} = x_{t_i} + (t_{i+1} - t_i)\, v_\theta(x_{t_i}, t_i)
+    $$
+
+    The step $t_{i+1} - t_i$ is negative, so you move *against* the velocity, back towards data. Example: with 4 equal steps the times are 1, 0.75, 0.5, 0.25, 0, and each step subtracts 0.25 × the predicted velocity.
+
+    **Why one network output is enough.** From $x_t$ and the predicted velocity you can get everything else: $\hat x_0 = x_t - t\,\hat v$ and $\hat\varepsilon = x_t + (1 - t)\,\hat v$. Check: $x_t - t(\varepsilon - x_0) = x_0$.
+
+    **Is the sampler path straight?** Not exactly. The network sees only $x_t$, not the pair it came from. Many (image, noise) pairs pass through the same point, so the network learns the **average** velocity of all of them. Where the data has several clusters, the averaged paths bend (see the panel above: the first flow sends everything towards the data mean, then splits). **Reflow** fixes this: generate (noise, image) pairs with the trained model, then train again on those pairs. These pairs are already matched by the model, so their straight lines barely cross, and the new paths are nearly straight.
+
+    **How it relates to diffusion.** Write any path as $x_t = a_t\, x_0 + b_t\, \varepsilon$. Diffusion (DDPM) uses $a_t = \sqrt{\bar\alpha_t}$, $b_t = \sqrt{1 - \bar\alpha_t}$ with $a_t^2 + b_t^2 = 1$: the mix moves along a **curve**. Rectified flow uses $a_t = 1 - t$, $b_t = t$: a **straight line**. The rest is shared: the network can be trained on the same data, can predict $\varepsilon$, $x_0$ or $v$ (they convert into each other), and samplers and guidance work the same way. So flow matching is not a new kind of model. It is diffusion with a different path, a different target and a different weighting of noise levels.
+
+    **Why it became the default.**
+
+    - **Simpler objective.** No noise schedule tables, no $\bar\alpha$; one line of code builds $x_t$.
+    - **Straighter paths, fewer steps.** Euler steps along straight lines make small errors. The SD3 paper compared 61 formulations: rectified flow with a good timestep sampling (next section) ranked best overall and lost least quality when the step count was reduced. Plain rectified flow with uniform $t$ was *not* better than standard diffusion at 5 steps. The details matter.
+    - **Same machinery.** Everything from diffusion carries over: latents, CFG, distillation, LoRA.
+
+    **Who uses it** (from the papers and model cards): **Stable Diffusion 3** and **FLUX.1** are rectified-flow transformers ("FLUX.1 [dev] is a 12 billion parameter rectified flow transformer"). **HunyuanVideo**, **Wan** and **LTX-Video** are trained with flow matching / rectified flow. Not every modern model does: **CogVideoX** uses v-prediction diffusion with a zero-terminal-SNR schedule.
+  ru: |
+    **Сначала соглашение.** Статьи расходятся в том, на каком конце шум. На этой странице соглашение Stable Diffusion 3: **$t = 0$ — данные, $t = 1$ — шум.** У Lipman et al., Liu et al. и Wan наоборот ($t = 0$ — шум, $t = 1$ — данные), поэтому их скорость с противоположным знаком. Всегда проверяйте это, прежде чем копировать код.
+
+    **Прямой путь.** Возьмём чистый латент $x_0$ и сэмпл шума $\varepsilon \sim \mathcal{N}(0, I)$. Смешаем их линейно:
+
+    $$
+    x_t = (1 - t)\, x_0 + t\, \varepsilon, \qquad t \in [0, 1]
+    $$
+
+    Словами: при $t = 0$ — картинка, при $t = 1$ — чистый шум, а между ними — прямая линия. При $t = 0.25$ это 75% картинки и 25% шума.
+
+    **Цель: скорость.** Как быстро меняется $x_t$ с ростом $t$? Берём производную:
+
+    $$
+    v = \frac{dx_t}{dt} = \varepsilon - x_0
+    $$
+
+    Словами: скорость направлена от картинки к шуму и **одинакова при любом $t$**, потому что путь — прямая. Этот метод называется **rectified flow** (Liu et al., 2022). **Flow matching** (Lipman et al., 2022) — общая рамка: любой путь между шумом и данными, а сеть учат совпадать с его скоростью. Прямой путь — их случай «оптимального транспорта» (optimal transport).
+
+    **Обучение** — это регрессия. Берём случайную картинку, случайный шум, случайный $t$; строим $x_t$; спрашиваем у сети $v_\theta(x_t, t, \text{prompt})$ скорость; считаем квадрат ошибки:
+
+    $$
+    \mathcal{L} = \mathbb{E}_{x_0, \varepsilon, t}\, \big\| v_\theta(x_t, t) - (\varepsilon - x_0) \big\|^2
+    $$
+
+    **Генерация (sampling)** решает обыкновенное дифференциальное уравнение (ODE) назад во времени, от шума к данным. Стартуем с $x_1 = \varepsilon$. Выбираем моменты $1 = t_0 > t_1 > \dots > t_n = 0$. Каждый **шаг Эйлера** идёт по предсказанной скорости:
+
+    $$
+    x_{t_{i+1}} = x_{t_i} + (t_{i+1} - t_i)\, v_\theta(x_{t_i}, t_i)
+    $$
+
+    Шаг $t_{i+1} - t_i$ отрицательный, поэтому мы движемся *против* скорости — обратно к данным. Пример: при 4 равных шагах моменты такие: 1; 0,75; 0,5; 0,25; 0, и каждый шаг вычитает 0,25 × предсказанную скорость.
+
+    **Почему хватает одного выхода сети.** Из $x_t$ и предсказанной скорости получается всё остальное: $\hat x_0 = x_t - t\,\hat v$ и $\hat\varepsilon = x_t + (1 - t)\,\hat v$. Проверка: $x_t - t(\varepsilon - x_0) = x_0$.
+
+    **Прямой ли путь у сэмплера?** Не совсем. Сеть видит только $x_t$, а не пару, из которой он получен. Через одну и ту же точку проходит много пар (картинка, шум), поэтому сеть учит **среднюю** скорость по всем. Там, где у данных несколько кластеров, усреднённые пути изгибаются (см. панель выше: первый поток сначала ведёт всё к среднему данных, потом расходится). Это исправляет **reflow**: сгенерировать обученной моделью пары (шум, картинка) и заново обучить на этих парах. Эти пары уже сопоставлены моделью, поэтому их прямые почти не пересекаются, и новые пути становятся почти прямыми.
+
+    **Связь с диффузией.** Запишем любой путь как $x_t = a_t\, x_0 + b_t\, \varepsilon$. Диффузия (DDPM) использует $a_t = \sqrt{\bar\alpha_t}$, $b_t = \sqrt{1 - \bar\alpha_t}$, где $a_t^2 + b_t^2 = 1$: смесь движется по **кривой**. Rectified flow использует $a_t = 1 - t$, $b_t = t$: **прямая**. Остальное общее: сеть учится на тех же данных, может предсказывать $\varepsilon$, $x_0$ или $v$ (они переводятся друг в друга), сэмплеры и guidance работают так же. То есть flow matching — не новый вид модели. Это диффузия с другим путём, другой целью и другим взвешиванием уровней шума.
+
+    **Почему это стало стандартом.**
+
+    - **Проще цель.** Нет таблиц расписания шума, нет $\bar\alpha$; $x_t$ строится одной строкой кода.
+    - **Прямее пути — меньше шагов.** Шаги Эйлера по прямым дают маленькую ошибку. В статье SD3 сравнили 61 вариант постановки: rectified flow с хорошим выбором $t$ (следующий раздел) в целом занял первое место и меньше всех терял качество при уменьшении числа шагов. А простой rectified flow с равномерным $t$ на 5 шагах был *не* лучше обычной диффузии. Детали важны.
+    - **Та же машинерия.** Всё из диффузии переносится: латенты, CFG, дистилляция, LoRA.
+
+    **Кто это использует** (по статьям и карточкам моделей): **Stable Diffusion 3** и **FLUX.1** — rectified-flow-трансформеры («FLUX.1 [dev] is a 12 billion parameter rectified flow transformer»). **HunyuanVideo**, **Wan** и **LTX-Video** обучены flow matching / rectified flow. Так делают не все современные модели: **CogVideoX** использует диффузию с v-prediction и расписанием с нулевым SNR в конце (zero terminal SNR).
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    One training step and a sampler, in PyTorch. `model(x_t, t, cond)` is any DiT that returns a tensor shaped like `x_t`.
+
+    ```python
+    import torch
+
+    def fm_train_step(model, x0, cond, opt):
+        # x0: clean latents (B, C, H, W) or video latents (B, C, T, H, W)
+        B = x0.shape[0]
+        t = torch.sigmoid(torch.randn(B, device=x0.device))   # logit-normal(0, 1): more weight on middle t
+        eps = torch.randn_like(x0)
+        tb = t.view(B, *[1] * (x0.dim() - 1))                 # broadcast t over C, (T,) H, W
+        x_t = (1 - tb) * x0 + tb * eps                        # straight path, t = 0 data, t = 1 noise
+        v_target = eps - x0                                   # the same at every t
+        loss = ((model(x_t, t, cond) - v_target) ** 2).mean()
+        opt.zero_grad(); loss.backward(); opt.step()
+        return loss.item()
+
+    @torch.no_grad()
+    def sample(model, shape, cond, n_steps=28, shift=3.0, cfg=None, uncond=None):
+        ts = torch.linspace(1, 0, n_steps + 1)
+        ts = shift * ts / (1 + (shift - 1) * ts)              # resolution shift: spend more steps at high noise
+        x = torch.randn(shape)
+        for i in range(n_steps):
+            t, t_next = ts[i], ts[i + 1]
+            tt = torch.full((shape[0],), float(t))
+            v = model(x, tt, cond)
+            if cfg is not None:                               # classifier-free guidance on the velocity
+                v_u = model(x, tt, uncond)
+                v = v_u + cfg * (v - v_u)
+            x = x + (t_next - t) * v                          # Euler step; t_next < t, so we move towards data
+        return x                                              # then decode with the VAE
+    ```
+
+    Three things to notice:
+
+    - The training step has no schedule tables at all. Compare the DDPM version on the [diffusion](../diffusion/) page.
+    - `t` is a float in [0, 1]. Many codebases feed the network `1000 * t` to reuse diffusion-style timestep embeddings. Mixing the two scales is a classic silent bug.
+    - Guidance is the same formula as in diffusion, just applied to the velocity. With CFG every step costs two network calls.
+  ru: |
+    Один шаг обучения и сэмплер на PyTorch. `model(x_t, t, cond)` — любой DiT, который возвращает тензор той же формы, что `x_t`.
+
+    ```python
+    import torch
+
+    def fm_train_step(model, x0, cond, opt):
+        # x0: чистые латенты (B, C, H, W) или латенты видео (B, C, T, H, W)
+        B = x0.shape[0]
+        t = torch.sigmoid(torch.randn(B, device=x0.device))   # logit-normal(0, 1): больше веса средним t
+        eps = torch.randn_like(x0)
+        tb = t.view(B, *[1] * (x0.dim() - 1))                 # растянуть t на C, (T,) H, W
+        x_t = (1 - tb) * x0 + tb * eps                        # прямой путь, t = 0 данные, t = 1 шум
+        v_target = eps - x0                                   # одинакова при любом t
+        loss = ((model(x_t, t, cond) - v_target) ** 2).mean()
+        opt.zero_grad(); loss.backward(); opt.step()
+        return loss.item()
+
+    @torch.no_grad()
+    def sample(model, shape, cond, n_steps=28, shift=3.0, cfg=None, uncond=None):
+        ts = torch.linspace(1, 0, n_steps + 1)
+        ts = shift * ts / (1 + (shift - 1) * ts)              # сдвиг по разрешению: больше шагов при сильном шуме
+        x = torch.randn(shape)
+        for i in range(n_steps):
+            t, t_next = ts[i], ts[i + 1]
+            tt = torch.full((shape[0],), float(t))
+            v = model(x, tt, cond)
+            if cfg is not None:                               # classifier-free guidance по скорости
+                v_u = model(x, tt, uncond)
+                v = v_u + cfg * (v - v_u)
+            x = x + (t_next - t) * v                          # шаг Эйлера; t_next < t, движемся к данным
+        return x                                              # потом раскодировать VAE
+    ```
+
+    На что обратить внимание:
+
+    - В шаге обучения вообще нет таблиц расписания. Сравните с версией DDPM на странице про [диффузию](../diffusion/).
+    - `t` — число в [0, 1]. Многие кодовые базы подают в сеть `1000 * t`, чтобы переиспользовать timestep embeddings в стиле диффузии. Перепутать эти масштабы — классический тихий баг.
+    - Guidance — та же формула, что в диффузии, только применённая к скорости. С CFG каждый шаг стоит два вызова сети.
+
+h.video: { en: "Video: add a time axis", ru: "Видео: добавляем ось времени" }
+video.body:
+  en: |
+    A video model is an image DiT with one more axis. Four changes:
+
+    **1. A 3D (spatio-temporal) VAE.** Neighbouring frames are almost the same, so the VAE compresses time too. HunyuanVideo, Wan and CogVideoX all compress **4× in time and 8 × 8 in space**. The VAE is *causal* in time: the first frame is encoded alone, and every 4 following frames become one latent frame. So $1 + 4k$ frames become $1 + k$ latent frames. Example: HunyuanVideo's 129 frames become $1 + 128/4 = 33$ latent frames. The first frame being alone also means a single image is just a 1-frame video, so one model can train on images and videos.
+
+    **2. Spacetime patches.** Cut the latent volume into $p_t \times p_h \times p_w$ blocks, usually $1 \times 2 \times 2$, and flatten each block into a token. Positions get 3D RoPE (time, height, width). The Sora report describes the same idea: "spacetime patches which act as transformer tokens".
+
+    **3. The token count explodes.** Worked example, HunyuanVideo at 720 × 1280, 129 frames:
+
+    - VAE: 129 frames → 33 latent frames; 720 × 1280 → 90 × 160 latent.
+    - Patch 1 × 2 × 2: 90 × 160 → 45 × 80 = 3,600 tokens per latent frame.
+    - Total: 33 × 3,600 = **118,800 tokens** for about 5 seconds of video.
+    - A 512 × 512 image has 1,024 tokens. Attention cost grows with $N^2$: $(118{,}800 / 1{,}024)^2 \approx 116^2 \approx 13{,}500$ times more attention work.
+    - The score matrix of one head would have $118{,}800^2 \approx 1.4 \times 10^{10}$ entries, about 28 GB in bf16, per head and per layer. Only FlashAttention-style kernels, which never store it, make this possible.
+
+    **4. Full or factorised attention.**
+
+    - **Factorised (spatial, then temporal)**, used by earlier video models: attention inside each frame (3,600 tokens), then attention across time at each position (33 tokens). Score entries: $33 \times 3{,}600^2 + 3{,}600 \times 33^2 \approx 4.3 \times 10^8$, about **33 times fewer** than full attention.
+    - **Full 3D attention**: every token attends to every token, in space and time. Much more expensive, but it models large motion and keeps objects consistent. HunyuanVideo reports full attention beat divided spatio-temporal attention. CogVideoX found the factorised variant harder to keep consistent for large motion and more prone to collapse. Current open models (HunyuanVideo, Wan, CogVideoX) use full attention.
+
+    **Conditioning.**
+
+    - **Text-to-video (T2V)**: the same text paths as for images: cross-attention (Wan) or joint attention (HunyuanVideo, CogVideoX's "expert" blocks).
+    - **Image-to-video (I2V)**: the model must keep the given image as the first frame. Wan puts the image as frame 1, fills the other frames with zeros, encodes this with the VAE, adds a mask (1 = keep, 0 = generate), and concatenates it to the noisy latent along the channel axis. A CLIP image embedding is also added through cross-attention. Because the input has more channels, the first layer gets a new zero-initialised part, so training starts from the T2V model's behaviour.
+
+    **Open models in one table** (from their papers, model cards and configs):
+
+    <div class="table-wrap">
+
+    | Model | Size | VAE (time × space) | Patch | Training | Text in |
+    |---|---|---|---|---|---|
+    | CogVideoX-5B | 5B | 4 × 8 × 8 | 2 × 2 | v-prediction diffusion | joint attention, expert adaLN per modality |
+    | HunyuanVideo | 13B+ | 4 × 8 × 8, 16 ch. | 1 × 2 × 2 | flow matching | dual-stream → single-stream, MLLM encoder |
+    | Wan 2.1 | 1.3B, 14B | 4 × 8 × 8, 16 ch. | 1 × 2 × 2 | flow matching (rectified flow) | cross-attention, umT5 encoder |
+    | LTX-Video | 1.9B | 8 × 32 × 32, 128 ch. | 1 (in the VAE) | rectified flow | cross-attention |
+
+    </div>
+
+    LTX-Video shows the other extreme: a VAE with 1:192 compression, so only 6,144 tokens for 121 frames at 768 × 512. The paper reports 5 seconds of 24 fps video in 2 seconds on one H100, faster than playback. Its decoder also does the last denoising step, to recover detail the strong compression loses.
+  ru: |
+    Видеомодель — это DiT для картинок с ещё одной осью. Четыре изменения:
+
+    **1. 3D VAE (пространство + время).** Соседние кадры почти одинаковые, поэтому VAE сжимает и время. HunyuanVideo, Wan и CogVideoX сжимают **в 4 раза по времени и в 8 × 8 по пространству**. VAE *каузальный* по времени: первый кадр кодируется отдельно, а каждые следующие 4 кадра становятся одним латентным кадром. Значит, $1 + 4k$ кадров превращаются в $1 + k$ латентных кадров. Пример: 129 кадров HunyuanVideo становятся $1 + 128/4 = 33$ латентными кадрами. Отдельный первый кадр значит ещё и то, что картинка — это просто видео из одного кадра, и одна модель может учиться и на картинках, и на видео.
+
+    **2. Spacetime patches.** Режем латентный объём на блоки $p_t \times p_h \times p_w$, обычно $1 \times 2 \times 2$, и каждый блок вытягиваем в токен. Позиции получают 3D RoPE (время, высота, ширина). Отчёт про Sora описывает ту же идею: «spacetime patches which act as transformer tokens».
+
+    **3. Число токенов взрывается.** Посчитаем для HunyuanVideo при 720 × 1280 и 129 кадрах:
+
+    - VAE: 129 кадров → 33 латентных кадра; 720 × 1280 → латент 90 × 160.
+    - Патч 1 × 2 × 2: 90 × 160 → 45 × 80 = 3 600 токенов на латентный кадр.
+    - Всего: 33 × 3 600 = **118 800 токенов** примерно на 5 секунд видео.
+    - У картинки 512 × 512 — 1 024 токена. Стоимость attention растёт как $N^2$: $(118\,800 / 1\,024)^2 \approx 116^2 \approx 13\,500$ раз больше работы в attention.
+    - Матрица оценок (scores) одной головы содержала бы $118\,800^2 \approx 1{,}4 \times 10^{10}$ элементов — около 28 GB в bf16 на голову и на слой. Это возможно только с ядрами в стиле FlashAttention, которые никогда её не хранят.
+
+    **4. Полный или факторизованный attention.**
+
+    - **Факторизованный (сначала пространство, потом время)** — так делали ранние видеомодели: attention внутри каждого кадра (3 600 токенов), потом attention по времени в каждой позиции (33 токена). Элементов оценок: $33 \times 3\,600^2 + 3\,600 \times 33^2 \approx 4{,}3 \times 10^8$, примерно **в 33 раза меньше**, чем при полном attention.
+    - **Полный 3D attention**: каждый токен смотрит на все токены в пространстве и времени. Намного дороже, но хорошо моделирует сильное движение и сохраняет объекты согласованными. HunyuanVideo сообщает, что полный attention лучше разделённого. CogVideoX обнаружил, что факторизованный вариант хуже держит согласованность при сильном движении и чаще «разваливается» (collapse). Современные открытые модели (HunyuanVideo, Wan, CogVideoX) используют полный attention.
+
+    **Условия.**
+
+    - **Текст → видео (T2V)**: те же пути для текста, что и для картинок: cross-attention (Wan) или совместный attention (HunyuanVideo, «экспертные» блоки CogVideoX).
+    - **Картинка → видео (I2V)**: модель должна сохранить данную картинку как первый кадр. Wan ставит картинку первым кадром, остальные кадры заполняет нулями, кодирует это VAE, добавляет маску (1 — сохранить, 0 — сгенерировать) и приклеивает к зашумлённому латенту по оси каналов. Ещё добавляется эмбеддинг картинки из CLIP через cross-attention. Каналов на входе становится больше, поэтому первый слой получает новую часть, инициализированную нулями, и обучение стартует с поведения T2V-модели.
+
+    **Открытые модели в одной таблице** (по их статьям, карточкам и конфигам):
+
+    <div class="table-wrap">
+
+    | Модель | Размер | VAE (время × пространство) | Патч | Обучение | Как подаётся текст |
+    |---|---|---|---|---|---|
+    | CogVideoX-5B | 5B | 4 × 8 × 8 | 2 × 2 | диффузия с v-prediction | совместный attention, свой expert adaLN на модальность |
+    | HunyuanVideo | 13B+ | 4 × 8 × 8, 16 кан. | 1 × 2 × 2 | flow matching | dual-stream → single-stream, энкодер MLLM |
+    | Wan 2.1 | 1,3B, 14B | 4 × 8 × 8, 16 кан. | 1 × 2 × 2 | flow matching (rectified flow) | cross-attention, энкодер umT5 |
+    | LTX-Video | 1,9B | 8 × 32 × 32, 128 кан. | 1 (внутри VAE) | rectified flow | cross-attention |
+
+    </div>
+
+    LTX-Video показывает другую крайность: VAE со сжатием 1:192, поэтому всего 6 144 токена на 121 кадр 768 × 512. В статье: 5 секунд видео 24 fps за 2 секунды на одной H100 — быстрее, чем проигрывание. Её декодер ещё и делает последний шаг очистки от шума, чтобы вернуть детали, которые теряются при сильном сжатии.
+see.tokens:
+  en: |
+    Try the presets. Watch two numbers: tokens (linear cost) and the attention bar (quadratic cost).
+  ru: |
+    Попробуйте пресеты. Следите за двумя числами: токены (линейная стоимость) и полоска attention (квадратичная стоимость).
+
+h.train: { en: "Training recipe: which t to train on", ru: "Рецепт обучения: на каких t учить" }
+train.teaser: { en: "logit-normal timesteps, the resolution shift, CFG and QK-norm, with numbers", ru: "logit-normal для t, сдвиг по разрешению, CFG и QK-norm — в цифрах" }
+train.body:
+  en: |
+    The loss is simple, so the remaining choices decide quality. They all answer one question: **which noise levels get the most training and the most sampling steps?**
+
+    **Logit-normal timestep sampling (SD3).** Uniform $t$ wastes effort at both ends. Near $t = 0$ the input is almost clean, near $t = 1$ almost pure noise; both tasks are easy. The middle is where the model decides the content. SD3 samples $u \sim \mathcal{N}(m, s^2)$ and sets $t = \mathrm{sigmoid}(u)$.
+
+    - With $m = 0, s = 1$ (the setting that ranked well most consistently in SD3's study), 68% of samples fall in $t \in [0.27, 0.73]$, because $\mathrm{sigmoid}(\pm 1) = 0.73 / 0.27$. Uniform sampling puts only 46% there.
+    - Only about 0.2% of samples have $t > 0.95$ ($u > 2.94$), against 5% with uniform. $m > 0$ moves the weight towards noise, $m < 0$ towards data.
+    - Wan also samples $t$ from a logit-normal distribution.
+
+    **Resolution-dependent shift.** A bigger image has more pixels that carry the same content. Noise is independent per pixel, so averaging neighbours removes it. At the same $t$, a 1024² image is therefore *less* destroyed than a 256² one. The fix is to shift all times towards noise:
+
+    $$
+    t' = \frac{\alpha\, t}{1 + (\alpha - 1)\, t}, \qquad \alpha = \sqrt{m / n}
+    $$
+
+    where $n$ and $m$ are the pixel counts of the base and the new resolution. SD3 used $\alpha = 3.0$ at 1024 × 1024, for training and sampling. Worked numbers with $\alpha = 3$: $t = 0.5 \to 1.5 / 2 = 0.75$; $t = 0.25 \to 0.75 / 1.5 = 0.5$. So a 4-step grid 1, 0.75, 0.5, 0.25 becomes 1, 0.9, 0.75, 0.5: all steps happen at high noise, where the layout is decided, and the last step jumps from 0.5 to 0.
+
+    - **FLUX.1's** reference code computes the shift from the token count: $\mu$ goes linearly from 0.5 at 256 tokens to 1.15 at 4,096 tokens, and $\alpha = e^\mu$. So at 1024² (4,096 tokens) $\alpha = e^{1.15} \approx 3.2$, close to SD3's 3.
+    - **HunyuanVideo** uses much larger shifts for video: 7 at 50 steps, up to 17 with fewer than 20 steps.
+    - **LTX-Video** also shifts its timestep distribution towards noise depending on the token count.
+
+    **CFG with flow models.** Classifier-free guidance works unchanged on the velocity: $v = v_\text{uncond} + w\,(v_\text{cond} - v_\text{uncond})$. Drop the prompt for a share of training samples so the same network learns both. Two calls per step is expensive, so **guidance distillation** trains a student that takes $w$ as an input and does one call: FLUX.1 [dev] is "trained using guidance distillation". See [CFG](../diffusion/) for the basics.
+
+    **Stability at scale.** SD3 found attention logits grow during high-resolution training and break bf16 training. The fix is **QK-normalisation**: RMSNorm on queries and keys before the dot product. Most large DiTs (FLUX.1, HunyuanVideo, Wan) now use QK-norm.
+
+    **What breaks, and how you see it:**
+
+    - **Wrong shift for the resolution.** Too little shift at high resolution: broken composition, duplicated objects, because the big structure is never decided at high noise. Too much: smooth, waxy, low-detail images. Check: a fixed prompt set rendered at each resolution with a sweep of shifts.
+    - **Convention mix-up** ($t = 0$ data vs $t = 0$ noise, or $v = \varepsilon - x_0$ vs $x_0 - \varepsilon$). The loss goes down normally, but samples come out as grey mush or saturated noise. Check: one Euler step on a single training example with the true velocity must return the example exactly.
+    - **Timestep scale mismatch** (`t` in [0, 1] in the loss, `1000 * t` in the embedding, or the other way round). Training looks fine; samples are bad at some noise levels. Check: log the embedding input range in both code paths.
+  ru: |
+    Loss простой, поэтому качество решают остальные выборы. Все они отвечают на один вопрос: **каким уровням шума достаётся больше всего обучения и шагов генерации?**
+
+    **Logit-normal для $t$ (SD3).** Равномерный $t$ тратит усилия на оба края. Около $t = 0$ вход почти чистый, около $t = 1$ — почти чистый шум; обе задачи простые. Именно в середине модель решает, что будет на картинке. SD3 берёт $u \sim \mathcal{N}(m, s^2)$ и ставит $t = \mathrm{sigmoid}(u)$.
+
+    - При $m = 0, s = 1$ (в исследовании SD3 это значение стабильнее всех было среди лучших) 68% сэмплов попадают в $t \in [0.27, 0.73]$, потому что $\mathrm{sigmoid}(\pm 1) = 0.73 / 0.27$. При равномерном выборе туда попадает только 46%.
+    - Только около 0,2% сэмплов имеют $t > 0.95$ ($u > 2.94$), против 5% при равномерном. $m > 0$ сдвигает вес к шуму, $m < 0$ — к данным.
+    - Wan тоже выбирает $t$ из logit-normal распределения.
+
+    **Сдвиг по разрешению.** В большой картинке больше пикселей с тем же содержанием. Шум в каждом пикселе независимый, поэтому усреднение соседей его убирает. Значит, при том же $t$ картинка 1024² разрушена *меньше*, чем 256². Решение — сдвинуть все моменты времени к шуму:
+
+    $$
+    t' = \frac{\alpha\, t}{1 + (\alpha - 1)\, t}, \qquad \alpha = \sqrt{m / n}
+    $$
+
+    где $n$ и $m$ — число пикселей при базовом и новом разрешении. SD3 использовала $\alpha = 3.0$ при 1024 × 1024 — и в обучении, и при генерации. Посчитаем при $\alpha = 3$: $t = 0.5 \to 1.5 / 2 = 0.75$; $t = 0.25 \to 0.75 / 1.5 = 0.5$. Сетка из 4 шагов 1; 0,75; 0,5; 0,25 становится 1; 0,9; 0,75; 0,5: все шаги идут при сильном шуме, где решается композиция, а последний шаг прыгает с 0,5 сразу в 0.
+
+    - Эталонный код **FLUX.1** считает сдвиг по числу токенов: $\mu$ растёт линейно от 0,5 при 256 токенах до 1,15 при 4 096 токенах, а $\alpha = e^\mu$. Значит, при 1024² (4 096 токенов) $\alpha = e^{1.15} \approx 3{,}2$ — близко к 3 у SD3.
+    - **HunyuanVideo** для видео использует гораздо больший сдвиг: 7 при 50 шагах и до 17 при числе шагов меньше 20.
+    - **LTX-Video** тоже сдвигает распределение $t$ к шуму в зависимости от числа токенов.
+
+    **CFG для flow-моделей.** Classifier-free guidance работает без изменений, только по скорости: $v = v_\text{uncond} + w\,(v_\text{cond} - v_\text{uncond})$. На части обучающих сэмплов промпт выбрасывают, чтобы одна сеть училась обоим режимам. Два вызова на шаг — дорого, поэтому **guidance distillation** обучает ученика, который получает $w$ на вход и делает один вызов: FLUX.1 [dev] «trained using guidance distillation». Основы — в разделе про [CFG](../diffusion/).
+
+    **Стабильность на больших масштабах.** В SD3 заметили, что логиты attention растут при обучении на высоком разрешении и ломают обучение в bf16. Решение — **QK-нормализация**: RMSNorm на queries и keys перед скалярным произведением. Большинство больших DiT (FLUX.1, HunyuanVideo, Wan) теперь используют QK-norm.
+
+    **Что ломается и как это увидеть:**
+
+    - **Не тот сдвиг для разрешения.** Слишком маленький сдвиг на высоком разрешении: ломается композиция, объекты дублируются, потому что крупная структура не решается при сильном шуме. Слишком большой: гладкие «восковые» картинки без деталей. Проверка: фиксированный набор промптов на каждом разрешении с перебором сдвигов.
+    - **Перепутано соглашение** ($t = 0$ — данные против $t = 0$ — шум, или $v = \varepsilon - x_0$ против $x_0 - \varepsilon$). Loss падает как обычно, а сэмплы выходят серой кашей или насыщенным шумом. Проверка: один шаг Эйлера с настоящей скоростью на одном обучающем примере должен вернуть этот пример точно.
+    - **Не тот масштаб $t$** (`t` в [0, 1] в loss, а `1000 * t` в эмбеддинге, или наоборот). Обучение выглядит нормально, а сэмплы плохие на части уровней шума. Проверка: залогировать диапазон входа эмбеддинга в обеих ветках кода.
+
+h.fewstep: { en: "From 50 steps to 4: reflow and distillation", ru: "С 50 шагов до 4: reflow и дистилляция" }
+fewstep.teaser: { en: "reflow, InstaFlow, adversarial distillation (LADD), and what you lose", ru: "reflow, InstaFlow, состязательная дистилляция (LADD) и что при этом теряется" }
+fewstep.body:
+  en: |
+    Steps are the biggest cost multiplier, so this is the first lever for speed.
+
+    **Reflow (rectified-flow distillation).** Use the trained model to make pairs: noise $\varepsilon$ → generated sample $\hat x_0$ (with many steps). Train a new model on straight lines between *these* pairs. The pairs are already matched, so the lines barely cross, the averaged velocity stays close to each line, and paths become nearly straight. Liu et al. report "nearly straight flows" that work even with one Euler step. In practice reflow alone loses some quality, so it is followed by distillation.
+
+    - **InstaFlow** (Liu et al., 2023) applied reflow to Stable Diffusion, then distilled to **one step**: FID 13.1 on MS COCO 2014 (30k) at about 0.09 s per image. Training cost: 199 A100 GPU-days.
+
+    **Adversarial distillation.** A discriminator makes few-step outputs sharp instead of blurry averages.
+
+    - **LADD** (Sauer et al., 2024) puts the discriminator in latent space, built on features of a pretrained diffusion model. Applied to SD3 (8B) it gave **SD3-Turbo: 4 steps, no guidance**.
+    - **FLUX.1 [schnell]** was "trained using latent adversarial diffusion distillation" and makes images in **1 to 4 steps**.
+
+    **Other few-step methods** (progressive distillation, consistency models / LCM, ADD) work the same way on flow models; see [step distillation](../diffusion/). Wan's report used LCM-style distillation to get a 4-step model, with a reported 10–20× speed-up.
+
+    **Guidance distillation** (one call instead of two per step) stacks with all of these.
+
+    **What you lose:** some diversity (samples look alike), weaker response to the guidance scale and negative prompts, and LoRAs trained on the base model may not transfer. Measure diversity separately from quality.
+  ru: |
+    Число шагов — самый большой множитель стоимости, поэтому это первый рычаг скорости.
+
+    **Reflow (дистилляция rectified flow).** Обученной моделью делаем пары: шум $\varepsilon$ → сгенерированный сэмпл $\hat x_0$ (за много шагов). Обучаем новую модель на прямых между *этими* парами. Пары уже сопоставлены, поэтому прямые почти не пересекаются, средняя скорость остаётся близкой к каждой прямой, и пути становятся почти прямыми. Liu et al. сообщают о «почти прямых потоках», которые работают даже с одним шагом Эйлера. На практике один reflow немного теряет в качестве, поэтому после него делают дистилляцию.
+
+    - **InstaFlow** (Liu et al., 2023) применил reflow к Stable Diffusion, а потом дистиллировал до **одного шага**: FID 13,1 на MS COCO 2014 (30k) примерно за 0,09 с на картинку. Цена обучения: 199 A100 GPU-дней.
+
+    **Состязательная (adversarial) дистилляция.** Дискриминатор делает выходы с малым числом шагов резкими, а не размытыми средними.
+
+    - **LADD** (Sauer et al., 2024) ставит дискриминатор в латентное пространство, на признаках предобученной диффузионной модели. На SD3 (8B) это дало **SD3-Turbo: 4 шага без guidance**.
+    - **FLUX.1 [schnell]** «trained using latent adversarial diffusion distillation» и делает картинки за **1–4 шага**.
+
+    **Другие методы для малого числа шагов** (progressive distillation, consistency models / LCM, ADD) работают на flow-моделях так же; см. [дистилляцию шагов](../diffusion/). В отчёте Wan дистилляция в стиле LCM дала модель на 4 шага с заявленным ускорением в 10–20 раз.
+
+    **Guidance distillation** (один вызов вместо двух на шаг) складывается со всеми этими методами.
+
+    **Что теряется:** часть разнообразия (сэмплы похожи друг на друга), слабее реакция на силу guidance и негативные промпты, а LoRA, обученные на базовой модели, могут не переноситься. Меряйте разнообразие отдельно от качества.
+
+h.levers: { en: "Training-cost levers", ru: "Рычаги стоимости обучения" }
+levers.teaser: { en: "latent compression, patch size, context parallelism, bucketing, recaptioning", ru: "сжатие латента, размер патча, context parallelism, бакеты, перекапшенинг" }
+levers.body:
+  en: |
+    Training a video model is mostly a fight with sequence length. Every lever below either cuts tokens or spreads them over GPUs.
+
+    **1. Latent compression ratio.** Fewer latent positions = fewer tokens. The typical video VAE is 4 × 8 × 8 with 16 channels. LTX-Video went to 8 × 32 × 32 with 128 channels (1:192 overall) and moved patchify into the VAE: 6,144 tokens instead of tens of thousands. The price: the VAE must reconstruct fine detail from very little, so LTX's decoder does the final denoising step itself. More latent channels make reconstruction easier but generation harder; SD3 chose 16 channels after comparing 4, 8 and 16.
+
+    **2. Patch size.** Patch 2 instead of 1 in each spatial direction gives 4× fewer tokens and up to 16× less attention. DiT showed the other side: smaller patches = more compute = better FID. Patch 1 × 2 × 2 on a 4 × 8 × 8 VAE is the common middle point for video.
+
+    **3. Sequence / context parallelism.** One 720p clip can be 75k–120k tokens: too many activations for one GPU. Split the sequence across GPUs. **Ulysses**-style splits move data with all-to-all so each GPU computes full attention for some heads. **Ring attention** passes K/V blocks around a ring of GPUs. Wan combines both (ring outside, Ulysses inside) with FSDP. HunyuanVideo reports tensor, sequence, context and data parallelism together. The same split is used at inference to cut latency.
+
+    **4. Mixed resolution, aspect ratio and duration.** Patch tokens make variable sizes natural. The Sora report stresses training "on data at its native size" for better framing. In practice: **buckets** of similar size and aspect ratio in each batch (CogVideoX packs videos of different lengths and resolutions into one batch), and **progressive training**: low resolution and short clips first, then higher. HunyuanVideo went from 256 × 256 × 65 frames up to 720 × 1280 × 129; Wan from 256p images through 192p, 480p and 720p video. Most of the steps happen where tokens are cheap.
+
+    **5. Recaptioning with a VLM.** Web captions are short and often wrong. A vision-language model writes long, accurate captions, and the model learns to follow detailed prompts. DALL·E 3 introduced this; SD3 used CogVLM captions mixed 50/50 with the original ones (better GenEval than original captions only); Sora trained a "highly descriptive captioner" and uses GPT to expand short user prompts at inference. HunyuanVideo writes structured captions (description, style, shot type, lighting, camera movement). Keep some original short captions, or the model will not handle short prompts.
+  ru: |
+    Обучение видеомодели — это в основном борьба с длиной последовательности. Каждый рычаг ниже либо сокращает токены, либо распределяет их по GPU.
+
+    **1. Степень сжатия латента.** Меньше латентных позиций — меньше токенов. Типичный видео-VAE — 4 × 8 × 8 с 16 каналами. LTX-Video дошёл до 8 × 32 × 32 со 128 каналами (1:192 в сумме) и перенёс patchify внутрь VAE: 6 144 токена вместо десятков тысяч. Цена: VAE должен восстанавливать мелкие детали из очень малого, поэтому декодер LTX сам делает последний шаг очистки от шума. Больше латентных каналов — легче реконструкция, но труднее генерация; SD3 выбрала 16 каналов после сравнения 4, 8 и 16.
+
+    **2. Размер патча.** Патч 2 вместо 1 в каждом пространственном направлении даёт в 4 раза меньше токенов и до 16 раз меньше attention. DiT показал обратную сторону: меньше патчи — больше вычислений — лучше FID. Патч 1 × 2 × 2 на VAE 4 × 8 × 8 — обычная середина для видео.
+
+    **3. Sequence / context parallelism.** Один ролик 720p — это 75k–120k токенов: слишком много активаций для одной GPU. Последовательность делят между GPU. Разбиение в стиле **Ulysses** пересылает данные через all-to-all, чтобы каждая GPU считала полный attention для части голов. **Ring attention** передаёт блоки K/V по кольцу GPU. Wan сочетает оба (ring снаружи, Ulysses внутри) с FSDP. HunyuanVideo сообщает о tensor, sequence, context и data parallelism одновременно. То же разбиение используют на инференсе, чтобы снизить задержку.
+
+    **4. Смешанные разрешения, пропорции и длительность.** С патчами разный размер входа естественен. Отчёт про Sora подчёркивает обучение «on data at its native size» ради лучшей композиции кадра. На практике: **бакеты (buckets)** похожего размера и пропорций в каждом batch (CogVideoX упаковывает видео разной длины и разрешения в один batch) и **постепенное обучение (progressive training)**: сначала низкое разрешение и короткие ролики, потом выше. HunyuanVideo шёл от 256 × 256 × 65 кадров до 720 × 1280 × 129; Wan — от картинок 256p через видео 192p, 480p и 720p. Большая часть шагов приходится туда, где токены дешёвые.
+
+    **5. Перекапшенинг (recaptioning) с помощью VLM.** Подписи из интернета короткие и часто неверные. Vision-language модель пишет длинные точные подписи, и модель учится следовать подробным промптам. Это ввёл DALL·E 3; SD3 использовала подписи от CogVLM в смеси 50/50 с исходными (GenEval лучше, чем только с исходными); Sora обучила «highly descriptive captioner» и на инференсе использует GPT, чтобы расширять короткие промпты пользователей. HunyuanVideo пишет структурированные подписи (описание, стиль, тип плана, свет, движение камеры). Оставьте часть исходных коротких подписей, иначе модель не справится с короткими промптами.
+
+h.cost: { en: "What an image or a second of video costs", ru: "Сколько стоит картинка или секунда видео" }
+cost.teaser: { en: "a worked cost estimate with labelled assumptions, and the serving levers", ru: "пример расчёта стоимости с явными допущениями и рычаги инференса" }
+cost.body:
+  en: |
+    A Lead must estimate cost before anyone runs a benchmark. Use FLOPs, then correct with one real measurement.
+
+    **The formula.** One forward pass costs roughly:
+
+    $$
+    \text{FLOPs} \approx \underbrace{2 \cdot P \cdot N}_{\text{linear layers}} + \underbrace{L \cdot 4 N^2 d}_{\text{attention}}
+    $$
+
+    $P$ = parameters, $N$ = tokens, $L$ = layers, $d$ = width. $2PN$ is an upper bound: some weights (for example the adaLN modulation MLPs) run once per sample, not per token. Multiply by the number of steps, and by 2 with CFG.
+
+    **Assumptions (all made-up round numbers; measure your own):** one H100 with about 1,000 TFLOP/s bf16 peak, 40% of it achieved, so **400 TFLOP/s effective**; **\$3 per GPU-hour**.
+
+    **Image: a FLUX.1-sized model at 1024 × 1024** (12B parameters, 57 blocks of width 3072, 4,096 image tokens; text tokens ignored).
+
+    - Linear: 2 × 12 × 10⁹ × 4,096 ≈ 98 TFLOP. Attention: 57 × 4 × 4,096² × 3,072 ≈ 12 TFLOP. About **110 TFLOP per step**.
+    - 30 steps, one call per step (guidance-distilled): 3.3 PFLOP → 3.3 × 10¹⁵ / 4 × 10¹⁴ ≈ **8 s**, about **\$0.007 per image**.
+    - A 4-step distilled model: 0.44 PFLOP ≈ **1.1 s**, about **\$0.001**. With real CFG instead, double the 30-step numbers.
+
+    **Video: a HunyuanVideo-sized model at 720p, 129 frames** (13B parameters, 60 blocks of width 3072, 118,800 tokens).
+
+    - Linear: 2 × 13 × 10⁹ × 118,800 ≈ 3.1 PFLOP. Attention: 60 × 4 × 118,800² × 3,072 ≈ 10.4 PFLOP. About **13.5 PFLOP per step**, and **three quarters of it is attention**.
+    - 50 steps, one call per step: 675 PFLOP → ≈ 1,700 s ≈ **28 GPU-minutes per clip**, about **\$1.40**.
+    - If the clip is about 5.4 s (129 frames at an assumed 24 fps): about **\$0.26 per second of video**, roughly 5 GPU-minutes per second.
+
+    Lessons from the arithmetic: for images, the linear layers dominate and step count is the lever. For video, **attention dominates**, so token count and attention efficiency are the levers, and cost grows faster than linearly with duration and resolution: double the duration, and attention costs 4×.
+
+    **Serving latency levers, roughly in the order to try:**
+
+    1. **Fewer steps:** distilled 4–8-step models (previous section), guidance distillation (2× off).
+    2. **Caching between steps:** adjacent steps produce similar features. **TeaCache** decides when to reuse a block's output from the previous step, using the timestep-modulated input as a cheap signal; it is training-free and reports up to 4.41× on a video model with a tiny VBench change. Works poorly with 1–4-step models: nothing left to skip.
+    3. **Cheaper steps:** FP8 weights and activations (diffusion is compute-bound, so activation quantization is what speeds it up; see [quantization](../../llm/quantization/)), FlashAttention-3-class kernels, `torch.compile`.
+    4. **Parallel attention across GPUs:** split one video's tokens over 4–8 GPUs (Ulysses / ring), as in training. Cuts latency, not cost.
+    5. **Fewer tokens:** generate at lower resolution or frame rate, then upscale and interpolate frames; sparse or windowed attention variants trade some quality for large savings at long lengths.
+    6. **VAE decode:** for long videos it is a real cost; decode in tiles or temporal chunks to fit memory.
+  ru: |
+    Lead должен прикинуть стоимость ещё до того, как кто-то запустит бенчмарк. Считайте через FLOPs, потом поправьте одним реальным замером.
+
+    **Формула.** Один прямой проход стоит примерно:
+
+    $$
+    \text{FLOPs} \approx \underbrace{2 \cdot P \cdot N}_{\text{linear layers}} + \underbrace{L \cdot 4 N^2 d}_{\text{attention}}
+    $$
+
+    $P$ — параметры, $N$ — токены, $L$ — слои, $d$ — ширина. $2PN$ — оценка сверху: часть весов (например, MLP модуляции adaLN) работает один раз на сэмпл, а не на токен. Умножьте на число шагов и на 2 с CFG.
+
+    **Допущения (все — придуманные круглые числа; мерьте свои):** одна H100 с пиком около 1 000 TFLOP/s в bf16, из них достигается 40%, то есть **400 TFLOP/s реально**; **\$3 за GPU-час**.
+
+    **Картинка: модель размера FLUX.1 при 1024 × 1024** (12B параметров, 57 блоков ширины 3072, 4 096 токенов картинки; токены текста не учитываем).
+
+    - Линейные слои: 2 × 12 × 10⁹ × 4 096 ≈ 98 TFLOP. Attention: 57 × 4 × 4 096² × 3 072 ≈ 12 TFLOP. Около **110 TFLOP на шаг**.
+    - 30 шагов, один вызов на шаг (guidance-distilled): 3,3 PFLOP → 3,3 × 10¹⁵ / 4 × 10¹⁴ ≈ **8 с**, около **\$0,007 за картинку**.
+    - Дистиллированная модель на 4 шага: 0,44 PFLOP ≈ **1,1 с**, около **\$0,001**. С настоящим CFG числа для 30 шагов удваиваются.
+
+    **Видео: модель размера HunyuanVideo, 720p, 129 кадров** (13B параметров, 60 блоков ширины 3072, 118 800 токенов).
+
+    - Линейные слои: 2 × 13 × 10⁹ × 118 800 ≈ 3,1 PFLOP. Attention: 60 × 4 × 118 800² × 3 072 ≈ 10,4 PFLOP. Около **13,5 PFLOP на шаг**, и **три четверти — это attention**.
+    - 50 шагов, один вызов на шаг: 675 PFLOP → ≈ 1 700 с ≈ **28 GPU-минут на ролик**, около **\$1,40**.
+    - Если ролик около 5,4 с (129 кадров при допущенных 24 fps): около **\$0,26 за секунду видео**, примерно 5 GPU-минут на секунду.
+
+    Выводы из арифметики: для картинок доминируют линейные слои, и рычаг — число шагов. Для видео **доминирует attention**, поэтому рычаги — число токенов и эффективность attention, а стоимость растёт быстрее, чем линейно, с длительностью и разрешением: удвоили длительность — attention дороже в 4 раза.
+
+    **Рычаги задержки на инференсе, примерно в порядке, в котором их стоит пробовать:**
+
+    1. **Меньше шагов:** дистиллированные модели на 4–8 шагов (предыдущий раздел), guidance distillation (в 2 раза меньше).
+    2. **Кэширование между шагами:** соседние шаги дают похожие признаки. **TeaCache** решает, когда переиспользовать выход блока с прошлого шага, по дешёвому сигналу — входу, промодулированному эмбеддингом времени; не требует обучения и сообщает до 4,41× на видеомодели при крошечном изменении VBench. Плохо сочетается с моделями на 1–4 шага: пропускать уже нечего.
+    3. **Дешевле каждый шаг:** FP8 для весов и активаций (диффузия упирается в вычисления, поэтому ускоряет именно квантизация активаций; см. [квантизацию](../../llm/quantization/)), ядра класса FlashAttention-3, `torch.compile`.
+    4. **Параллельный attention на нескольких GPU:** разделить токены одного видео на 4–8 GPU (Ulysses / ring), как при обучении. Снижает задержку, но не стоимость.
+    5. **Меньше токенов:** генерировать в меньшем разрешении или с меньшей частотой кадров, потом увеличить разрешение и дорисовать кадры (frame interpolation); разреженные или оконные варианты attention меняют немного качества на большую экономию на длинных роликах.
+    6. **Декодирование VAE:** для длинных видео это реальная стоимость; декодируйте тайлами или кусками по времени, чтобы влезть в память.
+
+h.lead: { en: "Data, evaluation and build-or-buy", ru: "Данные, оценка качества и строить или покупать" }
+data.teaser: { en: "data curation as the main quality lever, and how to evaluate image and video models", ru: "отбор данных как главный рычаг качества и как оценивать модели картинок и видео" }
+data.body:
+  en: |
+    Architecture choices have converged: a DiT, flow matching, a strong VAE, a strong text encoder. Between teams at the same compute, **data is the main difference**.
+
+    **Curation pipeline for video** (HunyuanVideo describes one like this):
+
+    - Split into single shots with scene-cut detectors (PySceneDetect, TransNetV2).
+    - Filter by motion (optical flow: drop static clips and chaotic ones), aesthetics, technical quality, and OCR (too much text).
+    - Remove watermarks, logos, borders, duplicates.
+    - Caption with a VLM, including camera movement; add structured fields.
+    - Build a small, very clean set for the final fine-tuning stage. Late fine-tuning on high-quality data changes the look more than anything else.
+
+    Also check licences and consent for every source, and keep a record of what went in. That record is what lets you answer legal questions later.
+
+    **Evaluation: no single number works.**
+
+    - **FID / FVD** (Fréchet Video Distance: FID with video features). Cheap, useful to catch regressions in one training run. Weak for text-to-video: they ignore the prompt, depend on the feature network, and are noisy with few samples. Do not compare FVD numbers across papers with different setups.
+    - **VBench**: a suite of 16 dimensions (subject consistency, motion smoothness, dynamic degree, aesthetic quality, object class, spatial relationship and others), with human preference annotations to check that each dimension agrees with people. Good to find *which* skill regressed. A model can score high on smoothness by barely moving: always read "dynamic degree" next to it.
+    - **Human preference**: side-by-side tests on your own prompt set, or public arenas. The real target, but slow and expensive; learned preference models are a cheap proxy that can be gamed.
+    - **Targeted checks**: physics and object permanence, hands and faces, text rendering, prompt following for counts and positions, temporal flicker, first-frame fidelity for I2V.
+
+    **Build, fine-tune open weights, or use an API.**
+
+    <div class="table-wrap">
+
+    | Option | When it wins | Cost and risk |
+    |---|---|---|
+    | API (closed models) | prototype, low volume, best quality now | per-call price, no control over updates, data leaves your network |
+    | Open weights + fine-tuning | a domain look, a product character, on-prem data, high volume | GPUs and an inference team; check the licence first |
+    | Train from scratch | you *are* the model company, or a very different domain | millions of GPU-hours, a data pipeline, a research team |
+
+    </div>
+
+    **Licences differ a lot, even inside one family.** FLUX.1 [schnell] is Apache 2.0; FLUX.1 [dev] is under the "FLUX.1 [dev] Non-Commercial License". Wan 2.1 is Apache 2.0. CogVideoX-5B uses its own "CogVideoX LICENSE". HunyuanVideo and Stable Diffusion 3.x also have their own licences. Read the actual terms (commercial use, output ownership, territory, user caps) before you build a product on a model. See also [fine-tuning image and video models](../gen-fine-tuning/).
+  ru: |
+    Выбор архитектуры сошёлся: DiT, flow matching, сильный VAE, сильный текстовый энкодер. Между командами с одинаковыми вычислениями **главная разница — в данных**.
+
+    **Пайплайн отбора видео** (похожий описан в HunyuanVideo):
+
+    - Разрезать на отдельные планы детекторами смены сцены (PySceneDetect, TransNetV2).
+    - Фильтровать по движению (оптический поток: убрать статичные и хаотичные ролики), эстетике, техническому качеству и OCR (слишком много текста).
+    - Убрать водяные знаки, логотипы, рамки, дубликаты.
+    - Подписать VLM, включая движение камеры; добавить структурированные поля.
+    - Собрать маленький, очень чистый набор для финального этапа дообучения. Позднее дообучение на качественных данных меняет «картинку» сильнее всего остального.
+
+    Ещё проверьте лицензии и согласие для каждого источника и храните запись о том, что вошло в данные. Именно она позволит потом ответить на юридические вопросы.
+
+    **Оценка качества: одного числа не хватит.**
+
+    - **FID / FVD** (Fréchet Video Distance — FID с видео-признаками). Дёшево, полезно, чтобы ловить регрессии внутри одного обучения. Слабо для text-to-video: игнорируют промпт, зависят от сети признаков и шумят на малом числе сэмплов. Не сравнивайте FVD между статьями с разными настройками.
+    - **VBench**: набор из 16 измерений (согласованность объекта, плавность движения, степень динамики (dynamic degree), эстетика, класс объекта, пространственные отношения и другие) с разметкой предпочтений людей, чтобы проверить, что каждое измерение совпадает с мнением людей. Хорошо показывает, *какой* навык просел. Модель может получить высокую плавность, почти не двигаясь: всегда смотрите рядом на dynamic degree.
+    - **Предпочтения людей**: сравнения бок о бок на своём наборе промптов или публичные арены. Это настоящая цель, но медленно и дорого; обученные модели предпочтений — дешёвая замена, которую можно «обмануть».
+    - **Точечные проверки**: физика и постоянство объектов, руки и лица, текст на картинке, следование промпту по количеству и расположению, мерцание по времени, точность первого кадра для I2V.
+
+    **Строить, дообучать открытые веса или брать API.**
+
+    <div class="table-wrap">
+
+    | Вариант | Когда выигрывает | Стоимость и риск |
+    |---|---|---|
+    | API (закрытые модели) | прототип, малый объём, лучшее качество прямо сейчас | цена за вызов, нет контроля над обновлениями, данные уходят из вашей сети |
+    | Открытые веса + дообучение | свой стиль, персонаж продукта, данные внутри компании, большой объём | GPU и команда инференса; сначала проверьте лицензию |
+    | Обучение с нуля | вы *и есть* компания-разработчик модели, или домен совсем другой | миллионы GPU-часов, пайплайн данных, исследовательская команда |
+
+    </div>
+
+    **Лицензии сильно различаются, даже внутри одного семейства.** FLUX.1 [schnell] — Apache 2.0; FLUX.1 [dev] — под «FLUX.1 [dev] Non-Commercial License». Wan 2.1 — Apache 2.0. У CogVideoX-5B своя «CogVideoX LICENSE». У HunyuanVideo и Stable Diffusion 3.x тоже свои лицензии. Прочитайте настоящие условия (коммерческое использование, права на результат, территория, ограничения по числу пользователей), прежде чем строить продукт на модели. См. также [дообучение моделей картинок и видео](../gen-fine-tuning/).
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - **"Flow matching is a different kind of model from diffusion."** It is the same family: a different path (straight), target (velocity) and weighting of noise levels; samplers, CFG, latents and distillation carry over.
+    - **"Rectified-flow sampling paths are straight, so one step is enough."** Each training pair is joined by a straight line, but the model learns the *average* velocity, and those paths bend; one step needs reflow and/or distillation.
+    - **"$v = x_0 - \varepsilon$" (or the reverse) stated without a convention.** Say which end is noise first: with $t = 0$ data and $t = 1$ noise, $v = \varepsilon - x_0$; papers like Lipman et al. and Wan use the opposite.
+    - **"DiT conditions on text with adaLN."** adaLN carries the timestep and a pooled vector; the token-level prompt enters through cross-attention or joint (MM-DiT) attention.
+    - **"Video tokens = frames × patches per frame."** The VAE compresses time first: 129 frames are 33 latent frames in a 4× causal VAE, so 118,800 tokens, not 464,400.
+    - **"Uniform $t$ is fine at any resolution."** High resolution needs a shift towards noise (SD3 used $\alpha = 3$ at 1024²), and logit-normal sampling puts the training effort in the middle.
+    - **"Attention is a small part of the cost, like in a ViT."** For long videos attention is most of the FLOPs (about three quarters in the 720p example) because it grows with $N^2$.
+  ru: |
+    - **«Flow matching — это другой вид модели, не диффузия».** Это то же семейство: другой путь (прямой), другая цель (скорость) и другое взвешивание уровней шума; сэмплеры, CFG, латенты и дистилляция переносятся.
+    - **«Пути rectified flow при генерации прямые, поэтому хватает одного шага».** Каждая обучающая пара соединена прямой, но модель учит *среднюю* скорость, и эти пути изгибаются; для одного шага нужен reflow и/или дистилляция.
+    - **«$v = x_0 - \varepsilon$» (или наоборот) без соглашения.** Сначала скажите, где шум: при $t = 0$ — данные и $t = 1$ — шум $v = \varepsilon - x_0$; в статьях вроде Lipman et al. и Wan наоборот.
+    - **«DiT подаёт текст через adaLN».** adaLN несёт шаг по времени и один сжатый вектор; промпт на уровне токенов идёт через cross-attention или совместный attention (MM-DiT).
+    - **«Токенов в видео = кадры × патчи на кадр».** VAE сначала сжимает время: 129 кадров — это 33 латентных кадра при каузальном VAE с 4×, значит 118 800 токенов, а не 464 400.
+    - **«Равномерный $t$ подходит для любого разрешения».** На высоком разрешении нужен сдвиг к шуму (SD3 использовала $\alpha = 3$ при 1024²), а logit-normal кладёт усилия обучения в середину.
+    - **«Attention — малая часть стоимости, как в ViT».** Для длинных видео attention — это большая часть FLOPs (около трёх четвертей в примере с 720p), потому что он растёт как $N^2$.

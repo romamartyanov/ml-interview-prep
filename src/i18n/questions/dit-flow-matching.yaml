@@ -1,0 +1,588 @@
+# Question texts for DiT and flow matching. Structure (id, level, type): src/content/questions/dit-flow-matching.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+fm-dit-what.q: { en: "What is a Diffusion Transformer (DiT), and how is it different from the U-Net in Stable Diffusion 1.5?", ru: "Что такое Diffusion Transformer (DiT) и чем он отличается от U-Net в Stable Diffusion 1.5?" }
+fm-dit-what.key_points:
+  en:
+    - "Same latent diffusion setup (VAE latent, denoising, conditioning); only the denoiser changes"
+    - "Patchify the latent like a ViT: 32 × 32 × 4 latent with p = 2 → 256 tokens"
+    - "Plain transformer blocks; timestep and condition enter through adaLN-Zero"
+    - "A final linear layer + unpatchify returns a latent-shaped prediction"
+    - "Why: FID improves predictably with Gflops (depth, width, or more tokens); reuses LLM tooling"
+  ru:
+    - "Та же схема латентной диффузии (латент VAE, очистка от шума, условие); меняется только денойзер"
+    - "Латент режут на патчи как в ViT: латент 32 × 32 × 4 при p = 2 → 256 токенов"
+    - "Обычные блоки трансформера; шаг по времени и условие входят через adaLN-Zero"
+    - "Последний линейный слой + unpatchify возвращают предсказание формы латента"
+    - "Зачем: FID предсказуемо улучшается с ростом Gflops (глубина, ширина или больше токенов); работает инструментарий LLM"
+fm-dit-what.answer:
+  en: |
+    A DiT keeps latent diffusion and swaps the U-Net for a transformer over latent patches.
+
+    1. The VAE turns a 256 × 256 image into a 32 × 32 × 4 latent.
+    2. Cut it into 2 × 2 patches: 16 × 16 = 256 tokens of 2 × 2 × 4 = 16 numbers. Project to width $d$, add position embeddings.
+    3. Run $N$ transformer blocks. The timestep and the class or prompt modulate every block through adaLN-Zero.
+    4. A linear layer maps each token back to 2 × 2 × 4 numbers; unpatchify gives the prediction (noise or velocity).
+
+    The U-Net mixes convolutions with attention at a few resolutions and has a fixed down/up structure. The DiT is one block repeated. Peebles & Xie showed FID gets better in a predictable way as Gflops grow, from a bigger model *or* more tokens. DiT-XL/2 (675M parameters, 118.6 Gflops) reached FID 2.27 on ImageNet 256. Practical bonus: FlashAttention, parallelism and quantization from LLMs all apply.
+  ru: |
+    DiT сохраняет латентную диффузию и меняет U-Net на трансформер над патчами латента.
+
+    1. VAE превращает картинку 256 × 256 в латент 32 × 32 × 4.
+    2. Режем на патчи 2 × 2: 16 × 16 = 256 токенов по 2 × 2 × 4 = 16 чисел. Проецируем в ширину $d$, добавляем position embeddings.
+    3. Прогоняем $N$ блоков трансформера. Шаг по времени и класс или промпт модулируют каждый блок через adaLN-Zero.
+    4. Линейный слой переводит каждый токен обратно в 2 × 2 × 4 числа; unpatchify даёт предсказание (шум или скорость).
+
+    U-Net смешивает свёртки и attention на нескольких разрешениях и имеет фиксированную структуру «вниз-вверх». DiT — это один блок, повторённый много раз. Peebles & Xie показали, что FID предсказуемо улучшается с ростом Gflops — за счёт большей модели *или* большего числа токенов. DiT-XL/2 (675M параметров, 118,6 Gflops) достиг FID 2,27 на ImageNet 256. Практический бонус: FlashAttention, параллелизм и квантизация из мира LLM работают сразу.
+fm-dit-what.follow_ups:
+  en: ["What happens to tokens and compute if you halve the patch size?", "Where does the text prompt go in a DiT?"]
+  ru: ["Что будет с числом токенов и вычислениями, если уменьшить патч вдвое?", "Куда в DiT попадает текстовый промпт?"]
+
+fm-adaln.q: { en: "How do the timestep and the condition enter a DiT block? What is adaLN-Zero, and why the zero?", ru: "Как шаг по времени и условие попадают в блок DiT? Что такое adaLN-Zero и зачем там ноль?" }
+fm-adaln.key_points:
+  en:
+    - "t and the class (or pooled text) become one vector c"
+    - "An MLP maps c to per-block scale γ, shift β and gate α, for the attention and MLP parts (6 vectors)"
+    - "LayerNorm output is scaled and shifted; the block output is multiplied by α before the residual add"
+    - "α is zero-initialised: every block starts as the identity → stable training of deep models"
+    - "DiT found adaLN-Zero better than in-context tokens, cross-attention and plain adaLN"
+  ru:
+    - "t и класс (или сжатый вектор текста) превращаются в один вектор c"
+    - "MLP переводит c в масштаб γ, сдвиг β и заслонку α на блок — для частей attention и MLP (6 векторов)"
+    - "Выход LayerNorm масштабируется и сдвигается; выход блока умножается на α перед residual-сложением"
+    - "α инициализирована нулём: каждый блок стартует как тождественное отображение → стабильное обучение глубоких моделей"
+    - "В DiT adaLN-Zero оказался лучше токенов in-context, cross-attention и простого adaLN"
+fm-adaln.answer:
+  en: |
+    Through **adaptive LayerNorm**. The timestep embedding and the class embedding are added into one vector $c$. A small MLP maps $c$ to six vectors per block: $\gamma_1, \beta_1, \alpha_1$ for attention and $\gamma_2, \beta_2, \alpha_2$ for the MLP.
+
+    $$x \leftarrow x + \alpha_1 \odot \mathrm{Attn}(\mathrm{LN}(x)(1 + \gamma_1) + \beta_1)$$
+
+    and the same for the MLP. So the noise level and the condition decide how each block scales and shifts its input, and how much of its output is used.
+
+    **The zero:** the layer producing $\alpha$ is initialised to zero. Every block then adds nothing at the start, and the network begins as the identity. Gradients flow cleanly through the residual path, which makes deep DiTs train stably. In DiT's comparison adaLN-Zero gave the best FID of the four designs and is cheap in compute. It is not free in parameters: $6d^2$ per block, about a third of DiT-XL's 675M. Wan shares one modulation MLP across blocks and reports about 25% fewer parameters.
+  ru: |
+    Через **адаптивную LayerNorm**. Эмбеддинг шага по времени и эмбеддинг класса складываются в один вектор $c$. Маленький MLP переводит $c$ в шесть векторов на блок: $\gamma_1, \beta_1, \alpha_1$ для attention и $\gamma_2, \beta_2, \alpha_2$ для MLP.
+
+    $$x \leftarrow x + \alpha_1 \odot \mathrm{Attn}(\mathrm{LN}(x)(1 + \gamma_1) + \beta_1)$$
+
+    и так же для MLP. То есть уровень шума и условие решают, как каждый блок масштабирует и сдвигает свой вход и какую часть выхода использовать.
+
+    **Ноль:** слой, который выдаёт $\alpha$, инициализирован нулём. Тогда в начале каждый блок ничего не добавляет, и сеть стартует как тождественное отображение. Градиенты свободно проходят по residual-пути, поэтому глубокие DiT обучаются стабильно. В сравнении DiT у adaLN-Zero лучший FID из четырёх вариантов, и он дешёв по вычислениям. По параметрам он не бесплатный: $6d^2$ на блок, около трети из 675M у DiT-XL. Wan использует один общий MLP модуляции на все блоки и сообщает примерно о 25% меньше параметров.
+fm-adaln.follow_ups:
+  en: ["Check the 'about a third' claim with DiT-XL's width 1152 and 28 blocks.", "Why not just add the timestep embedding to the tokens?"]
+  ru: ["Проверьте «около трети» для DiT-XL: ширина 1152, 28 блоков.", "Почему бы просто не прибавить эмбеддинг времени к токенам?"]
+
+fm-flow-matching.q: { en: "Explain flow matching (rectified flow): what is the path, what does the network learn, how do you train and sample?", ru: "Объясните flow matching (rectified flow): какой путь, что учит сеть, как обучать и генерировать?" }
+fm-flow-matching.key_points:
+  en:
+    - "State the convention: here t = 0 data, t = 1 noise (papers differ)"
+    - "Straight path x_t = (1 − t)·x0 + t·ε"
+    - "Target velocity v = dx_t/dt = ε − x0, constant along the path"
+    - "Training: random x0, ε, t; MSE between v_θ(x_t, t) and ε − x0"
+    - "Sampling: solve the ODE from t = 1 to 0 with Euler steps x ← x + (t_next − t)·v_θ"
+  ru:
+    - "Назвать соглашение: здесь t = 0 — данные, t = 1 — шум (в статьях по-разному)"
+    - "Прямой путь x_t = (1 − t)·x0 + t·ε"
+    - "Цель — скорость v = dx_t/dt = ε − x0, постоянная вдоль пути"
+    - "Обучение: случайные x0, ε, t; MSE между v_θ(x_t, t) и ε − x0"
+    - "Генерация: решить ODE от t = 1 до 0 шагами Эйлера x ← x + (t_next − t)·v_θ"
+fm-flow-matching.answer:
+  en: |
+    Convention first: I use $t = 0$ for data and $t = 1$ for noise, as in the SD3 paper. Lipman et al. and Wan use the opposite.
+
+    - **Path:** $x_t = (1 - t)\,x_0 + t\,\varepsilon$, a straight line from the image to a noise sample.
+    - **Target:** the velocity $v = dx_t/dt = \varepsilon - x_0$. It is the same at every $t$ because the line is straight.
+    - **Training:** sample an image, a noise and $t$; build $x_t$; regress $v_\theta(x_t, t, \text{cond})$ onto $\varepsilon - x_0$ with MSE. No noise schedule tables.
+    - **Sampling:** start from $x_1 = \varepsilon$ and integrate the ODE back to $t = 0$. Euler: $x \leftarrow x + (t_\text{next} - t)\,v_\theta(x, t)$; with 4 steps, each step subtracts $0.25\,v$.
+
+    The network learns the *average* velocity over all pairs passing through a point, so the sampling paths are only roughly straight. That is why plain flow models still use 20–50 steps, and reflow or distillation is needed for 1–4.
+  ru: |
+    Сначала соглашение: $t = 0$ — данные, $t = 1$ — шум, как в статье SD3. У Lipman et al. и Wan наоборот.
+
+    - **Путь:** $x_t = (1 - t)\,x_0 + t\,\varepsilon$ — прямая от картинки к сэмплу шума.
+    - **Цель:** скорость $v = dx_t/dt = \varepsilon - x_0$. Она одинакова при любом $t$, потому что путь прямой.
+    - **Обучение:** берём картинку, шум и $t$; строим $x_t$; регрессируем $v_\theta(x_t, t, \text{cond})$ на $\varepsilon - x_0$ с MSE. Никаких таблиц расписания шума.
+    - **Генерация:** стартуем с $x_1 = \varepsilon$ и интегрируем ODE обратно до $t = 0$. Эйлер: $x \leftarrow x + (t_\text{next} - t)\,v_\theta(x, t)$; при 4 шагах каждый шаг вычитает $0.25\,v$.
+
+    Сеть учит *среднюю* скорость по всем парам, которые проходят через точку, поэтому пути генерации лишь примерно прямые. Поэтому обычным flow-моделям всё ещё нужно 20–50 шагов, а для 1–4 нужен reflow или дистилляция.
+fm-flow-matching.follow_ups:
+  en: ["Given x_t and a predicted v, how do you get x̂0 and ε̂?", "What is the velocity at t = 1 if all the data is one point c?"]
+  ru: ["Как из x_t и предсказанной v получить x̂0 и ε̂?", "Какая скорость при t = 1, если все данные — одна точка c?"]
+
+fm-vs-diffusion.q: { en: "Flow matching vs DDPM-style diffusion: what is the same, what is different, and why did the field switch?", ru: "Flow matching против диффузии в стиле DDPM: что общего, что разного и почему область перешла?" }
+fm-vs-diffusion.key_points:
+  en:
+    - "Both: x_t = a_t·x0 + b_t·ε, a network trained by regression, ODE/SDE sampling, CFG, latents"
+    - "Diffusion: variance-preserving curve (a² + b² = 1), usually ε-prediction, schedule tables"
+    - "Rectified flow: straight line (a = 1 − t, b = t), velocity target, simpler code"
+    - "ε, x0 and v convert into each other; the real differences are the path and the loss weighting over t"
+    - "Payoff: degrades less at few steps (SD3 study), but only with a good t-sampling; plain uniform RF was not better at 5 steps"
+  ru:
+    - "Общее: x_t = a_t·x0 + b_t·ε, сеть учится регрессией, генерация через ODE/SDE, CFG, латенты"
+    - "Диффузия: кривая с сохранением дисперсии (a² + b² = 1), обычно предсказание ε, таблицы расписания"
+    - "Rectified flow: прямая (a = 1 − t, b = t), цель — скорость, проще код"
+    - "ε, x0 и v переводятся друг в друга; настоящие различия — путь и взвешивание loss по t"
+    - "Выигрыш: меньше теряет при малом числе шагов (исследование SD3), но только с хорошим выбором t; простой RF с равномерным t на 5 шагах не был лучше"
+fm-vs-diffusion.answer:
+  en: |
+    They are one family. Both write the noisy sample as $x_t = a_t x_0 + b_t \varepsilon$, train a network by regression, sample by integrating from noise to data, and use the same latents, CFG and distillation.
+
+    Differences:
+
+    - **Path.** DDPM keeps $a_t^2 + b_t^2 = 1$, so the mix moves on a curve. Rectified flow uses $a = 1 - t$, $b = t$: a straight line.
+    - **Target.** DDPM usually predicts $\varepsilon$; flow matching predicts the velocity $\varepsilon - x_0$. Given $x_t$, the targets convert into each other, so the important difference is **how the loss is weighted over noise levels**.
+    - **Code.** Flow matching needs no $\beta$ / $\bar\alpha$ tables.
+
+    Why the switch: simpler, and straighter paths lose less quality with few steps. The SD3 paper (61 formulations) found rectified flow with logit-normal timestep sampling the most consistently good, and best at few steps. Plain rectified flow with uniform $t$ was not better than $\varepsilon$-prediction at 5 steps, so the timestep sampling is part of the win. Then SD3, FLUX.1, HunyuanVideo and Wan all adopted it.
+  ru: |
+    Это одно семейство. Обе записывают зашумлённый сэмпл как $x_t = a_t x_0 + b_t \varepsilon$, учат сеть регрессией, генерируют интегрированием от шума к данным и используют те же латенты, CFG и дистилляцию.
+
+    Различия:
+
+    - **Путь.** DDPM держит $a_t^2 + b_t^2 = 1$, и смесь движется по кривой. Rectified flow использует $a = 1 - t$, $b = t$ — прямую.
+    - **Цель.** DDPM обычно предсказывает $\varepsilon$; flow matching — скорость $\varepsilon - x_0$. Зная $x_t$, цели переводятся друг в друга, так что важная разница — **как loss взвешен по уровням шума**.
+    - **Код.** Для flow matching не нужны таблицы $\beta$ / $\bar\alpha$.
+
+    Почему перешли: проще, а более прямые пути меньше теряют в качестве при малом числе шагов. В статье SD3 (61 вариант постановки) rectified flow с logit-normal выбором $t$ стабильнее всех был среди лучших и лучшим при малом числе шагов. Простой rectified flow с равномерным $t$ на 5 шагах не был лучше предсказания $\varepsilon$, так что выбор $t$ — часть выигрыша. Затем это взяли SD3, FLUX.1, HunyuanVideo и Wan.
+fm-vs-diffusion.follow_ups:
+  en: ["Can you sample a flow-matching model with a stochastic (SDE) sampler?", "Name one modern video model that still uses v-prediction diffusion."]
+  ru: ["Можно ли генерировать из flow-matching модели стохастическим (SDE) сэмплером?", "Назовите современную видеомодель, которая всё ещё использует диффузию с v-prediction."]
+
+fm-mmdit.q: { en: "Cross-attention or MM-DiT joint attention for text conditioning: how do they differ, and what are the trade-offs?", ru: "Cross-attention или совместный attention MM-DiT для условия на текст: в чём разница и какие trade-offs?" }
+fm-mmdit.key_points:
+  en:
+    - "Cross-attention: image tokens query text tokens; text is fixed, information flows one way"
+    - "MM-DiT: text + image tokens in one sequence, one self-attention, separate weights (QKV, MLP, adaLN) per modality"
+    - "MM-DiT lets text features adapt to the image; SD3 found it better in its comparison"
+    - "Costs: attention over N_img + N_txt, a second set of weights; FLUX adds shared-weight single-stream blocks"
+    - "Not universal: Wan and LTX-Video use cross-attention (LTX found it better than MM-DiT)"
+  ru:
+    - "Cross-attention: токены картинки делают запросы к токенам текста; текст фиксирован, информация идёт в одну сторону"
+    - "MM-DiT: токены текста + картинки в одной последовательности, один self-attention, раздельные веса (QKV, MLP, adaLN) на модальность"
+    - "MM-DiT позволяет признакам текста подстраиваться под картинку; в SD3 это оказалось лучше"
+    - "Цена: attention по N_img + N_txt, второй набор весов; FLUX добавляет single-stream блоки с общими весами"
+    - "Не универсально: Wan и LTX-Video используют cross-attention (в LTX он оказался лучше MM-DiT)"
+fm-mmdit.answer:
+  en: |
+    **Cross-attention:** inside each block, image tokens are queries and the text encoder's tokens are keys and values. The text stays fixed through the network; information goes text → image only.
+
+    **MM-DiT (SD3):** concatenate text and image tokens into one sequence and run one self-attention over all of them. Each modality has its own QKV projections, MLP and adaLN modulation; only attention is shared. Text tokens are updated by the image, layer by layer.
+
+    Trade-offs:
+
+    - MM-DiT gives richer two-way interaction; SD3 reported it beat the alternatives it tested.
+    - It costs attention over $N_\text{img} + N_\text{txt}$ and a full second set of weights. FLUX.1 uses 19 double-stream (MM-DiT) blocks, then 38 single-stream blocks with shared weights to save parameters.
+    - Cross-attention is cheaper, and text features can be cached across steps. Wan uses it, and LTX-Video reports it worked better than MM-DiT in their setup. So test both for your data and budget.
+  ru: |
+    **Cross-attention:** в каждом блоке токены картинки — queries, а токены текстового энкодера — keys и values. Текст не меняется по ходу сети; информация идёт только от текста к картинке.
+
+    **MM-DiT (SD3):** склеить токены текста и картинки в одну последовательность и запустить один self-attention по всем. У каждой модальности свои проекции QKV, MLP и модуляция adaLN; общий только attention. Токены текста обновляются под влиянием картинки, слой за слоем.
+
+    Trade-offs:
+
+    - MM-DiT даёт более богатое двустороннее взаимодействие; в SD3 он обошёл проверенные альтернативы.
+    - Цена — attention по $N_\text{img} + N_\text{txt}$ и полный второй набор весов. FLUX.1 использует 19 блоков double-stream (MM-DiT), затем 38 блоков single-stream с общими весами, чтобы сэкономить параметры.
+    - Cross-attention дешевле, и признаки текста можно закэшировать на все шаги. Его использует Wan, а LTX-Video сообщает, что у них он работал лучше MM-DiT. Так что проверяйте оба варианта на своих данных и бюджете.
+fm-mmdit.follow_ups:
+  en: ["Which parts of the text path can you cache across sampling steps in each design?"]
+  ru: ["Какие части текстовой ветки можно закэшировать между шагами генерации в каждом варианте?"]
+
+fm-tokens-image.q: { en: "How many image tokens does an SD3-style model process at 1024 × 1024, and how much more attention is that than at 512 × 512?", ru: "Сколько токенов картинки обрабатывает модель как SD3 при 1024 × 1024 и во сколько раз больше attention, чем при 512 × 512?" }
+fm-tokens-image.key_points:
+  en:
+    - "VAE ×8: 1024 → 128 × 128 latent (16 channels in SD3)"
+    - "Patch 2 × 2: 64 × 64 = 4,096 tokens"
+    - "512²: 64 × 64 latent → 32 × 32 = 1,024 tokens"
+    - "Tokens ×4 → linear layers ×4, attention ×16"
+    - "Shift the timesteps at the higher resolution (SD3: α = 3 at 1024²)"
+  ru:
+    - "VAE ×8: 1024 → латент 128 × 128 (16 каналов в SD3)"
+    - "Патч 2 × 2: 64 × 64 = 4 096 токенов"
+    - "512²: латент 64 × 64 → 32 × 32 = 1 024 токена"
+    - "Токенов ×4 → линейные слои ×4, attention ×16"
+    - "На большем разрешении нужно сдвинуть t (SD3: α = 3 при 1024²)"
+fm-tokens-image.answer:
+  en: |
+    - The VAE downsamples 8× per side: 1024 / 8 = 128, so a 128 × 128 × 16 latent.
+    - 2 × 2 patches: 128 / 2 = 64 per side, **64 × 64 = 4,096 tokens**, each 2 × 2 × 16 = 64 numbers.
+    - At 512²: 64 × 64 latent → 32 × 32 = **1,024 tokens**.
+
+    4× the tokens means 4× the work in linear layers and $4^2 = 16$× in attention. Per layer and image, attention is $4N^2d$: with $d = 3072$ that is $4 \times 4096^2 \times 3072 \approx 2 \times 10^{11}$ FLOPs, against about $1.3 \times 10^{10}$ at 512². At this size linear layers still dominate the total for a 12B model, so the full step is closer to 4–5× more expensive, not 16×. Also remember the resolution shift: SD3 used $\alpha = 3$ at 1024².
+  ru: |
+    - VAE уменьшает в 8 раз по стороне: 1024 / 8 = 128, то есть латент 128 × 128 × 16.
+    - Патчи 2 × 2: 128 / 2 = 64 на сторону, **64 × 64 = 4 096 токенов**, по 2 × 2 × 16 = 64 числа.
+    - При 512²: латент 64 × 64 → 32 × 32 = **1 024 токена**.
+
+    В 4 раза больше токенов — в 4 раза больше работы в линейных слоях и в $4^2 = 16$ раз в attention. На слой и картинку attention стоит $4N^2d$: при $d = 3072$ это $4 \times 4096^2 \times 3072 \approx 2 \times 10^{11}$ FLOPs против примерно $1{,}3 \times 10^{10}$ при 512². На этом размере у модели на 12B в сумме всё ещё доминируют линейные слои, поэтому полный шаг дороже скорее в 4–5 раз, а не в 16. И не забудьте сдвиг по разрешению: SD3 использовала $\alpha = 3$ при 1024².
+fm-tokens-image.follow_ups:
+  en: ["What changes if you use patch size 1?", "Why does a higher resolution need more noise at the same t?"]
+  ru: ["Что изменится при размере патча 1?", "Почему на большем разрешении при том же t нужно больше шума?"]
+
+# ---------------- Senior ----------------
+fm-video-tokens.q: { en: "Estimate the token count and attention cost for a 5-second 720p video in a HunyuanVideo-like model. How would you make attention affordable?", ru: "Оцените число токенов и стоимость attention для 5-секундного видео 720p в модели как HunyuanVideo. Как сделать attention подъёмным?" }
+fm-video-tokens.key_points:
+  en:
+    - "Causal 3D VAE 4 × 8 × 8: 129 frames → 33 latent frames; 720 × 1280 → 90 × 160"
+    - "Patch 1 × 2 × 2 → 45 × 80 = 3,600 per frame; 33 × 3,600 = 118,800 tokens"
+    - "vs 1,024 tokens for a 512² image: ≈ 116² ≈ 13,500× the attention"
+    - "≈ 173 TFLOP attention per layer at d = 3072; ~75% of the step's FLOPs"
+    - "Levers: FlashAttention (never store N²), context parallelism, stronger VAE / bigger patches, factorised/sparse attention, fewer frames + interpolation"
+  ru:
+    - "Каузальный 3D VAE 4 × 8 × 8: 129 кадров → 33 латентных; 720 × 1280 → 90 × 160"
+    - "Патч 1 × 2 × 2 → 45 × 80 = 3 600 на кадр; 33 × 3 600 = 118 800 токенов"
+    - "Против 1 024 токенов у картинки 512²: ≈ 116² ≈ 13 500× attention"
+    - "≈ 173 TFLOP на attention на слой при d = 3072; ~75% FLOPs шага"
+    - "Рычаги: FlashAttention (не хранить N²), context parallelism, более сильный VAE / большие патчи, факторизованный/разреженный attention, меньше кадров + интерполяция"
+fm-video-tokens.answer:
+  en: |
+    **Tokens.** 129 frames through a causal VAE with 4× in time: $1 + 128/4 = 33$ latent frames. 720 × 1280 / 8 = 90 × 160. Patch 1 × 2 × 2: 45 × 80 = 3,600 tokens per latent frame. Total $33 \times 3{,}600 = 118{,}800$ tokens.
+
+    **Attention.** Per layer $4N^2d = 4 \times 118{,}800^2 \times 3{,}072 \approx 1.7 \times 10^{14}$ FLOPs. With 60 layers ≈ 10.4 PFLOP per step, against ≈ 3.1 PFLOP for the linear layers of a 13B model ($2PN$). So attention is about three quarters of the step. Compared with a 512² image (1,024 tokens), attention grows $(118{,}800/1{,}024)^2 \approx 13{,}500$ times. One head's score matrix would be $1.4 \times 10^{10}$ entries (≈ 28 GB in bf16), so it must never be stored.
+
+    **Levers:**
+
+    - FlashAttention-class kernels (memory $O(N)$, same FLOPs).
+    - Context parallelism (Ulysses / ring) to spread one sequence over GPUs: latency, not cost.
+    - Fewer tokens: a stronger VAE (LTX-Video: 8 × 32 × 32 → 6,144 tokens for 121 frames at 768 × 512) or bigger patches, at some quality cost.
+    - Factorised spatial + temporal attention (≈ 33× fewer score entries here) or sparse/windowed attention: cheaper, but large motion and consistency suffer.
+    - Generate fewer frames or lower resolution, then interpolate and upscale.
+  ru: |
+    **Токены.** 129 кадров через каузальный VAE с 4× по времени: $1 + 128/4 = 33$ латентных кадра. 720 × 1280 / 8 = 90 × 160. Патч 1 × 2 × 2: 45 × 80 = 3 600 токенов на латентный кадр. Всего $33 \times 3\,600 = 118\,800$ токенов.
+
+    **Attention.** На слой $4N^2d = 4 \times 118\,800^2 \times 3\,072 \approx 1{,}7 \times 10^{14}$ FLOPs. При 60 слоях ≈ 10,4 PFLOP на шаг против ≈ 3,1 PFLOP у линейных слоёв модели на 13B ($2PN$). Значит, attention — около трёх четвертей шага. По сравнению с картинкой 512² (1 024 токена) attention вырос в $(118\,800/1\,024)^2 \approx 13\,500$ раз. Матрица оценок одной головы — $1{,}4 \times 10^{10}$ элементов (≈ 28 GB в bf16), поэтому её нельзя хранить.
+
+    **Рычаги:**
+
+    - Ядра класса FlashAttention (память $O(N)$, FLOPs те же).
+    - Context parallelism (Ulysses / ring), чтобы разложить одну последовательность по GPU: снижает задержку, но не стоимость.
+    - Меньше токенов: более сильный VAE (LTX-Video: 8 × 32 × 32 → 6 144 токена на 121 кадр 768 × 512) или большие патчи — ценой части качества.
+    - Факторизованный attention по пространству + времени (здесь ≈ 33× меньше элементов оценок) или разреженный/оконный: дешевле, но страдают сильное движение и согласованность.
+    - Генерировать меньше кадров или меньшее разрешение, потом интерполировать кадры и увеличивать разрешение.
+fm-video-tokens.follow_ups:
+  en: ["What does the token count become if the VAE did not compress time?", "Why does the first frame get its own latent frame?"]
+  ru: ["Сколько будет токенов, если VAE не сжимает время?", "Почему первый кадр получает свой отдельный латентный кадр?"]
+
+fm-timestep-sampling.q: { en: "Why do SD3-style models sample t from a logit-normal distribution and shift it with resolution? What happens if you get it wrong?", ru: "Зачем модели в стиле SD3 берут t из logit-normal распределения и сдвигают его в зависимости от разрешения? Что будет, если ошибиться?" }
+fm-timestep-sampling.key_points:
+  en:
+    - "Both ends of t are easy (almost clean / almost noise); the middle decides the content"
+    - "Logit-normal: t = sigmoid(u), u ~ N(m, s²); m = 0, s = 1 puts 68% of samples in [0.27, 0.73] vs 46% uniform"
+    - "Higher resolution: neighbouring pixels average the noise away → same t destroys less → shift towards noise"
+    - "t' = αt / (1 + (α − 1)t); SD3 α = 3 at 1024²; FLUX α = e^μ with μ from 0.5 (256 tokens) to 1.15 (4,096)"
+    - "Wrong shift: duplicated objects / broken layout (too little) or waxy, low detail (too much)"
+  ru:
+    - "Оба края по t простые (почти чисто / почти шум); середина решает содержание"
+    - "Logit-normal: t = sigmoid(u), u ~ N(m, s²); m = 0, s = 1 кладёт 68% сэмплов в [0,27; 0,73] против 46% при равномерном"
+    - "Высокое разрешение: соседние пиксели усредняют шум → тот же t разрушает меньше → сдвиг к шуму"
+    - "t' = αt / (1 + (α − 1)t); SD3 α = 3 при 1024²; FLUX α = e^μ, μ от 0,5 (256 токенов) до 1,15 (4 096)"
+    - "Не тот сдвиг: дубли объектов / сломанная композиция (мало) или «восковые» картинки без деталей (много)"
+fm-timestep-sampling.answer:
+  en: |
+    **Logit-normal.** Near $t = 0$ the input is almost clean and near $t = 1$ almost pure noise: both are easy to predict. The middle is where the model decides layout and content. SD3 samples $u \sim \mathcal{N}(0, 1)$ and uses $t = \mathrm{sigmoid}(u)$: 68% of samples land in $[0.27, 0.73]$, against 46% with uniform $t$, and only about 0.2% above 0.95. In SD3's comparison of 61 formulations this variant ranked well most consistently.
+
+    **Resolution shift.** Noise is independent per pixel, but content is shared by neighbours. A 1024² image has 16× the pixels of a 256² one, so averaging neighbours removes more noise, and the same $t$ leaves the image more recognisable. Fix: $t' = \alpha t / (1 + (\alpha - 1) t)$ with $\alpha = \sqrt{m/n}$ (pixel counts). SD3 used $\alpha = 3$ at 1024², for training and sampling: $t = 0.5$ becomes $0.75$. FLUX.1 computes $\alpha = e^\mu$ with $\mu$ linear in the token count (0.5 at 256, 1.15 at 4,096, so $\alpha \approx 3.2$ at 1024²). Video models shift more: HunyuanVideo uses 7 at 50 steps.
+
+    **If wrong:** too little shift at high resolution leaves the global structure undecided: duplicated objects, broken composition. Too much: smooth, waxy images without fine detail. Debug with a fixed prompt set at each resolution and a sweep of shift values.
+  ru: |
+    **Logit-normal.** Около $t = 0$ вход почти чистый, около $t = 1$ — почти чистый шум: обе задачи простые. В середине модель решает композицию и содержание. SD3 берёт $u \sim \mathcal{N}(0, 1)$ и $t = \mathrm{sigmoid}(u)$: 68% сэмплов попадают в $[0.27, 0.73]$ против 46% при равномерном $t$, и только около 0,2% — выше 0,95. В сравнении 61 варианта постановки в SD3 этот вариант стабильнее всех был среди лучших.
+
+    **Сдвиг по разрешению.** Шум в каждом пикселе независимый, а содержание общее у соседей. У картинки 1024² в 16 раз больше пикселей, чем у 256², поэтому усреднение соседей убирает больше шума, и при том же $t$ картинка узнаваемее. Решение: $t' = \alpha t / (1 + (\alpha - 1) t)$ при $\alpha = \sqrt{m/n}$ (число пикселей). SD3 использовала $\alpha = 3$ при 1024², в обучении и при генерации: $t = 0.5$ становится $0.75$. FLUX.1 считает $\alpha = e^\mu$, где $\mu$ линейно зависит от числа токенов (0,5 при 256, 1,15 при 4 096, значит $\alpha \approx 3{,}2$ при 1024²). Видеомодели сдвигают сильнее: HunyuanVideo использует 7 при 50 шагах.
+
+    **Если ошибиться:** слишком маленький сдвиг на высоком разрешении оставляет общую структуру нерешённой — дубли объектов, сломанная композиция. Слишком большой — гладкие «восковые» картинки без мелких деталей. Отлаживайте на фиксированном наборе промптов на каждом разрешении с перебором значений сдвига.
+fm-timestep-sampling.follow_ups:
+  en: ["Is the shift used at training time, sampling time, or both?", "How does this relate to the zero-terminal-SNR problem in diffusion?"]
+  ru: ["Сдвиг используют при обучении, при генерации или и там, и там?", "Как это связано с проблемой ненулевого SNR в конце у диффузии?"]
+
+fm-few-steps.q: { en: "Your flow-matching image model needs 40 steps with CFG. Product wants under 1 second. Design the path to 4 steps.", ru: "Вашей flow-matching модели картинок нужно 40 шагов с CFG. Продукт хочет меньше 1 секунды. Спроектируйте путь до 4 шагов." }
+fm-few-steps.key_points:
+  en:
+    - "Baseline cost: 40 steps × 2 calls = 80 network calls"
+    - "Free first: better schedule/shift, fewer steps with a good solver, FP8, compile, caching"
+    - "Guidance distillation: one call per step (FLUX.1 [dev]) → 2×"
+    - "Reflow straightens paths (InstaFlow: 1 step after reflow + distillation); adversarial distillation (LADD → SD3-Turbo 4 steps; FLUX.1 [schnell] 1–4)"
+    - "Measure diversity, CFG/negative-prompt response, LoRA compatibility; human side-by-side on a fixed prompt set"
+  ru:
+    - "Исходная стоимость: 40 шагов × 2 вызова = 80 вызовов сети"
+    - "Сначала бесплатное: лучшее расписание/сдвиг, меньше шагов с хорошим солвером, FP8, compile, кэширование"
+    - "Guidance distillation: один вызов на шаг (FLUX.1 [dev]) → 2×"
+    - "Reflow выпрямляет пути (InstaFlow: 1 шаг после reflow + дистилляции); состязательная дистилляция (LADD → SD3-Turbo, 4 шага; FLUX.1 [schnell], 1–4)"
+    - "Мерить разнообразие, реакцию на CFG/негативный промпт, совместимость с LoRA; сравнения людьми на фиксированном наборе промптов"
+fm-few-steps.answer:
+  en: |
+    Today: 40 steps × 2 calls (CFG) = 80 network calls. Target: 4 calls, 20× fewer.
+
+    1. **Free wins (days):** check the timestep shift for the resolution, try 20–28 steps with the same quality, FP8, `torch.compile`, fused attention. Maybe 2–3×.
+    2. **Guidance distillation:** train a student that takes the guidance scale as input and returns the guided velocity in one call. 2× at the same steps; FLUX.1 [dev] ships this way.
+    3. **Step distillation to 4 steps.** Options:
+       - **Reflow** first: generate (noise, image) pairs with the teacher and retrain on straight lines between them. Paths straighten, so few Euler steps work; InstaFlow combined reflow and distillation to reach one step on Stable Diffusion.
+       - **Adversarial distillation** (LADD): a latent discriminator keeps 1–4-step outputs sharp. SD3-Turbo: 4 steps, no guidance. FLUX.1 [schnell]: 1–4 steps.
+       - Consistency / LCM-style distillation is a cheaper alternative.
+    4. **Validate:** human side-by-side vs the 40-step teacher on a fixed prompt set, plus diversity (pairwise similarity of samples per prompt), prompt following, and whether existing LoRAs and negative prompts still work. Ship behind a flag with the teacher as a fallback for "high quality" mode.
+  ru: |
+    Сейчас: 40 шагов × 2 вызова (CFG) = 80 вызовов сети. Цель: 4 вызова, в 20 раз меньше.
+
+    1. **Бесплатное (дни):** проверить сдвиг $t$ для разрешения, попробовать 20–28 шагов без потери качества, FP8, `torch.compile`, fused attention. Возможно, 2–3×.
+    2. **Guidance distillation:** обучить ученика, который получает силу guidance на вход и возвращает «направленную» скорость за один вызов. 2× при том же числе шагов; так выпущен FLUX.1 [dev].
+    3. **Дистилляция шагов до 4.** Варианты:
+       - Сначала **reflow**: сгенерировать учителем пары (шум, картинка) и дообучить на прямых между ними. Пути выпрямляются, и хватает немногих шагов Эйлера; InstaFlow сочетал reflow и дистилляцию и дошёл до одного шага на Stable Diffusion.
+       - **Состязательная дистилляция** (LADD): латентный дискриминатор держит выходы на 1–4 шагах резкими. SD3-Turbo: 4 шага без guidance. FLUX.1 [schnell]: 1–4 шага.
+       - Дистилляция в стиле consistency / LCM — более дешёвая альтернатива.
+    4. **Проверка:** сравнение людьми бок о бок с учителем на 40 шагах на фиксированном наборе промптов, плюс разнообразие (попарная похожесть сэмплов на один промпт), следование промпту и работают ли старые LoRA и негативные промпты. Выкатывать за флагом, с учителем как запасным режимом «высокое качество».
+fm-few-steps.follow_ups:
+  en: ["Why does caching between steps help less for a 4-step model?", "What does a 1-step model do to the guidance scale knob?"]
+  ru: ["Почему кэширование между шагами мало помогает модели на 4 шага?", "Что 1-шаговая модель делает с ручкой силы guidance?"]
+
+fm-debug-res.q: { en: "A text-to-image flow model trained at 512² is fine-tuned and served at 1024². Images now show duplicated objects and broken layouts. What is going on, and how do you fix it?", ru: "Flow-модель text-to-image, обученную на 512², дообучили и запустили на 1024². На картинках дубли объектов и сломанная композиция. Что происходит и как исправить?" }
+fm-debug-res.key_points:
+  en:
+    - "Likely no (or too small) resolution shift: at 1024² the same t is less noisy in effect"
+    - "Layout is decided at high noise; without the shift the model spends too few steps there"
+    - "Fix: shift t (SD3: α = 3 at 1024², α ≈ √(m/n)) in fine-tuning and sampling, consistently"
+    - "Other causes: position embedding range (RoPE/positional extrapolation), too little high-res data, aspect-ratio buckets missing"
+    - "Check: sweep shift values on a fixed prompt set; compare to a 512² render; look at the x̂0 prediction at high t"
+  ru:
+    - "Скорее всего, нет сдвига по разрешению (или он слишком мал): на 1024² тот же t по сути менее шумный"
+    - "Композиция решается при сильном шуме; без сдвига модель тратит туда слишком мало шагов"
+    - "Исправление: сдвиг t (SD3: α = 3 при 1024², α ≈ √(m/n)) при дообучении и генерации, одинаково"
+    - "Другие причины: диапазон позиционных эмбеддингов (экстраполяция RoPE/позиций), мало данных высокого разрешения, нет бакетов по пропорциям"
+    - "Проверка: перебор сдвига на фиксированном наборе промптов; сравнение с рендером 512²; смотреть предсказание x̂0 при большом t"
+fm-debug-res.answer:
+  en: |
+    The classic cause is a **missing resolution shift**. At 1024² there are 4× more pixels per object than at 512². Noise is independent per pixel, so neighbours average it out; at the same $t$ the image is *less* destroyed. The model therefore decides the global layout too late, from local patches, and repeats objects.
+
+    **Fix:** shift the timesteps towards noise, $t' = \alpha t/(1 + (\alpha - 1)t)$, with $\alpha \approx \sqrt{1024^2/512^2} = 2$ as a starting point (SD3 used 3 at 1024² relative to its base). Use the same shift in fine-tuning and in the sampler; a mismatch between the two is its own bug.
+
+    **Also check:**
+
+    - Position embeddings: were RoPE or learned positions trained only up to 512² grids? Extrapolation can cause repetition.
+    - Data: enough real high-resolution images, and aspect-ratio buckets instead of crops.
+    - CFG scale: very high guidance at high resolution can also produce repeated patterns.
+
+    **How to confirm:** render a fixed prompt set with shift 1, 2, 3, 4; look at the predicted $\hat x_0 = x_t - t\hat v$ after the first one or two steps. If the layout appears there with a larger shift and not without it, the shift was the problem.
+  ru: |
+    Классическая причина — **нет сдвига по разрешению**. На 1024² на объект приходится в 4 раза больше пикселей, чем на 512². Шум в каждом пикселе независимый, поэтому соседи его усредняют; при том же $t$ картинка разрушена *меньше*. Модель решает общую композицию слишком поздно, по локальным кусочкам, и повторяет объекты.
+
+    **Исправление:** сдвинуть $t$ к шуму, $t' = \alpha t/(1 + (\alpha - 1)t)$, начиная с $\alpha \approx \sqrt{1024^2/512^2} = 2$ (SD3 использовала 3 при 1024² относительно своей базы). Тот же сдвиг — и при дообучении, и в сэмплере; расхождение между ними — отдельный баг.
+
+    **Ещё проверить:**
+
+    - Позиционные эмбеддинги: RoPE или обучаемые позиции видели только сетки 512²? Экстраполяция может давать повторы.
+    - Данные: достаточно ли настоящих картинок высокого разрешения и есть ли бакеты по пропорциям вместо кропов.
+    - Силу CFG: очень сильный guidance на высоком разрешении тоже даёт повторяющиеся узоры.
+
+    **Как подтвердить:** отрендерить фиксированный набор промптов со сдвигом 1, 2, 3, 4; смотреть предсказание $\hat x_0 = x_t - t\hat v$ после первого-второго шага. Если с большим сдвигом композиция там появляется, а без него нет — дело было в сдвиге.
+fm-debug-res.follow_ups:
+  en: ["Would you expect the same problem for a 5-second vs a 10-second video at the same resolution?"]
+  ru: ["Ожидаете ли вы ту же проблему для видео 5 секунд против 10 секунд при том же разрешении?"]
+
+fm-debug-garbage.q: { en: "You rewrote the training loop of a DiT from DDPM to flow matching. The loss goes down nicely, but samples are grey mush or saturated noise. Where do you look?", ru: "Вы переписали цикл обучения DiT с DDPM на flow matching. Loss красиво падает, а сэмплы — серая каша или насыщенный шум. Где искать?" }
+fm-debug-garbage.key_points:
+  en:
+    - "Convention mismatch: t = 0 data vs t = 0 noise between loss and sampler; sign of v (ε − x0 vs x0 − ε)"
+    - "Sampler direction: integrating from t = 0 to 1, or adding instead of subtracting"
+    - "Timestep scale: [0, 1] in one place, [0, 1000] in the embedding elsewhere"
+    - "Broadcasting t over (B, C, T, H, W); latent scaling/shift of the VAE not applied or applied twice"
+    - "Unit test: true velocity + 1 Euler step on one example must return it; overfit 1 image; check x̂0 = x_t − t·v̂ during training"
+  ru:
+    - "Расхождение соглашений: t = 0 — данные против t = 0 — шум между loss и сэмплером; знак v (ε − x0 против x0 − ε)"
+    - "Направление сэмплера: интегрируют от t = 0 к 1 или прибавляют вместо вычитания"
+    - "Масштаб t: [0, 1] в одном месте, [0, 1000] в эмбеддинге в другом"
+    - "Broadcast t по (B, C, T, H, W); масштаб/сдвиг латента VAE не применён или применён дважды"
+    - "Юнит-тест: настоящая скорость + 1 шаг Эйлера на одном примере должны его вернуть; переобучить на 1 картинке; смотреть x̂0 = x_t − t·v̂ при обучении"
+fm-debug-garbage.answer:
+  en: |
+    A falling loss only says the network fits *its* target. The bug is usually that the sampler assumes a different target.
+
+    1. **Convention.** Does the loss use $t = 0$ = data while the sampler (copied from a paper like Wan or Lipman et al.) uses $t = 0$ = noise? Is the target $\varepsilon - x_0$ while the sampler expects $x_0 - \varepsilon$? Either one walks away from the data.
+    2. **Direction of integration.** The sampler must go from noise to data: with my convention $t$ decreases and $x \leftarrow x + (t_\text{next} - t)\,v$ with a negative step.
+    3. **Timestep scale.** The embedding gets `t` in [0, 1] in training and `1000 * t` at sampling (or the reverse). The model sees timesteps it never trained on.
+    4. **Shapes and scaling.** `t` broadcast over the wrong axis (one $t$ per channel instead of per sample); the VAE latent scale/shift factor missing at decode or applied twice.
+
+    **Tests that catch all of these in minutes:**
+
+    - With the *true* velocity ($\varepsilon - x_0$), one Euler step from $x_1 = \varepsilon$ must return $x_0$ exactly.
+    - Overfit one image: sampling must reproduce it.
+    - During training, log $\hat x_0 = x_t - t\hat v$ as an image at a few $t$. If it looks right in training but sampling fails, the bug is in the sampler.
+  ru: |
+    Падающий loss говорит лишь, что сеть подстраивается под *свою* цель. Обычно баг в том, что сэмплер предполагает другую цель.
+
+    1. **Соглашение.** В loss $t = 0$ — данные, а сэмплер (скопированный из статьи вроде Wan или Lipman et al.) считает $t = 0$ шумом? Цель $\varepsilon - x_0$, а сэмплер ждёт $x_0 - \varepsilon$? Любое из этого уводит от данных.
+    2. **Направление интегрирования.** Сэмплер должен идти от шума к данным: в моём соглашении $t$ убывает, и $x \leftarrow x + (t_\text{next} - t)\,v$ с отрицательным шагом.
+    3. **Масштаб $t$.** В эмбеддинг при обучении идёт `t` из [0, 1], а при генерации — `1000 * t` (или наоборот). Модель видит шаги, на которых не училась.
+    4. **Формы и масштаб.** `t` растянут не по той оси (свой $t$ на канал вместо сэмпла); коэффициент масштаба/сдвига латента VAE пропущен при декодировании или применён дважды.
+
+    **Тесты, которые ловят всё это за минуты:**
+
+    - С *настоящей* скоростью ($\varepsilon - x_0$) один шаг Эйлера из $x_1 = \varepsilon$ должен вернуть $x_0$ точно.
+    - Переобучить на одной картинке: генерация должна её воспроизвести.
+    - Во время обучения логировать $\hat x_0 = x_t - t\hat v$ как картинку при нескольких $t$. Если при обучении она правильная, а генерация ломается — баг в сэмплере.
+fm-debug-garbage.follow_ups:
+  en: ["The samples are fine but slightly washed out at every resolution. What else could it be?"]
+  ru: ["Сэмплы нормальные, но немного блёклые при любом разрешении. Что это ещё может быть?"]
+
+# ---------------- Lead ----------------
+fm-cost.q: { en: "Estimate the GPU cost of one 1024² image and of one second of 720p video for open DiT-based models. State your assumptions.", ru: "Оцените стоимость в GPU одной картинки 1024² и одной секунды видео 720p для открытых моделей на DiT. Назовите допущения." }
+fm-cost.key_points:
+  en:
+    - "FLOPs per step ≈ 2·P·N (linear) + L·4N²d (attention); × steps; × 2 with CFG"
+    - "Assumptions: ~1,000 TFLOP/s peak, 40% achieved → 400 TFLOP/s; \\$3 per GPU-hour"
+    - "Image (12B, 4,096 tokens): ≈ 110 TFLOP/step; 30 steps ≈ 8 s ≈ \\$0.007; 4 steps ≈ 1 s"
+    - "Video (13B, 118,800 tokens): ≈ 13.5 PFLOP/step, ~75% attention; 50 steps ≈ 28 min ≈ \\$1.40 per ~5 s clip ≈ \\$0.26/s"
+    - "Validate with one real benchmark; video cost is superlinear in duration and resolution"
+  ru:
+    - "FLOPs на шаг ≈ 2·P·N (линейные) + L·4N²d (attention); × шаги; × 2 с CFG"
+    - "Допущения: пик ~1 000 TFLOP/s, достигается 40% → 400 TFLOP/s; \\$3 за GPU-час"
+    - "Картинка (12B, 4 096 токенов): ≈ 110 TFLOP/шаг; 30 шагов ≈ 8 с ≈ \\$0,007; 4 шага ≈ 1 с"
+    - "Видео (13B, 118 800 токенов): ≈ 13,5 PFLOP/шаг, ~75% attention; 50 шагов ≈ 28 мин ≈ \\$1,40 за ролик ~5 с ≈ \\$0,26/с"
+    - "Проверить одним реальным бенчмарком; стоимость видео растёт быстрее, чем линейно, с длительностью и разрешением"
+fm-cost.answer:
+  en: |
+    **Method.** FLOPs per forward ≈ $2PN$ (linear layers) + $L \cdot 4N^2 d$ (attention). Multiply by steps, and by 2 with CFG. Assume an H100 at ~1,000 TFLOP/s bf16 peak with 40% utilisation → **400 TFLOP/s**, and **\$3 per GPU-hour**. All of this is an estimate to within about 2×.
+
+    **Image, FLUX.1-sized** (12B, 57 layers, $d = 3072$, 4,096 tokens):
+
+    - Linear: $2 \times 12 \times 10^9 \times 4{,}096 \approx 98$ TFLOP; attention: $57 \times 4 \times 4{,}096^2 \times 3{,}072 \approx 12$ TFLOP → **≈ 110 TFLOP per step**.
+    - 30 steps, guidance-distilled (one call): 3.3 PFLOP / 400 TFLOP/s ≈ **8 s ≈ \$0.007**. A 4-step model: ≈ 1.1 s ≈ \$0.001.
+
+    **Video, HunyuanVideo-sized** (13B, 60 layers, $d = 3072$, 118,800 tokens for 129 frames at 720p):
+
+    - Linear: $2 \times 13 \times 10^9 \times 118{,}800 \approx 3.1$ PFLOP; attention: $60 \times 4 \times 118{,}800^2 \times 3{,}072 \approx 10.4$ PFLOP → **≈ 13.5 PFLOP per step**.
+    - 50 steps: 675 PFLOP / 400 TFLOP/s ≈ 1,700 s ≈ **28 GPU-minutes ≈ \$1.40 per clip**. At an assumed 24 fps the clip is ≈ 5.4 s, so **≈ \$0.26 per second**.
+
+    **Take-aways for planning:** video is ~200× the image cost per output; three quarters of it is attention, so doubling duration roughly triples to quadruples the cost. The biggest levers are steps (distillation), tokens (VAE, resolution) and attention efficiency. Before committing, run one real benchmark to replace the 40% guess.
+  ru: |
+    **Метод.** FLOPs на проход ≈ $2PN$ (линейные слои) + $L \cdot 4N^2 d$ (attention). Умножить на шаги и на 2 с CFG. Допустим H100 с пиком ~1 000 TFLOP/s в bf16 и загрузкой 40% → **400 TFLOP/s**, и **\$3 за GPU-час**. Всё это оценка с точностью примерно до 2×.
+
+    **Картинка, модель размера FLUX.1** (12B, 57 слоёв, $d = 3072$, 4 096 токенов):
+
+    - Линейные: $2 \times 12 \times 10^9 \times 4\,096 \approx 98$ TFLOP; attention: $57 \times 4 \times 4\,096^2 \times 3\,072 \approx 12$ TFLOP → **≈ 110 TFLOP на шаг**.
+    - 30 шагов, guidance-distilled (один вызов): 3,3 PFLOP / 400 TFLOP/s ≈ **8 с ≈ \$0,007**. Модель на 4 шага: ≈ 1,1 с ≈ \$0,001.
+
+    **Видео, модель размера HunyuanVideo** (13B, 60 слоёв, $d = 3072$, 118 800 токенов на 129 кадров 720p):
+
+    - Линейные: $2 \times 13 \times 10^9 \times 118\,800 \approx 3{,}1$ PFLOP; attention: $60 \times 4 \times 118\,800^2 \times 3\,072 \approx 10{,}4$ PFLOP → **≈ 13,5 PFLOP на шаг**.
+    - 50 шагов: 675 PFLOP / 400 TFLOP/s ≈ 1 700 с ≈ **28 GPU-минут ≈ \$1,40 за ролик**. При допущенных 24 fps ролик ≈ 5,4 с, то есть **≈ \$0,26 за секунду**.
+
+    **Выводы для планирования:** видео в ~200 раз дороже картинки за один результат; три четверти — attention, поэтому удвоение длительности увеличивает стоимость примерно в 3–4 раза. Главные рычаги — шаги (дистилляция), токены (VAE, разрешение) и эффективность attention. Прежде чем принимать решение, сделайте один реальный бенчмарк вместо догадки про 40%.
+fm-cost.follow_ups:
+  en: ["Which of your assumptions would you measure first, and how?", "How does the cost change with CFG and with a 4-step distilled video model?"]
+  ru: ["Какое допущение вы бы измерили первым и как?", "Как меняется стоимость с CFG и с дистиллированной видеомоделью на 4 шага?"]
+
+fm-latency.q: { en: "A 720p text-to-video feature takes 10 minutes per clip on 8 GPUs. You need it 10× faster without a big quality drop. Which levers do you pull, in what order?", ru: "Функция text-to-video 720p делает ролик за 10 минут на 8 GPU. Нужно в 10 раз быстрее без сильной потери качества. Какие рычаги и в каком порядке?" }
+fm-latency.key_points:
+  en:
+    - "Profile first: steps × calls × per-step time; attention share; VAE decode; communication"
+    - "Steps: guidance distillation (2×), step distillation 50 → 4–8 (Wan reports 10–20× with LCM-style distillation)"
+    - "Per step: FP8 attention/linear, fused kernels; caching (TeaCache, training-free, up to ~4× reported)"
+    - "Tokens: lower internal resolution / frame rate + upscaler and frame interpolation; sparse attention"
+    - "Parallelism (Ulysses/ring) cuts latency, not cost; validate with VBench + human side-by-side, watch motion and diversity"
+  ru:
+    - "Сначала профилирование: шаги × вызовы × время шага; доля attention; декодирование VAE; коммуникации"
+    - "Шаги: guidance distillation (2×), дистилляция 50 → 4–8 (Wan сообщает о 10–20× с дистилляцией в стиле LCM)"
+    - "Шаг: FP8 для attention/линейных, fused kernels; кэширование (TeaCache, без обучения, до ~4× по их данным)"
+    - "Токены: ниже внутреннее разрешение / частота кадров + апскейлер и интерполяция кадров; разреженный attention"
+    - "Параллелизм (Ulysses/ring) снижает задержку, не стоимость; проверять VBench + сравнениями людьми, следить за движением и разнообразием"
+fm-latency.answer:
+  en: |
+    **Profile first.** Split the 10 minutes into: steps × calls per step × time per call, the attention share of each call, VAE decode, and inter-GPU communication. At 720p, attention is usually most of each call.
+
+    **Then, in order of value per effort:**
+
+    1. **Fewer calls.** Guidance distillation removes the second CFG call: 2×. Step distillation from ~50 to 4–8 steps: Wan's report cites 10–20× from LCM-style distillation. This alone can reach the target, at the price of some diversity and motion. Validate it hardest.
+    2. **Skip work between steps.** Training-free caching such as TeaCache reuses block outputs when the input barely changed; up to 4.41× reported on a video model. Little left to skip once you are at 4 steps, so pick one of 1 or 2 as the main lever.
+    3. **Cheaper calls.** FP8 for linear layers and attention, better attention kernels, `torch.compile`. Often 1.5–2×.
+    4. **Fewer tokens.** Generate at a lower internal resolution or frame rate, then a fast upscaler and frame interpolation. Sparse or windowed attention for long clips.
+    5. **Parallelism.** Already on 8 GPUs; check the scaling efficiency of Ulysses/ring. It cuts latency but not GPU-minutes, so it does not help the cost.
+
+    **Guardrails:** a fixed prompt set, VBench dimensions (especially dynamic degree, to catch "faster but static"), and a human side-by-side before shipping. Keep the slow path as a "high quality" option.
+  ru: |
+    **Сначала профилирование.** Разложите 10 минут на: шаги × вызовы на шаг × время вызова, долю attention в каждом вызове, декодирование VAE и обмен данными между GPU. На 720p attention обычно занимает большую часть вызова.
+
+    **Затем по порядку пользы на усилие:**
+
+    1. **Меньше вызовов.** Guidance distillation убирает второй вызов CFG: 2×. Дистилляция шагов с ~50 до 4–8: в отчёте Wan — 10–20× от дистилляции в стиле LCM. Одно это может дать цель — ценой части разнообразия и движения. Проверяйте это строже всего.
+    2. **Пропуск работы между шагами.** Кэширование без обучения, например TeaCache, переиспользует выходы блоков, когда вход почти не изменился; до 4,41× на видеомодели по их данным. На 4 шагах пропускать почти нечего, так что основным рычагом выбирают что-то одно из пунктов 1 и 2.
+    3. **Дешевле вызовы.** FP8 для линейных слоёв и attention, лучшие ядра attention, `torch.compile`. Часто 1,5–2×.
+    4. **Меньше токенов.** Генерировать в меньшем внутреннем разрешении или с меньшей частотой кадров, потом быстрый апскейлер и интерполяция кадров. Разреженный или оконный attention для длинных роликов.
+    5. **Параллелизм.** Уже 8 GPU; проверьте, насколько хорошо масштабируется Ulysses/ring. Он снижает задержку, но не GPU-минуты, поэтому стоимости не помогает.
+
+    **Ограничители:** фиксированный набор промптов, измерения VBench (особенно dynamic degree, чтобы поймать «быстрее, но статично») и сравнение людьми бок о бок перед выкаткой. Оставьте медленный путь как вариант «высокое качество».
+fm-latency.follow_ups:
+  en: ["Which of these changes need retraining, and which are drop-in?"]
+  ru: ["Какие из этих изменений требуют обучения, а какие подключаются сразу?"]
+
+fm-eval.q: { en: "You trained a new text-to-video model. How do you decide whether it is better than the current one and safe to ship?", ru: "Вы обучили новую модель text-to-video. Как решить, что она лучше текущей и её можно выкатывать?" }
+fm-eval.key_points:
+  en:
+    - "No single metric: FVD for regressions, VBench for per-skill breakdown, human preference as the decision"
+    - "FVD caveats: ignores the prompt, feature-network bias, noisy, not comparable across setups"
+    - "VBench: 16 dimensions validated against human preference; read dynamic degree next to smoothness"
+    - "Targeted sets: motion/physics, hands/faces, text, counts/positions, I2V first-frame fidelity, long prompts"
+    - "Ship gates: side-by-side win rate with confidence interval, safety filters, latency/cost budget, staged rollout"
+  ru:
+    - "Одной метрики нет: FVD для регрессий, VBench для разбивки по навыкам, предпочтения людей — для решения"
+    - "Оговорки FVD: игнорирует промпт, смещение сети признаков, шумная, несравнима между разными настройками"
+    - "VBench: 16 измерений, проверенных против предпочтений людей; dynamic degree читать рядом с плавностью"
+    - "Точечные наборы: движение/физика, руки/лица, текст, количество/расположение, первый кадр для I2V, длинные промпты"
+    - "Условия выкатки: доля побед в сравнениях с доверительным интервалом, фильтры безопасности, бюджет задержки/стоимости, постепенная выкатка"
+fm-eval.answer:
+  en: |
+    Use layers of evidence, cheapest first, and decide on human preference.
+
+    1. **Automatic regression checks.** FVD on a fixed reference set, to catch obvious breakage between checkpoints. Do not over-trust it: it ignores the prompt, depends on the feature network, is noisy with few samples, and is not comparable across papers.
+    2. **VBench-style breakdown.** 16 dimensions (subject and background consistency, flicker, motion smoothness, dynamic degree, aesthetics, object class, spatial relationships…), validated against human preference. It tells you *which* skill moved. Watch the classic trap: smoothness goes up because the model barely moves; read dynamic degree next to it.
+    3. **Targeted prompt sets** for what your users care about: physics and object permanence, hands and faces, text, counts and positions, camera control, first-frame fidelity for image-to-video, long detailed prompts.
+    4. **Human side-by-side** (new vs current, same prompts and seeds, blind, randomised order). Decide on the win rate with a confidence interval, overall and per category.
+    5. **Ship gates:** safety and misuse filters (people, NSFW, watermarking/provenance), latency and cost within budget, then a staged rollout with online signals (regeneration rate, downloads, complaints).
+  ru: |
+    Слои доказательств, от дешёвых к дорогим; решение — по предпочтениям людей.
+
+    1. **Автоматические проверки на регрессии.** FVD на фиксированном эталонном наборе, чтобы ловить явные поломки между чекпойнтами. Не доверяйте слишком: игнорирует промпт, зависит от сети признаков, шумит на малом числе сэмплов и несравним между статьями.
+    2. **Разбивка в стиле VBench.** 16 измерений (согласованность объекта и фона, мерцание, плавность движения, dynamic degree, эстетика, класс объекта, пространственные отношения…), проверенных против предпочтений людей. Показывает, *какой* навык сдвинулся. Классическая ловушка: плавность растёт, потому что модель почти не двигается; смотрите рядом dynamic degree.
+    3. **Точечные наборы промптов** под то, что важно пользователям: физика и постоянство объектов, руки и лица, текст, количество и расположение, управление камерой, точность первого кадра для image-to-video, длинные подробные промпты.
+    4. **Сравнение людьми бок о бок** (новая против текущей, те же промпты и seeds, вслепую, случайный порядок). Решение по доле побед с доверительным интервалом — в целом и по категориям.
+    5. **Условия выкатки:** фильтры безопасности и злоупотреблений (люди, NSFW, водяные знаки / происхождение контента), задержка и стоимость в бюджете, затем постепенная выкатка с онлайн-сигналами (частота перегенераций, скачивания, жалобы).
+fm-eval.follow_ups:
+  en: ["How many prompts and raters do you need for a side-by-side to detect a 55% vs 50% win rate?"]
+  ru: ["Сколько промптов и оценщиков нужно, чтобы сравнение бок о бок заметило 55% побед против 50%?"]
+
+fm-build-buy.q: { en: "Your company wants branded product videos. Do you use an API, fine-tune open weights, or train your own model? How do you decide?", ru: "Компании нужны брендовые видео продуктов. Берёте API, дообучаете открытые веса или обучаете свою модель? Как решить?" }
+fm-build-buy.key_points:
+  en:
+    - "Start from the requirement: look/consistency, volume, latency, data privacy, legal risk"
+    - "API: fastest, best quality now; per-call price, no control, data leaves"
+    - "Open weights + LoRA/fine-tuning: brand look, on-prem, cheap at volume; need GPUs + inference team"
+    - "Training from scratch: only if you are a model company or the domain is very different"
+    - "Licences differ: FLUX.1 [schnell] Apache 2.0 vs [dev] non-commercial; Wan 2.1 Apache 2.0; CogVideoX and HunyuanVideo own licences"
+  ru:
+    - "Начать с требований: стиль/согласованность, объём, задержка, приватность данных, юридический риск"
+    - "API: быстрее всего, лучшее качество сейчас; цена за вызов, нет контроля, данные уходят наружу"
+    - "Открытые веса + LoRA/дообучение: фирменный стиль, внутри компании, дёшево на объёме; нужны GPU и команда инференса"
+    - "Обучение с нуля: только если вы компания-разработчик моделей или домен совсем другой"
+    - "Лицензии разные: FLUX.1 [schnell] Apache 2.0, а [dev] некоммерческая; Wan 2.1 Apache 2.0; у CogVideoX и HunyuanVideo свои лицензии"
+fm-build-buy.answer:
+  en: |
+    Decide from the requirements, then test the cheapest option first.
+
+    - **API (closed models).** Best quality today and no infrastructure. Good for a prototype and low volume. Costs: per-second price at scale, no control over model updates (your look can change overnight), product images leave your network, limited fine-tuning.
+    - **Open weights + fine-tuning.** Take an open video model (for example Wan 2.1, Apache 2.0) and train LoRAs on the brand's products and style; see [fine-tuning image and video models](../gen-fine-tuning/). Wins on brand consistency, privacy and cost at volume. Costs: GPUs, an inference team, safety filters you own.
+    - **Train from scratch.** Millions of GPU-hours plus a data pipeline. Only if generation *is* your product or your domain is very unlike web video.
+
+    **Licences are a gate, not a footnote.** FLUX.1 [schnell] is Apache 2.0 while FLUX.1 [dev] is non-commercial. Wan 2.1 is Apache 2.0. CogVideoX and HunyuanVideo use their own licences, so read the terms (commercial use, territory, user caps, output rights). Ask legal before the pilot, not after.
+
+    **Plan:** two-week pilot. API baseline vs a LoRA on an open model, on 50 real brand prompts, judged side-by-side by the brand team, with cost per accepted video as the metric. Decide from that.
+  ru: |
+    Решайте от требований, затем сначала проверяйте самый дешёвый вариант.
+
+    - **API (закрытые модели).** Лучшее качество сегодня и никакой инфраструктуры. Хорошо для прототипа и малого объёма. Цена: оплата за секунду на объёме, нет контроля над обновлениями модели (ваш стиль может поменяться за ночь), картинки продукта уходят из вашей сети, ограниченное дообучение.
+    - **Открытые веса + дообучение.** Взять открытую видеомодель (например, Wan 2.1, Apache 2.0) и обучить LoRA на продуктах и стиле бренда; см. [дообучение моделей картинок и видео](../gen-fine-tuning/). Выигрывает по согласованности бренда, приватности и стоимости на объёме. Цена: GPU, команда инференса, свои фильтры безопасности.
+    - **Обучение с нуля.** Миллионы GPU-часов плюс пайплайн данных. Только если генерация *и есть* ваш продукт или ваш домен совсем не похож на видео из интернета.
+
+    **Лицензия — это барьер, а не сноска.** FLUX.1 [schnell] — Apache 2.0, а FLUX.1 [dev] — некоммерческая. Wan 2.1 — Apache 2.0. У CogVideoX и HunyuanVideo свои лицензии, поэтому читайте условия (коммерческое использование, территория, ограничения по пользователям, права на результат). Спросите юристов до пилота, а не после.
+
+    **План:** пилот на две недели. База на API против LoRA на открытой модели, на 50 реальных промптах бренда, оценка бок о бок командой бренда, метрика — стоимость одного принятого видео. Решение — по этим результатам.
+fm-build-buy.follow_ups:
+  en: ["What would change your answer if the videos must show real people?"]
+  ru: ["Что изменится в ответе, если на видео должны быть реальные люди?"]
