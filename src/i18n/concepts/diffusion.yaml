@@ -1,0 +1,742 @@
+# Text of the diffusion concept page. Page structure: src/content/concepts/gen/diffusion.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Diffusion models: from noise to images", ru: "Диффузионные модели: от шума к картинке" }
+summary:
+  en: "How a diffusion model turns random noise into an image step by step, how it is trained, how text steers it, and how it was made fast and cheap enough to ship."
+  ru: "Как диффузионная модель шаг за шагом превращает случайный шум в картинку, как её обучают, как текст управляет генерацией и как её сделали достаточно быстрой и дешёвой для продакшена."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Take a photo and add a little random noise to it. Then add a little more, and again, a thousand times. In the end you have pure static, like an old TV with no signal. This direction is easy: no learning is needed.
+
+    A **diffusion model** learns the opposite direction. You show it a noisy image and ask: "which part of this is noise?" If it can answer that at every noise level, you can **generate** new images:
+
+    1. Start from pure random noise.
+    2. Ask the model to predict the noise in it.
+    3. Remove a small part of that noise.
+    4. Repeat many times. Step by step, the static turns into a picture.
+
+    Think of a sculptor who removes a bit of stone with each pass. At first the shape is rough, later the details appear.
+
+    Three more ideas make it work in practice:
+
+    - **Text control.** The model also reads the prompt, so it removes noise "towards" an image that matches the text.
+    - **Latent space.** Stable Diffusion does not denoise pixels. It denoises a small compressed version of the image, then decodes it to pixels once at the end. This makes it many times cheaper.
+    - **Fewer steps.** The first models needed 1,000 steps, one network call each. Better samplers cut this to 20–50, and distilled models to 1–4.
+
+    Images and video use the same idea. A video model denoises a stack of frames together. Modern models replace the U-Net with a transformer and train with flow matching; see [DiT and flow matching](../dit-flow-matching/).
+  ru: |
+    Возьмите фотографию и добавьте к ней немного случайного шума. Потом ещё немного, и так тысячу раз. В конце останется чистая «рябь», как на старом телевизоре без сигнала. В эту сторону всё просто: учиться ничему не нужно.
+
+    **Диффузионная модель** учится идти в обратную сторону. Ей показывают зашумлённую картинку и спрашивают: «какая часть здесь шум?» Если модель умеет отвечать на любом уровне шума, она может **генерировать** новые картинки:
+
+    1. Начинаем с чистого случайного шума.
+    2. Просим модель предсказать шум в нём.
+    3. Убираем небольшую часть этого шума.
+    4. Повторяем много раз. Шаг за шагом рябь превращается в картинку.
+
+    Представьте скульптора, который за каждый проход снимает немного камня. Сначала форма грубая, потом появляются детали.
+
+    Ещё три идеи делают это практичным:
+
+    - **Управление текстом.** Модель читает и промпт, поэтому убирает шум «в сторону» картинки, которая подходит под текст.
+    - **Латентное пространство (latent space).** Stable Diffusion убирает шум не из пикселей, а из маленькой сжатой версии картинки. В пиксели её переводят один раз в самом конце. Это во много раз дешевле.
+    - **Меньше шагов.** Первым моделям нужно было 1000 шагов, по одному вызову сети на шаг. Сэмплеры получше сократили это до 20–50, а дистиллированные модели — до 1–4.
+
+    Для картинок и видео идея одна и та же. Видеомодель убирает шум сразу из стопки кадров. Современные модели заменили U-Net на трансформер и учатся через flow matching; см. [DiT и flow matching](../dit-flow-matching/).
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.body:
+  en: |
+    The toy below works with 2D points instead of images, so you can see every "pixel" move. First drag *t* in the forward mode and watch the data dissolve into noise. Then switch to reverse and step through generation. Try 1 step, then 20. Then pick a class and raise the guidance *w*.
+  ru: |
+    Игрушка ниже работает с точками на плоскости вместо картинок, поэтому видно, как двигается каждый «пиксель». Сначала в режиме «вперёд» подвигайте *t* и посмотрите, как данные растворяются в шуме. Потом переключитесь на «назад» и пройдите генерацию по шагам. Попробуйте 1 шаг, потом 20. Потом выберите класс и увеличьте guidance *w*.
+
+h.forward: { en: "The forward process: adding noise", ru: "Прямой процесс: добавляем шум" }
+forward.body:
+  en: |
+    Pixels are scaled to the range [−1, 1]. At each step $t = 1 \dots T$ we shrink the image a little and add a little Gaussian noise:
+
+    $$
+    x_t = \sqrt{\alpha_t}\, x_{t-1} + \sqrt{\beta_t}\, \varepsilon, \qquad \alpha_t = 1 - \beta_t, \quad \varepsilon \sim \mathcal{N}(0, I)
+    $$
+
+    Three numbers describe the schedule:
+
+    - $\beta_t$ is **how much noise step $t$ adds**. In DDPM it grows linearly from 0.0001 to 0.02 over $T = 1000$ steps.
+    - $\alpha_t = 1 - \beta_t$ is **how much signal one step keeps**.
+    - $\bar\alpha_t = \alpha_1 \cdot \alpha_2 \cdots \alpha_t$ is **how much of the original signal is left after $t$ steps**. It starts near 1 and falls to almost 0.
+
+    The useful fact: you do not need to run the steps one by one. A sum of Gaussian noises is again Gaussian, so you can **jump straight to any step**:
+
+    $$
+    x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \varepsilon
+    $$
+
+    In words: the noisy image is the clean image times a signal weight, plus fresh noise times a noise weight. The square roots keep the total variance at 1: $\bar\alpha_t + (1 - \bar\alpha_t) = 1$. So the image never blows up; it fades into noise.
+
+    **Worked numbers** with the DDPM linear schedule:
+
+    <div class="table-wrap">
+
+    | step $t$ | $\bar\alpha_t$ | signal weight $\sqrt{\bar\alpha_t}$ | noise weight $\sqrt{1-\bar\alpha_t}$ |
+    |---|---|---|---|
+    | 1 | 0.9999 | 0.99995 | 0.01 |
+    | 250 | 0.524 | 0.724 | 0.690 |
+    | 500 | 0.079 | 0.280 | 0.960 |
+    | 1000 | 0.00004 | 0.006 | 1.000 |
+
+    </div>
+
+    Take one pixel with value $x_0 = 0.8$ and noise $\varepsilon = 0.5$ at step 500: $x_{500} = 0.280 \times 0.8 + 0.960 \times 0.5 = 0.224 + 0.480 = 0.704$. Most of that number is already noise. At step 1000 almost nothing of the image is left, so $x_T$ is just a standard Gaussian. That is why generation can start from `torch.randn`.
+
+    The **noise schedule** is the choice of $\bar\alpha_t$ over time. It matters a lot. The chart compares the original linear schedule with two others; the Senior part below explains why.
+  ru: |
+    Пиксели переводят в диапазон [−1, 1]. На каждом шаге $t = 1 \dots T$ картинку немного уменьшаем и добавляем немного гауссова шума:
+
+    $$
+    x_t = \sqrt{\alpha_t}\, x_{t-1} + \sqrt{\beta_t}\, \varepsilon, \qquad \alpha_t = 1 - \beta_t, \quad \varepsilon \sim \mathcal{N}(0, I)
+    $$
+
+    Расписание задают три числа:
+
+    - $\beta_t$ — **сколько шума добавляет шаг $t$**. В DDPM оно растёт линейно от 0.0001 до 0.02 за $T = 1000$ шагов.
+    - $\alpha_t = 1 - \beta_t$ — **сколько сигнала сохраняет один шаг**.
+    - $\bar\alpha_t = \alpha_1 \cdot \alpha_2 \cdots \alpha_t$ — **сколько исходного сигнала осталось после $t$ шагов**. Начинается около 1 и падает почти до 0.
+
+    Полезный факт: шаги не нужно прогонять по одному. Сумма гауссовых шумов — снова гауссов шум, поэтому можно **сразу прыгнуть на любой шаг**:
+
+    $$
+    x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \varepsilon
+    $$
+
+    Словами: зашумлённая картинка — это чистая картинка, умноженная на вес сигнала, плюс свежий шум, умноженный на вес шума. Корни держат общую дисперсию равной 1: $\bar\alpha_t + (1 - \bar\alpha_t) = 1$. Картинка не «взрывается», а плавно тонет в шуме.
+
+    **Посчитаем** для линейного расписания DDPM:
+
+    <div class="table-wrap">
+
+    | шаг $t$ | $\bar\alpha_t$ | вес сигнала $\sqrt{\bar\alpha_t}$ | вес шума $\sqrt{1-\bar\alpha_t}$ |
+    |---|---|---|---|
+    | 1 | 0.9999 | 0.99995 | 0.01 |
+    | 250 | 0.524 | 0.724 | 0.690 |
+    | 500 | 0.079 | 0.280 | 0.960 |
+    | 1000 | 0.00004 | 0.006 | 1.000 |
+
+    </div>
+
+    Возьмём пиксель $x_0 = 0.8$ и шум $\varepsilon = 0.5$ на шаге 500: $x_{500} = 0.280 \times 0.8 + 0.960 \times 0.5 = 0.224 + 0.480 = 0.704$. Большая часть этого числа — уже шум. На шаге 1000 от картинки почти ничего не осталось, и $x_T$ — просто стандартный гауссов шум. Поэтому генерацию можно начинать с `torch.randn`.
+
+    **Расписание шума (noise schedule)** — это выбор $\bar\alpha_t$ во времени. Оно сильно влияет на результат. На графике исходное линейное расписание сравнивается с двумя другими; почему это важно, объясняет блок Senior ниже.
+
+h.train: { en: "Training: predict the noise", ru: "Обучение: предсказать шум" }
+train.body:
+  en: |
+    Training is surprisingly short. For each image in the batch:
+
+    1. Pick a random step $t$ between 1 and $T$.
+    2. Draw fresh noise $\varepsilon$.
+    3. Make the noisy image with the closed form: $x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \varepsilon$.
+    4. Ask the network to predict the noise: $\hat\varepsilon = \varepsilon_\theta(x_t, t)$.
+    5. Loss = mean squared error between the true and the predicted noise.
+
+    $$
+    L = \mathbb{E}_{x_0,\, t,\, \varepsilon} \big\| \varepsilon - \varepsilon_\theta(x_t, t) \big\|^2
+    $$
+
+    In words: "here is a noisy image and how noisy it is; tell me the noise". That is the whole training loop of DDPM (Ho et al., 2020). It is plain regression. There is no adversary as in GANs, so training is stable.
+
+    Why this works:
+
+    - **The network sees $t$.** It must know how noisy the input is. At $t = 900$ it has to guess the rough layout; at $t = 50$ it only cleans fine details.
+    - **One network for all steps.** The same weights are shared across all 1,000 noise levels. A random $t$ per sample trains all of them in every batch.
+    - **Predicting $\varepsilon$ is the same as predicting the clean image.** If you know the noise, you can solve the forward formula for $x_0$: $\hat x_0 = (x_t - \sqrt{1-\bar\alpha_t}\,\hat\varepsilon) / \sqrt{\bar\alpha_t}$.
+  ru: |
+    Обучение удивительно короткое. Для каждой картинки в batch:
+
+    1. Выбираем случайный шаг $t$ от 1 до $T$.
+    2. Берём свежий шум $\varepsilon$.
+    3. Делаем зашумлённую картинку по готовой формуле: $x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \varepsilon$.
+    4. Просим сеть предсказать шум: $\hat\varepsilon = \varepsilon_\theta(x_t, t)$.
+    5. Loss — среднеквадратичная ошибка (MSE) между настоящим и предсказанным шумом.
+
+    $$
+    L = \mathbb{E}_{x_0,\, t,\, \varepsilon} \big\| \varepsilon - \varepsilon_\theta(x_t, t) \big\|^2
+    $$
+
+    Словами: «вот зашумлённая картинка и уровень шума; скажи, какой здесь шум». Это и есть весь цикл обучения DDPM (Ho et al., 2020). Обычная регрессия. Нет противника, как в GAN, поэтому обучение стабильное.
+
+    Почему это работает:
+
+    - **Сеть видит $t$.** Ей нужно знать, насколько зашумлён вход. При $t = 900$ она угадывает общую композицию, при $t = 50$ только чистит мелкие детали.
+    - **Одна сеть на все шаги.** Одни и те же веса работают на всех 1000 уровнях шума. Случайный $t$ для каждого примера обучает их все в каждом batch.
+    - **Предсказать $\varepsilon$ — то же самое, что предсказать чистую картинку.** Зная шум, можно выразить $x_0$ из формулы прямого процесса: $\hat x_0 = (x_t - \sqrt{1-\bar\alpha_t}\,\hat\varepsilon) / \sqrt{\bar\alpha_t}$.
+
+h.sample: { en: "Sampling: many small steps back", ru: "Генерация: много маленьких шагов назад" }
+sample.body:
+  en: |
+    To generate, start from pure noise $x_T \sim \mathcal{N}(0, I)$ and go back one step at a time. The **DDPM** step is:
+
+    $$
+    x_{t-1} = \frac{1}{\sqrt{\alpha_t}} \Big( x_t - \frac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\, \hat\varepsilon \Big) + \sigma_t z, \qquad z \sim \mathcal{N}(0, I)
+    $$
+
+    In words: subtract the part of the predicted noise that belongs to this one step, scale up a little, and add a small amount of fresh noise $\sigma_t z$ (DDPM uses $\sigma_t^2 = \beta_t$). The fresh noise makes DDPM **random**: the same start gives a different image each time.
+
+    **Why it is slow.** Each step is one full forward pass of a large network. DDPM used $T = 1000$ steps, so one image costs 1,000 network calls. A language model also generates step by step, but each LLM step makes a new token. Here every step reprocesses the whole image.
+
+    **Why you cannot just take one big step.** From pure noise, the best single guess of the image is the *average* of all possible images: a grey blur. You can see this in the toy with 1 step: all points land in the centre. Small steps let the model commit to a layout first, then to details.
+
+    **DDIM** (Song et al., 2020) uses the same trained network with a different update rule:
+
+    $$
+    \hat x_0 = \frac{x_t - \sqrt{1-\bar\alpha_t}\,\hat\varepsilon}{\sqrt{\bar\alpha_t}}, \qquad x_{t'} = \sqrt{\bar\alpha_{t'}}\, \hat x_0 + \sqrt{1 - \bar\alpha_{t'}}\, \hat\varepsilon
+    $$
+
+    In words: guess the clean image, then re-noise it to an earlier level $t'$ with the *same* predicted noise, not fresh noise. Two consequences:
+
+    - **No randomness inside the loop.** The same starting noise always gives the same image. This helps with debugging, with editing (you can run the process backwards to find the noise of a real image) and with smooth interpolation.
+    - **Big jumps are fine.** $t'$ does not have to be $t - 1$. You can visit only 20–50 of the 1,000 levels, so 20–50 network calls instead of 1,000. No retraining is needed.
+  ru: |
+    Для генерации начинаем с чистого шума $x_T \sim \mathcal{N}(0, I)$ и идём назад по одному шагу. Шаг **DDPM** такой:
+
+    $$
+    x_{t-1} = \frac{1}{\sqrt{\alpha_t}} \Big( x_t - \frac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\, \hat\varepsilon \Big) + \sigma_t z, \qquad z \sim \mathcal{N}(0, I)
+    $$
+
+    Словами: вычитаем ту часть предсказанного шума, которая приходится на этот один шаг, немного масштабируем вверх и добавляем немного свежего шума $\sigma_t z$ (в DDPM $\sigma_t^2 = \beta_t$). Из-за свежего шума DDPM **случайный**: из одного и того же старта каждый раз выходит другая картинка.
+
+    **Почему это медленно.** Каждый шаг — полный прямой проход (forward pass) большой сети. В DDPM было $T = 1000$ шагов, значит одна картинка стоит 1000 вызовов сети. LLM тоже генерирует по шагам, но каждый шаг LLM даёт новый токен. Здесь же каждый шаг заново обрабатывает всю картинку.
+
+    **Почему нельзя сделать один большой шаг.** По чистому шуму лучшая догадка о картинке за один раз — это *среднее* всех возможных картинок: серое пятно. Это видно в игрушке с 1 шагом: все точки попадают в центр. Маленькие шаги позволяют модели сначала выбрать композицию, а потом детали.
+
+    **DDIM** (Song et al., 2020) использует ту же обученную сеть, но другое правило обновления:
+
+    $$
+    \hat x_0 = \frac{x_t - \sqrt{1-\bar\alpha_t}\,\hat\varepsilon}{\sqrt{\bar\alpha_t}}, \qquad x_{t'} = \sqrt{\bar\alpha_{t'}}\, \hat x_0 + \sqrt{1 - \bar\alpha_{t'}}\, \hat\varepsilon
+    $$
+
+    Словами: угадываем чистую картинку, а потом снова зашумляем её до более раннего уровня $t'$ *тем же* предсказанным шумом, а не свежим. Два следствия:
+
+    - **Внутри цикла нет случайности.** Один и тот же стартовый шум всегда даёт одну и ту же картинку. Это помогает при отладке, при редактировании (процесс можно прогнать в обратную сторону и найти шум для настоящей картинки) и при плавной интерполяции.
+    - **Большие прыжки допустимы.** $t'$ не обязан быть $t - 1$. Можно пройти только 20–50 уровней из 1000, то есть 20–50 вызовов сети вместо 1000. Переобучать модель не нужно.
+
+samplers.teaser: { en: "the score / ODE view, and why DPM-Solver or Heun need only 10–30 steps", ru: "взгляд через score и ODE, и почему DPM-Solver или Heun хватает 10–30 шагов" }
+samplers.body:
+  en: |
+    Samplers decide how many network calls an image costs, so they are the first speed lever.
+
+    **The score view in one paragraph.** The *score* of a distribution is $\nabla_x \log p_t(x)$: the direction in which the data becomes more likely. The noise predictor is a scaled score: $\varepsilon_\theta(x_t, t) \approx -\sqrt{1-\bar\alpha_t}\, \nabla_x \log p_t(x_t)$. So the network tells you "which way is towards real images" at every noise level. Song et al. (2021) wrote noising as a stochastic differential equation (SDE). They showed that there is also an ordinary differential equation (ODE) with the same marginals $p_t$, the *probability-flow ODE*. Sampling = solving this ODE from noise to data. DDPM is a discretisation of the SDE (random). DDIM is roughly a first-order (Euler-like) solver of the ODE (deterministic).
+
+    Once sampling is "solve an ODE", better numerical solvers mean fewer steps:
+
+    <div class="table-wrap">
+
+    | Sampler | Type | Typical steps | Notes |
+    |---|---|---|---|
+    | DDPM (ancestral) | SDE, 1st order | 1000 (original) | random; quality falls fast with fewer steps |
+    | DDIM | ODE, 1st order | 20–50 (paper: 10–50× faster than DDPM) | deterministic; allows inversion |
+    | Euler / Heun (Karras et al., 2022) | ODE, 1st / 2nd order | 20–40 | Heun costs 2 calls per step but needs fewer steps |
+    | DPM-Solver / DPM-Solver++ | ODE, higher order, uses the structure of the diffusion ODE | 10–25 | ++ version is built for guided sampling |
+
+    </div>
+
+    Practical notes:
+
+    - **Count network calls, not "steps".** A 2nd-order step such as Heun uses 2 calls. Compare samplers at the same number of function evaluations (NFE).
+    - **Where the steps go matters.** Spacing steps more densely at low noise (as in the Karras schedule) often helps more than switching solvers.
+    - **SDE samplers can fix errors, ODE samplers cannot.** Fresh noise lets a stochastic sampler "forget" small mistakes, so with many steps it can beat an ODE sampler. With few steps, the deterministic ODE samplers win.
+    - **Below about 10 calls** all training-free samplers degrade. To go to 1–4 steps you need to change the model (distillation, see the Lead part).
+  ru: |
+    Сэмплер решает, сколько вызовов сети стоит картинка, поэтому это первый рычаг скорости.
+
+    **Взгляд через score в одном абзаце.** *Score* распределения — это $\nabla_x \log p_t(x)$: направление, в котором данные становятся вероятнее. Предсказатель шума — это отмасштабированный score: $\varepsilon_\theta(x_t, t) \approx -\sqrt{1-\bar\alpha_t}\, \nabla_x \log p_t(x_t)$. То есть сеть на каждом уровне шума говорит, «в какую сторону настоящие картинки». Song et al. (2021) записали зашумление как стохастическое дифференциальное уравнение (SDE). Они показали, что есть и обычное дифференциальное уравнение (ODE) с теми же распределениями $p_t$ — *probability-flow ODE*. Генерация = решение этого ODE от шума к данным. DDPM — дискретизация SDE (случайная). DDIM — примерно решатель ODE первого порядка, вроде метода Эйлера (детерминированный).
+
+    Раз генерация — это «решить ODE», то лучшие численные методы дают меньше шагов:
+
+    <div class="table-wrap">
+
+    | Сэмплер | Тип | Обычно шагов | Заметки |
+    |---|---|---|---|
+    | DDPM (ancestral) | SDE, 1-й порядок | 1000 (в оригинале) | случайный; при меньшем числе шагов качество быстро падает |
+    | DDIM | ODE, 1-й порядок | 20–50 (в статье: в 10–50 раз быстрее DDPM) | детерминированный; позволяет инверсию |
+    | Euler / Heun (Karras et al., 2022) | ODE, 1-й / 2-й порядок | 20–40 | шаг Heun стоит 2 вызова, зато шагов нужно меньше |
+    | DPM-Solver / DPM-Solver++ | ODE, высокий порядок, использует структуру диффузионного ODE | 10–25 | версия ++ сделана для генерации с guidance |
+
+    </div>
+
+    Практические заметки:
+
+    - **Считайте вызовы сети, а не «шаги».** Шаг второго порядка, например Heun, — это 2 вызова. Сравнивайте сэмплеры при одинаковом числе вызовов (number of function evaluations, NFE).
+    - **Важно, где стоят шаги.** Если поставить шаги гуще на низком шуме (как в расписании Karras), это часто помогает сильнее, чем смена решателя.
+    - **SDE-сэмплер умеет исправлять ошибки, ODE — нет.** Свежий шум позволяет случайному сэмплеру «забыть» мелкие ошибки, поэтому на большом числе шагов он может обогнать ODE. На малом числе шагов выигрывают детерминированные ODE-сэмплеры.
+    - **Меньше примерно 10 вызовов** все сэмплеры без дообучения теряют качество. Чтобы дойти до 1–4 шагов, нужно менять саму модель (дистилляция, см. блок Lead).
+
+h.cond: { en: "Text conditioning and classifier-free guidance", ru: "Условие на текст и classifier-free guidance" }
+cond.body:
+  en: |
+    **How the prompt gets in.** A frozen text encoder turns the prompt into a sequence of token vectors. Stable Diffusion 1.x uses the CLIP ViT-L/14 text encoder: 77 tokens × 768 numbers. Imagen showed that a large language-model encoder (T5-XXL) helps with complex prompts and with text in images. Newer models often use both kinds.
+
+    The denoiser reads these vectors through **cross-attention**. The queries come from the image features. The keys and values come from the text tokens. So every image location can "look up" the words that matter for it. See [cross-attention](../../llm/self-attention/) on the attention page. The network becomes $\varepsilon_\theta(x_t, t, c)$, where $c$ is the text.
+
+    **The problem.** A model trained like this follows the prompt only weakly. Images look plausible but ignore half the words.
+
+    **Classifier-free guidance (CFG)** (Ho & Salimans) fixes this with one trick in training and one at sampling:
+
+    - **Training:** drop the condition for a random 10–20% of examples (replace the prompt with an empty one). Now one network is both a conditional model $\varepsilon_\theta(x_t, t, c)$ and an unconditional one $\varepsilon_\theta(x_t, t, \varnothing)$.
+    - **Sampling:** run both and push the prediction further in the direction of the prompt:
+
+    $$
+    \hat\varepsilon = \varepsilon_\theta(x_t, t, \varnothing) + w \cdot \big( \varepsilon_\theta(x_t, t, c) - \varepsilon_\theta(x_t, t, \varnothing) \big)
+    $$
+
+    In words: the difference between "with prompt" and "without prompt" is the direction the text adds. Scale it by $w$. With $w = 1$ you get the plain conditional model. With $w > 1$ you exaggerate the prompt. Stable Diffusion's default in diffusers is 7.5.
+
+    **The trade-off:**
+
+    - Higher $w$: better prompt adherence and sharper images, but less diversity, and at high values oversaturated, "burnt" colours. You can see the loss of diversity in the toy: the points crowd into the blob centres.
+    - **The cost:** two network calls per step instead of one. In practice both go in one batch of 2, but the compute still doubles.
+  ru: |
+    **Как промпт попадает в модель.** Замороженный текстовый энкодер превращает промпт в последовательность векторов токенов. Stable Diffusion 1.x использует текстовый энкодер CLIP ViT-L/14: 77 токенов × 768 чисел. Imagen показал, что большой энкодер от языковой модели (T5-XXL) помогает со сложными промптами и с текстом на картинках. Новые модели часто используют оба вида энкодеров.
+
+    Денойзер читает эти векторы через **cross-attention**. Запросы (queries) идут от признаков картинки. Ключи и значения (keys, values) — от токенов текста. Так каждое место картинки может «найти» слова, которые к нему относятся. См. [cross-attention](../../llm/self-attention/) на странице про attention. Сеть превращается в $\varepsilon_\theta(x_t, t, c)$, где $c$ — текст.
+
+    **Проблема.** Модель, обученная так, слушается промпта слабо. Картинки правдоподобные, но половину слов игнорируют.
+
+    **Classifier-free guidance (CFG)** (Ho & Salimans) решает это одним трюком при обучении и одним при генерации:
+
+    - **Обучение:** у случайных 10–20% примеров убираем условие (заменяем промпт пустым). Теперь одна сеть — это сразу условная модель $\varepsilon_\theta(x_t, t, c)$ и безусловная $\varepsilon_\theta(x_t, t, \varnothing)$.
+    - **Генерация:** запускаем обе и толкаем предсказание дальше в сторону промпта:
+
+    $$
+    \hat\varepsilon = \varepsilon_\theta(x_t, t, \varnothing) + w \cdot \big( \varepsilon_\theta(x_t, t, c) - \varepsilon_\theta(x_t, t, \varnothing) \big)
+    $$
+
+    Словами: разница между «с промптом» и «без промпта» — это направление, которое добавляет текст. Умножаем его на $w$. При $w = 1$ получаем обычную условную модель. При $w > 1$ мы преувеличиваем промпт. В diffusers для Stable Diffusion по умолчанию стоит 7.5.
+
+    **Компромисс (trade-off):**
+
+    - Больше $w$: модель лучше следует промпту и картинки резче, но разнообразие падает, а при больших значениях цвета становятся перенасыщенными, «пережжёнными». Потерю разнообразия видно в игрушке: точки скучиваются в центрах облачков.
+    - **Цена:** два вызова сети на шаг вместо одного. На практике оба идут одним batch из 2, но вычислений всё равно вдвое больше.
+
+cfg.teaser: { en: "negative prompts, the w vs 1 + w trap, and fixing burnt images", ru: "негативные промпты, ловушка w против 1 + w и как чинить «пережжённые» картинки" }
+cfg.body:
+  en: |
+    CFG is the knob users touch most, so its side effects show up in bug reports.
+
+    - **Negative prompts are a CFG trick.** Replace the empty prompt $\varnothing$ with a negative prompt $n$ ("blurry, extra fingers"): $\hat\varepsilon = \varepsilon(n) + w\,(\varepsilon(c) - \varepsilon(n))$. Now guidance pushes *towards* the prompt and *away from* the negative one. It costs nothing extra: you already pay for the second call.
+    - **Two conventions for the scale.** The CFG paper writes $\hat\varepsilon = (1 + w)\,\varepsilon(c) - w\,\varepsilon(\varnothing)$, so its $w = 0$ means "no guidance". Libraries such as diffusers use the form above, where the scale 1 means "no guidance". The paper's $w$ equals the library scale minus 1. Say which one you mean in an interview.
+    - **Why high guidance burns images.** The guided prediction is outside what the model was trained to output. Pixel values overshoot, colours saturate and contrast grows. Fixes: lower the scale; *dynamic thresholding* (Imagen) clips the predicted $\hat x_0$ in pixel space; *CFG rescale* (Lin et al., 2023) rescales the guided prediction to the spread of the conditional one; or apply guidance only on part of the noise range.
+    - **Guidance and distillation.** Many fast models are distilled to bake guidance in, so they run without the second call. With them you usually set the scale to 1 or a small value. Using 7.5 on a distilled model is a common bug.
+  ru: |
+    CFG — ручка, которую пользователи крутят чаще всего, поэтому её побочные эффекты попадают в баг-репорты.
+
+    - **Негативный промпт — это трюк CFG.** Вместо пустого промпта $\varnothing$ подставляем негативный $n$ («blurry, extra fingers»): $\hat\varepsilon = \varepsilon(n) + w\,(\varepsilon(c) - \varepsilon(n))$. Теперь guidance толкает *к* промпту и *от* негативного. Лишнего это не стоит: за второй вызов вы и так платите.
+    - **Две записи масштаба.** В статье про CFG пишут $\hat\varepsilon = (1 + w)\,\varepsilon(c) - w\,\varepsilon(\varnothing)$, и там $w = 0$ значит «без guidance». Библиотеки вроде diffusers используют запись выше, где масштаб 1 значит «без guidance». $w$ из статьи равен масштабу из библиотеки минус 1. На собеседовании уточните, о каком из них речь.
+    - **Почему сильный guidance «пережигает» картинку.** Предсказание с guidance выходит за пределы того, что модель училась выдавать. Значения пикселей выходят за диапазон, цвета насыщаются, контраст растёт. Что делать: уменьшить масштаб; *dynamic thresholding* (Imagen) обрезает предсказанный $\hat x_0$ в пространстве пикселей; *CFG rescale* (Lin et al., 2023) приводит разброс предсказания с guidance к разбросу условного; или включать guidance только на части диапазона шума.
+    - **Guidance и дистилляция.** Многие быстрые модели дистиллируют так, чтобы guidance был «зашит» внутрь, и второй вызов не нужен. С ними масштаб обычно ставят 1 или небольшим. Поставить 7.5 на такой модели — частый баг.
+
+h.latent: { en: "Latent diffusion and the U-Net", ru: "Латентная диффузия и U-Net" }
+latent.body:
+  en: |
+    Denoising full-size pixels 50 times is expensive. **Latent diffusion** (Rombach et al., 2022), the model behind Stable Diffusion, splits the job in two:
+
+    1. **An autoencoder (VAE)** compresses the image once. Stable Diffusion's encoder maps a 512 × 512 × 3 image to a 64 × 64 × 4 latent: 8 times smaller per side, 4 channels. The decoder maps it back. The autoencoder is trained first, separately, to keep perceptual detail.
+    2. **The diffusion model works only in the latent space.** Training noises latents, not pixels. Sampling runs all 50 steps on 64 × 64 × 4 tensors and calls the decoder once at the end.
+
+    **How much it saves:**
+
+    - Values per image: 512 × 512 × 3 = 786,432 in pixels against 64 × 64 × 4 = 16,384 in the latent. That is **48 times fewer**.
+    - Attention: at 64 × 64 the image has 4,096 positions. At full 512 × 512 it would have 262,144. Attention cost grows with the square of the length, so that is 64² = **4,096 times** more work per attention layer.
+
+    The idea: most pixels carry detail that people barely notice. The VAE handles that detail once. The diffusion model spends its compute on the content and composition.
+
+    **The denoiser: a U-Net.** Stable Diffusion 1.x uses a U-Net with about 860M parameters:
+
+    - **Encoder–decoder with skips.** The resolution goes down (64 → 32 → 16 → 8) and back up. Skip connections pass fine detail from each down level to the up level of the same size. See [convolution](../../cv/convolution/) for the building blocks.
+    - **ResNet blocks** (convolutions + normalisation) at every level.
+    - **Attention blocks** at several levels: self-attention over image positions, then cross-attention to the text tokens.
+    - **Timestep embedding.** $t$ is turned into a vector (sinusoidal features, as in transformer positions, then a small MLP) and added inside every ResNet block. That is how one network knows which noise level it is working on.
+
+    Newer models replace the U-Net with a transformer over latent patches (DiT, MM-DiT), see [DiT and flow matching](../dit-flow-matching/). The VAE + latent idea stays.
+  ru: |
+    Убирать шум из пикселей полного размера 50 раз дорого. **Латентная диффузия (latent diffusion)** (Rombach et al., 2022) — модель, на которой построен Stable Diffusion, — делит работу на две части:
+
+    1. **Автоэнкодер (VAE)** один раз сжимает картинку. Энкодер Stable Diffusion переводит картинку 512 × 512 × 3 в латент (latent) 64 × 64 × 4: в 8 раз меньше по каждой стороне, 4 канала. Декодер переводит обратно. Автоэнкодер обучают заранее и отдельно, чтобы он сохранял заметные глазу детали.
+    2. **Диффузия работает только в латентном пространстве.** При обучении зашумляют латенты, а не пиксели. При генерации все 50 шагов идут на тензорах 64 × 64 × 4, а декодер вызывают один раз в конце.
+
+    **Сколько это экономит:**
+
+    - Чисел на картинку: 512 × 512 × 3 = 786 432 в пикселях против 64 × 64 × 4 = 16 384 в латенте. Это **в 48 раз меньше**.
+    - Attention: при 64 × 64 у картинки 4096 позиций. При полном 512 × 512 их было бы 262 144. Стоимость attention растёт как квадрат длины, значит это в 64² = **4096 раз** больше работы на каждый слой attention.
+
+    Идея: большинство пикселей несут детали, которые человек почти не замечает. VAE берёт эти детали на себя один раз. Диффузионная модель тратит вычисления на содержание и композицию.
+
+    **Денойзер: U-Net.** В Stable Diffusion 1.x это U-Net примерно на 860M параметров:
+
+    - **Энкодер–декодер со skip-связями.** Разрешение уменьшается (64 → 32 → 16 → 8) и растёт обратно. Skip-связи (skip connections) передают мелкие детали с каждого уровня вниз на уровень вверх того же размера. Строительные блоки — на странице про [свёртку](../../cv/convolution/).
+    - **ResNet-блоки** (свёртки + нормализация) на каждом уровне.
+    - **Блоки attention** на нескольких уровнях: self-attention по позициям картинки, потом cross-attention к токенам текста.
+    - **Эмбеддинг шага (timestep embedding).** $t$ превращают в вектор (синусоидальные признаки, как позиции в трансформере, потом маленький MLP) и добавляют внутри каждого ResNet-блока. Так одна сеть знает, с каким уровнем шума работает.
+
+    Новые модели заменяют U-Net трансформером по патчам латента (DiT, MM-DiT), см. [DiT и flow matching](../dit-flow-matching/). Идея VAE + латент остаётся.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    A training step and a DDIM sampler with classifier-free guidance, in PyTorch. `model(x_t, t, cond)` is any denoiser that predicts noise. `null_cond` is the encoding of the empty prompt, with the same shape as `cond`. In latent diffusion, `x0` is the VAE latent, not the image.
+
+    ```python
+    import torch, torch.nn.functional as F
+
+    T = 1000
+    betas = torch.linspace(1e-4, 0.02, T)
+    alpha_bars = torch.cumprod(1 - betas, dim=0)          # ᾱ_t for t = 0 … T−1
+
+    def train_step(model, x0, cond, null_cond, opt, p_uncond=0.1):
+        B = x0.size(0)
+        t = torch.randint(0, T, (B,))                     # a random noise level per example
+        eps = torch.randn_like(x0)
+        ab = alpha_bars[t].view(B, 1, 1, 1)
+        x_t = ab.sqrt() * x0 + (1 - ab).sqrt() * eps      # jump straight to step t
+        drop = (torch.rand(B) < p_uncond).view(B, 1, 1)   # sometimes hide the prompt (for CFG)
+        cond = torch.where(drop, null_cond, cond)
+        loss = F.mse_loss(model(x_t, t, cond), eps)       # predict the noise
+        opt.zero_grad(); loss.backward(); opt.step()
+        return loss.item()
+
+    @torch.no_grad()
+    def sample_ddim(model, shape, cond, null_cond, steps=50, w=7.5):
+        ts = torch.linspace(T - 1, 0, steps).round().long()
+        x = torch.randn(shape)                            # start from pure noise
+        for i, t in enumerate(ts):
+            ab = alpha_bars[t]
+            ab_prev = alpha_bars[ts[i + 1]] if i + 1 < steps else torch.tensor(1.0)
+            tt = t.repeat(2 * shape[0])
+            e_c, e_u = model(torch.cat([x, x]), tt, torch.cat([cond, null_cond])).chunk(2)
+            eps = e_u + w * (e_c - e_u)                   # classifier-free guidance
+            x0_hat = (x - (1 - ab).sqrt() * eps) / ab.sqrt()
+            x = ab_prev.sqrt() * x0_hat + (1 - ab_prev).sqrt() * eps   # DDIM step, η = 0
+        return x                                          # then: vae.decode(x / scale)
+    ```
+
+    Things to notice:
+
+    - Training never runs the 1,000 steps. One random $t$ per example is enough, thanks to the closed form.
+    - The conditional and unconditional passes go in one batch of 2. That is why CFG doubles compute but not the number of kernel launches.
+    - The last step goes to $\bar\alpha = 1$, so it returns $\hat x_0$ itself.
+    - In pixel-space models, `x0_hat` is often clipped to [−1, 1]. In latent models it is not, because latents have no fixed range. The Stable Diffusion VAE latents are multiplied by a scale factor (0.18215 for SD 1.x) to bring their spread close to 1.
+  ru: |
+    Шаг обучения и сэмплер DDIM с classifier-free guidance на PyTorch. `model(x_t, t, cond)` — любой денойзер, который предсказывает шум. `null_cond` — кодировка пустого промпта той же формы, что и `cond`. В латентной диффузии `x0` — это латент из VAE, а не картинка.
+
+    ```python
+    import torch, torch.nn.functional as F
+
+    T = 1000
+    betas = torch.linspace(1e-4, 0.02, T)
+    alpha_bars = torch.cumprod(1 - betas, dim=0)          # ᾱ_t для t = 0 … T−1
+
+    def train_step(model, x0, cond, null_cond, opt, p_uncond=0.1):
+        B = x0.size(0)
+        t = torch.randint(0, T, (B,))                     # случайный уровень шума для каждого примера
+        eps = torch.randn_like(x0)
+        ab = alpha_bars[t].view(B, 1, 1, 1)
+        x_t = ab.sqrt() * x0 + (1 - ab).sqrt() * eps      # сразу прыгаем на шаг t
+        drop = (torch.rand(B) < p_uncond).view(B, 1, 1)   # иногда прячем промпт (для CFG)
+        cond = torch.where(drop, null_cond, cond)
+        loss = F.mse_loss(model(x_t, t, cond), eps)       # предсказываем шум
+        opt.zero_grad(); loss.backward(); opt.step()
+        return loss.item()
+
+    @torch.no_grad()
+    def sample_ddim(model, shape, cond, null_cond, steps=50, w=7.5):
+        ts = torch.linspace(T - 1, 0, steps).round().long()
+        x = torch.randn(shape)                            # старт с чистого шума
+        for i, t in enumerate(ts):
+            ab = alpha_bars[t]
+            ab_prev = alpha_bars[ts[i + 1]] if i + 1 < steps else torch.tensor(1.0)
+            tt = t.repeat(2 * shape[0])
+            e_c, e_u = model(torch.cat([x, x]), tt, torch.cat([cond, null_cond])).chunk(2)
+            eps = e_u + w * (e_c - e_u)                   # classifier-free guidance
+            x0_hat = (x - (1 - ab).sqrt() * eps) / ab.sqrt()
+            x = ab_prev.sqrt() * x0_hat + (1 - ab_prev).sqrt() * eps   # шаг DDIM, η = 0
+        return x                                          # дальше: vae.decode(x / scale)
+    ```
+
+    На что обратить внимание:
+
+    - Обучение никогда не прогоняет 1000 шагов. Хватает одного случайного $t$ на пример — благодаря готовой формуле.
+    - Условный и безусловный проходы идут одним batch из 2. Поэтому CFG удваивает вычисления, но не число запусков ядер (kernel launches).
+    - Последний шаг идёт к $\bar\alpha = 1$, то есть возвращает сам $\hat x_0$.
+    - В моделях на пикселях `x0_hat` часто обрезают до [−1, 1]. В латентных моделях — нет, потому что у латентов нет фиксированного диапазона. Латенты VAE Stable Diffusion умножают на масштаб (0.18215 для SD 1.x), чтобы их разброс был близок к 1.
+
+h.targets: { en: "Noise schedules and prediction targets", ru: "Расписания шума и что предсказывает сеть" }
+targets.teaser: { en: "linear vs cosine, SNR, ε vs x₀ vs v, and the zero-terminal-SNR bug", ru: "линейное против косинусного, SNR, ε против x₀ против v и баг ненулевого SNR в конце" }
+targets.body:
+  en: |
+    The schedule and the target decide which noise levels the model learns well. Getting them wrong costs quality that no sampler can recover.
+
+    **Signal-to-noise ratio.** $\mathrm{SNR}(t) = \bar\alpha_t / (1 - \bar\alpha_t)$: signal power over noise power. SNR = 1 means equal parts. A schedule is just a path of SNR from very high to very low. Look at it in log scale (the chart above has a toggle).
+
+    **Linear vs cosine.**
+
+    - The DDPM **linear** schedule destroys information fast: $\bar\alpha$ is below 0.01 from about $t = 675$. Improved DDPM showed that for small images (32 × 32, 64 × 64) the last part of the chain is then nearly pure noise and teaches little.
+    - The **cosine** schedule (Improved DDPM, Nichol & Dhariwal, 2021) sets $\bar\alpha_t = \cos^2\!\big(\tfrac{t/T + s}{1 + s} \cdot \tfrac{\pi}{2}\big)$ with $s = 0.008$. It falls slowly at both ends and roughly linearly in the middle. At $t = 500$: linear $\bar\alpha \approx 0.079$, cosine $\approx 0.49$.
+    - **Resolution changes the picture.** Large images have a lot of redundant pixels, so the same noise level hides less. High-resolution models shift the schedule towards more noise.
+
+    **Prediction targets.** The network can output three equivalent things. Each can be converted into the others with $x_t$ and $\bar\alpha_t$:
+
+    <div class="table-wrap">
+
+    | Target | What it is | Where it struggles |
+    |---|---|---|
+    | $\varepsilon$ (noise) | DDPM default | at very high noise: $\hat x_0 = (x_t - \sqrt{1-\bar\alpha}\,\hat\varepsilon)/\sqrt{\bar\alpha}$ divides by a tiny $\sqrt{\bar\alpha}$, so small errors in $\hat\varepsilon$ become huge errors in $\hat x_0$. At SNR = 0 it is useless: $x_T$ *is* the noise. |
+    | $x_0$ (clean image) | direct | at low noise the answer is almost the input, and outputs tend to be blurry averages |
+    | $v = \sqrt{\bar\alpha}\,\varepsilon - \sqrt{1-\bar\alpha}\,x_0$ | Salimans & Ho, 2022 | well-behaved at both ends: it is mostly $\varepsilon$ at low noise and mostly $-x_0$ at high noise |
+
+    </div>
+
+    **Why v-prediction helps:** the target keeps a similar scale at every noise level, so the loss is balanced across $t$. It was introduced for progressive distillation, where few-step students take large jumps from high noise. Stable Diffusion 2.x 768 models use it. The choice of target is also a choice of **loss weighting** over noise levels. Min-SNR weighting (Hang et al., 2023) is a related trick that speeds up training.
+
+    **Zero terminal SNR.** Lin et al. (2023) found that common schedules, including Stable Diffusion's, do not reach pure noise at the last step. With SD's scaled-linear schedule $\sqrt{\bar\alpha_T} \approx 0.068$, so a little of the image's average brightness leaks into training. At sampling you start from pure noise, which never happened in training. Result: the model cannot make very dark or very bright images. Their fix: rescale the schedule to SNR = 0 at the end, switch to v-prediction, and always start sampling from the last step.
+  ru: |
+    Расписание и цель предсказания решают, на каких уровнях шума модель учится хорошо. Ошибка здесь стоит качества, которое никакой сэмплер не вернёт.
+
+    **Отношение сигнал/шум (signal-to-noise ratio, SNR).** $\mathrm{SNR}(t) = \bar\alpha_t / (1 - \bar\alpha_t)$: мощность сигнала, делённая на мощность шума. SNR = 1 — поровну. Расписание — это просто путь SNR от очень большого к очень маленькому. Смотрите на него в логарифмической шкале (на графике выше есть переключатель).
+
+    **Линейное против косинусного.**
+
+    - **Линейное** расписание DDPM быстро уничтожает информацию: $\bar\alpha$ падает ниже 0.01 уже примерно с $t = 675$. Авторы Improved DDPM показали, что для маленьких картинок (32 × 32, 64 × 64) конец цепочки тогда — почти чистый шум, и учит он мало.
+    - **Косинусное** расписание (Improved DDPM, Nichol & Dhariwal, 2021) задаёт $\bar\alpha_t = \cos^2\!\big(\tfrac{t/T + s}{1 + s} \cdot \tfrac{\pi}{2}\big)$ с $s = 0.008$. Оно медленно меняется на обоих концах и примерно линейно в середине. При $t = 500$: у линейного $\bar\alpha \approx 0.079$, у косинусного $\approx 0.49$.
+    - **Разрешение меняет картину.** В больших картинках много избыточных пикселей, поэтому тот же уровень шума скрывает меньше. Модели высокого разрешения сдвигают расписание в сторону большего шума.
+
+    **Цели предсказания (prediction targets).** Сеть может выдавать три равносильные вещи. Каждую можно пересчитать в другие через $x_t$ и $\bar\alpha_t$:
+
+    <div class="table-wrap">
+
+    | Цель | Что это | Где ей трудно |
+    |---|---|---|
+    | $\varepsilon$ (шум) | по умолчанию в DDPM | при очень сильном шуме: $\hat x_0 = (x_t - \sqrt{1-\bar\alpha}\,\hat\varepsilon)/\sqrt{\bar\alpha}$ делит на крошечный $\sqrt{\bar\alpha}$, и маленькие ошибки в $\hat\varepsilon$ превращаются в огромные ошибки в $\hat x_0$. При SNR = 0 она бесполезна: $x_T$ *и есть* шум. |
+    | $x_0$ (чистая картинка) | напрямую | при слабом шуме ответ почти совпадает со входом, а выходы склонны быть размытыми средними |
+    | $v = \sqrt{\bar\alpha}\,\varepsilon - \sqrt{1-\bar\alpha}\,x_0$ | Salimans & Ho, 2022 | ведёт себя хорошо на обоих концах: при слабом шуме это почти $\varepsilon$, при сильном — почти $-x_0$ |
+
+    </div>
+
+    **Почему v-prediction помогает:** цель имеет похожий масштаб на любом уровне шума, поэтому loss сбалансирован по $t$. Её придумали для progressive distillation, где ученик за мало шагов делает большие прыжки от сильного шума. Её используют модели Stable Diffusion 2.x на 768. Выбор цели — это ещё и выбор **весов loss** по уровням шума. Родственный трюк — взвешивание Min-SNR (Hang et al., 2023), оно ускоряет обучение.
+
+    **Нулевой SNR в конце (zero terminal SNR).** Lin et al. (2023) заметили, что популярные расписания, включая расписание Stable Diffusion, не доходят до чистого шума на последнем шаге. У scaled linear в SD $\sqrt{\bar\alpha_T} \approx 0.068$, поэтому немного средней яркости картинки «протекает» в обучение. А генерация стартует с чистого шума, которого при обучении не было. Итог: модель не умеет делать очень тёмные или очень светлые картинки. Их исправление: перемасштабировать расписание до SNR = 0 в конце, перейти на v-prediction и всегда начинать генерацию с последнего шага.
+
+h.cost: { en: "What an image costs, and how to measure quality", ru: "Сколько стоит картинка и как мерить качество" }
+cost.teaser: { en: "cost = steps × (1 or 2) × network call, with a worked example", ru: "стоимость = шаги × (1 или 2) × вызов сети, с примером" }
+cost.body:
+  en: |
+    Every speed-up below changes one factor of this formula, so learn it by heart:
+
+    $$
+    \text{cost per image} \approx \text{text encoder} + \text{steps} \times g \times \text{one denoiser call} + \text{VAE decode}
+    $$
+
+    Here $g = 2$ with classifier-free guidance and $g = 1$ without it. The text encoder and the VAE decoder run once. The denoiser runs every step, so it dominates.
+
+    **Worked example** at 512 × 512 with an SD 1.5-sized U-Net. The timings are made-up round numbers; measure your own.
+
+    - Suppose one U-Net call on a batch of 2 (cond + uncond) takes 40 ms, and a batch of 1 takes 25 ms. Text encoder + VAE decode take 50 ms together.
+    - **DDPM, 1000 steps, CFG:** 1000 × 40 ms = 40 s. Unusable for a product.
+    - **DPM-Solver++, 25 steps, CFG:** 25 × 40 ms = 1.0 s, + 50 ms ≈ **1.05 s**. That is 25 × 2 = 50 denoiser evaluations.
+    - **Distilled 4-step model, no CFG:** 4 × 25 ms = 0.1 s, + 50 ms ≈ **0.15 s**. That is 4 evaluations, about 12 times fewer than 50.
+
+    **From time to money.** At a made-up \$2 per GPU-hour, 1.05 s per image gives 3,600 / 1.05 ≈ 3,400 images per hour, so about \$0.0006 per image. The 4-step model gives 3,600 / 0.15 = 24,000 images per hour, about \$0.00008 per image.
+
+    Two things the formula hides:
+
+    - **Resolution.** Going from 512 to 1024 means 4 times more latent positions. Convolution cost grows about 4 times, attention cost up to 16 times.
+    - **Batching helps less than in LLM decode.** One denoising step on 4,096 latent positions is already a lot of matrix work, so the GPU is busy even at batch 1–4. Throughput grows with batch size only until the GPU is saturated; latency per request grows after that. Compare the [inference optimization](../../llm/inference-optimization/) page for LLMs.
+  ru: |
+    Каждое ускорение ниже меняет один множитель этой формулы, поэтому выучите её:
+
+    $$
+    \text{cost per image} \approx \text{text encoder} + \text{steps} \times g \times \text{one denoiser call} + \text{VAE decode}
+    $$
+
+    Здесь $g = 2$ с classifier-free guidance и $g = 1$ без него. Текстовый энкодер и декодер VAE работают один раз. Денойзер работает на каждом шаге, поэтому он и решает.
+
+    **Пример** для 512 × 512 и U-Net размера SD 1.5. Тайминги — придуманные круглые числа; меряйте свои.
+
+    - Пусть один вызов U-Net на batch из 2 (cond + uncond) занимает 40 ms, а на batch из 1 — 25 ms. Текстовый энкодер + декодер VAE вместе — 50 ms.
+    - **DDPM, 1000 шагов, CFG:** 1000 × 40 ms = 40 s. Для продукта не годится.
+    - **DPM-Solver++, 25 шагов, CFG:** 25 × 40 ms = 1,0 s, + 50 ms ≈ **1,05 s**. Это 25 × 2 = 50 вычислений денойзера.
+    - **Дистиллированная модель на 4 шага, без CFG:** 4 × 25 ms = 0,1 s, + 50 ms ≈ **0,15 s**. Это 4 вычисления, примерно в 12 раз меньше, чем 50.
+
+    **От времени к деньгам.** При придуманной цене \$2 за час GPU, 1,05 s на картинку дают 3600 / 1,05 ≈ 3400 картинок в час, то есть около \$0.0006 за картинку. Модель на 4 шага даёт 3600 / 0,15 = 24 000 картинок в час, около \$0.00008 за картинку.
+
+    Две вещи, которые формула прячет:
+
+    - **Разрешение.** Переход с 512 на 1024 — это в 4 раза больше позиций латента. Свёртки дорожают примерно в 4 раза, attention — до 16 раз.
+    - **Batching помогает меньше, чем в decode у LLM.** Один шаг денойзинга по 4096 позициям латента — это уже много матричной работы, и GPU загружена даже при batch 1–4. Пропускная способность растёт с batch только до насыщения GPU; дальше растёт задержка на запрос. Сравните со страницей [inference optimization](../../llm/inference-optimization/) для LLM.
+
+eval.teaser: { en: "FID, CLIP score, human preference, and the failure modes they miss", ru: "FID, CLIP score, предпочтения людей и режимы отказа, которые они пропускают" }
+eval.body:
+  en: |
+    There is no single number for "good images", so you need several metrics and you need to know what each one misses.
+
+    - **FID (Fréchet Inception Distance).** Embed many real and many generated images with an Inception-v3 network. Fit a Gaussian to each set. FID is the distance between the two Gaussians. Lower is better. It measures realism and diversity together. Limits: it needs thousands of samples (often 10k–50k) and is biased at small sample sizes; it uses ImageNet features, so it misses things people care about; it ignores the prompt completely.
+    - **CLIP score.** Cosine similarity between the CLIP embeddings of the prompt and the image. Higher means the image matches the text better. Limits: CLIP is weak at counting, spatial relations ("left of") and text rendering. It saturates, and models tuned against it learn to game it.
+    - **Human preference.** Side-by-side comparisons by people, or arenas with Elo-style ratings. This is the real target. It is slow and expensive. Learned preference models (PickScore, ImageReward, HPSv2) approximate it cheaply, but you should check them against people from time to time.
+    - **Targeted tests.** Prompt sets for specific skills: object counts, colours, positions (GenEval is one example), text in images, hands, faces.
+
+    **Common failure modes and what shows them:**
+
+    - **Hands and text.** Small, highly structured details that the latent and the text encoder capture poorly. Bigger models and T5-style text encoders help. Check with targeted prompt sets and people.
+    - **Oversaturation at high CFG.** Burnt colours, extreme contrast, the same face again and again. FID gets worse because diversity falls, while CLIP score may still go up.
+    - **Exposure bias.** In training the network sees $x_t$ made from real images. At sampling it sees $x_t$ made by its own earlier steps, which contain errors. The errors add up, more so with few steps.
+    - **Train/test resolution mismatch.** A model trained at 512 and run at 1024 often repeats objects (two heads, duplicated people), because each region of the latent "sees" a local 512-sized context. Generate at the native resolution and upscale instead.
+  ru: |
+    Одного числа для «хороших картинок» нет. Нужны несколько метрик, и нужно знать, что каждая из них пропускает.
+
+    - **FID (Fréchet Inception Distance).** Прогоняем много настоящих и много сгенерированных картинок через сеть Inception-v3 и берём эмбеддинги. Для каждого набора подбираем гауссиану. FID — расстояние между двумя гауссианами. Меньше — лучше. Метрика мерит реалистичность и разнообразие вместе. Ограничения: нужны тысячи примеров (часто 10k–50k), на малых выборках она смещена; признаки из ImageNet пропускают то, что важно людям; промпт она не учитывает совсем.
+    - **CLIP score.** Косинусная близость эмбеддингов CLIP промпта и картинки. Больше — значит картинка лучше соответствует тексту. Ограничения: CLIP плохо считает объекты, плохо понимает расположение («слева от») и текст на картинке. Метрика насыщается, а модели, которые под неё подгоняют, учатся её обманывать.
+    - **Предпочтения людей (human preference).** Люди сравнивают картинки попарно, или используется арена с рейтингом в стиле Elo. Это и есть настоящая цель. Медленно и дорого. Обученные модели предпочтений (PickScore, ImageReward, HPSv2) приближают её дёшево, но их нужно время от времени сверять с людьми.
+    - **Точечные тесты.** Наборы промптов на конкретные навыки: число объектов, цвета, расположение (например, GenEval), текст на картинке, руки, лица.
+
+    **Частые режимы отказа (failure modes) и как их увидеть:**
+
+    - **Руки и текст.** Мелкие детали со строгой структурой, которые латент и текстовый энкодер передают плохо. Помогают большие модели и текстовые энкодеры вроде T5. Проверяйте точечными наборами промптов и людьми.
+    - **Перенасыщение при большом CFG.** Пережжённые цвета, сильный контраст, одно и то же лицо снова и снова. FID ухудшается из-за падения разнообразия, а CLIP score при этом может даже расти.
+    - **Exposure bias.** При обучении сеть видит $x_t$, сделанный из настоящих картинок. При генерации — $x_t$ из своих же прошлых шагов, в которых есть ошибки. Ошибки накапливаются, особенно при малом числе шагов.
+    - **Разрешение при обучении и при генерации не совпадает.** Модель, обученная на 512 и запущенная на 1024, часто повторяет объекты (две головы, двойные люди): каждая область латента «видит» локальный контекст размером с 512. Генерируйте в родном разрешении, а потом увеличивайте (upscale).
+
+h.fast: { en: "Making it fast and cheap", ru: "Как сделать быстро и дешёво" }
+fast.intro:
+  en: |
+    From the cost formula there are three groups of levers:
+
+    - **Fewer steps:** better samplers (1000 → 20–50 calls, no retraining), then distillation (→ 1–4 calls, needs training).
+    - **No second call for CFG:** distil guidance into the model.
+    - **Cheaper steps:** latent space instead of pixels, reuse work between steps (caching), lower precision ([quantization](../../llm/quantization/)), fused attention kernels, compilation.
+  ru: |
+    Из формулы стоимости следуют три группы рычагов:
+
+    - **Меньше шагов:** сэмплеры получше (1000 → 20–50 вызовов, без переобучения), потом дистилляция (→ 1–4 вызова, нужно обучение).
+    - **Без второго вызова для CFG:** дистиллировать guidance внутрь модели.
+    - **Дешевле каждый шаг:** латентное пространство вместо пикселей, повторное использование работы между шагами (кэширование), меньшая точность ([квантизация](../../llm/quantization/)), слитые (fused) ядра attention, компиляция.
+
+fast.teaser: { en: "distillation (progressive, consistency / LCM, adversarial), caching, quantization, resolution", ru: "дистилляция (progressive, consistency / LCM, adversarial), кэширование, квантизация, разрешение" }
+fast.body:
+  en: |
+    Going from seconds to a fraction of a second changes what you can build (live previews, real-time editing). Each lever has a different cost in training and in quality.
+
+    **1. Step distillation: teach a student to take big jumps.**
+
+    - **Progressive distillation** (Salimans & Ho, 2022). A student learns to match *two* DDIM steps of the teacher in *one* step. Then the student becomes the teacher and you halve again. Each round halves the steps. Repeat down to about 4–8 steps. Simple, but each round is a training run.
+    - **Guidance distillation** (Meng et al., 2023). Train the student to output the CFG-guided prediction directly, with the scale as an input. This removes the second call: 2× cheaper at the same step count. It combines with step distillation.
+    - **Consistency models** (Song et al., 2023). Train a model $f(x_t, t)$ that maps *any* point on a sampling trajectory to the same clean image. Then one call from pure noise gives an image. More calls (alternating denoise and re-noise) improve quality. **Latent Consistency Models (LCM)** apply this to Stable Diffusion: 2–4 steps, and the paper reports about 32 A100 GPU-hours of training for a 768 × 768 model. **LCM-LoRA** packs the change into a LoRA that you can add to a fine-tuned SD model.
+    - **Adversarial diffusion distillation (ADD)** (Sauer et al., 2023), used for SDXL Turbo. It combines distillation from a teacher with a GAN-style discriminator loss. The adversarial part keeps 1–2-step images sharp instead of blurry. SDXL-Lightning uses a related progressive adversarial approach.
+    - **What you lose:** usually some diversity and fine detail, weaker response to CFG and negative prompts, and some compatibility with existing LoRAs and ControlNets. Measure it on your own prompts, not only on FID.
+
+    **2. Reuse work between steps (caching).** Adjacent steps produce very similar deep features. **DeepCache** (Ma et al., 2023) computes the high-level U-Net features only every few steps and reuses them in between, updating only the shallow layers. It reports about 2.3× speed-up on SD 1.5 for a small quality drop, with no training. Similar caching ideas exist for transformer denoisers. Caching combines poorly with 1–4-step models: there is nothing left to reuse.
+
+    **3. Cheaper network calls.**
+
+    - **Lower precision.** fp16/bf16 is the default. 8-bit weights and activations usually keep quality. 4-bit needs special methods, because outliers in activations hurt more than in LLMs. Diffusion is mostly compute-bound, so quantizing activations too (not only weights) is what brings speed. See [quantization](../../llm/quantization/).
+    - **Kernels and compilation:** FlashAttention-style attention, `torch.compile`, TensorRT, CUDA graphs. Several tens of percent, no quality cost.
+    - **Smaller models:** a distilled or pruned student U-Net with fewer blocks, for phones.
+
+    **4. Resolution strategy.** Generate at the model's native resolution, then upscale with a cheap super-resolution model or a short low-strength img2img pass ("hires fix"). Generating directly at 2× resolution costs at least 4× and causes duplicated objects. Imagen used a cascade instead: 64 → 256 → 1024 with separate super-resolution diffusion models.
+
+    **How to choose.** Start with free wins: a good ODE sampler at 20–30 steps, fp16, fused attention, compile. Then decide on the product need: if you need under ~0.3 s or live preview, take a distilled model (LCM-LoRA as a cheap test, ADD/Lightning-class for 1–4 steps). Validate on a fixed prompt set with human side-by-side tests, and track diversity separately.
+  ru: |
+    Переход от секунд к долям секунды меняет, что можно построить (живое превью, редактирование в реальном времени). У каждого рычага своя цена в обучении и в качестве.
+
+    **1. Дистилляция шагов: учим ученика делать большие прыжки.**
+
+    - **Progressive distillation** (Salimans & Ho, 2022). Ученик учится за *один* шаг повторять *два* шага DDIM учителя. Потом ученик становится учителем, и шаги снова делят пополам. Каждый раунд вдвое сокращает шаги. Так доходят примерно до 4–8 шагов. Просто, но каждый раунд — отдельное обучение.
+    - **Дистилляция guidance** (Meng et al., 2023). Ученика учат сразу выдавать предсказание с CFG, а масштаб подают на вход. Второй вызов больше не нужен: вдвое дешевле при том же числе шагов. Сочетается с дистилляцией шагов.
+    - **Consistency models** (Song et al., 2023). Обучают модель $f(x_t, t)$, которая переводит *любую* точку траектории генерации в одну и ту же чистую картинку. Тогда один вызов из чистого шума даёт картинку. Больше вызовов (по очереди: убрать шум, снова добавить) улучшают качество. **Latent Consistency Models (LCM)** применяют это к Stable Diffusion: 2–4 шага, и в статье пишут примерно о 32 часах A100 на обучение модели 768 × 768. **LCM-LoRA** упаковывает изменение в LoRA, которую можно добавить к дообученной модели SD.
+    - **Adversarial diffusion distillation (ADD)** (Sauer et al., 2023), на ней сделан SDXL Turbo. Совмещает дистилляцию от учителя с loss дискриминатора в стиле GAN. Состязательная часть сохраняет резкость картинок за 1–2 шага, иначе они получаются размытыми. SDXL-Lightning использует похожий progressive adversarial подход.
+    - **Что теряется:** обычно немного разнообразия и мелких деталей, слабее реакция на CFG и негативные промпты, и часть совместимости с готовыми LoRA и ControlNet. Меряйте на своих промптах, а не только по FID.
+
+    **2. Повторное использование работы между шагами (кэширование).** Соседние шаги дают очень похожие глубокие признаки. **DeepCache** (Ma et al., 2023) считает высокоуровневые признаки U-Net только раз в несколько шагов и между ними использует готовые, обновляя только верхние, мелкие слои. В статье — ускорение примерно в 2,3 раза на SD 1.5 при небольшой потере качества, без обучения. Похожие идеи кэширования есть и для денойзеров-трансформеров. С моделями на 1–4 шага кэширование сочетается плохо: переиспользовать уже нечего.
+
+    **3. Дешевле каждый вызов сети.**
+
+    - **Меньшая точность.** fp16/bf16 — по умолчанию. 8 бит для весов и активаций обычно сохраняют качество. Для 4 бит нужны специальные методы, потому что выбросы (outliers) в активациях мешают сильнее, чем в LLM. Диффузия в основном упирается в вычисления (compute-bound), поэтому скорость даёт квантизация и активаций, а не только весов. См. [квантизацию](../../llm/quantization/).
+    - **Ядра и компиляция:** attention в стиле FlashAttention, `torch.compile`, TensorRT, CUDA graphs. Десятки процентов без потери качества.
+    - **Модели поменьше:** дистиллированный или прореженный (pruned) U-Net-ученик с меньшим числом блоков, для телефонов.
+
+    **4. Стратегия разрешения.** Генерируйте в родном разрешении модели, потом увеличивайте дешёвой моделью super-resolution или коротким проходом img2img с малой силой («hires fix»). Генерация сразу в 2 раза большем разрешении стоит минимум в 4 раза дороже и даёт повторяющиеся объекты. Imagen вместо этого использовал каскад: 64 → 256 → 1024 с отдельными диффузионными моделями super-resolution.
+
+    **Как выбирать.** Начните с бесплатного: хороший ODE-сэмплер на 20–30 шагов, fp16, fused attention, компиляция. Потом смотрите на нужды продукта: если нужно меньше ~0,3 s или живое превью, берите дистиллированную модель (LCM-LoRA как дешёвый тест, модели класса ADD/Lightning для 1–4 шагов). Проверяйте на фиксированном наборе промптов с попарным сравнением людьми и отдельно следите за разнообразием.
+
+h.product: { en: "Shipping it", ru: "Как выкатить в продукт" }
+product.teaser: { en: "latency and quality budgets, safety filters, licensing", ru: "бюджеты задержки и качества, фильтры безопасности, лицензии" }
+product.body:
+  en: |
+    A text-to-image feature is a pipeline, not one model. Most of the risk sits around the model.
+
+    **Budgets first.** Write down the latency target (for example "p95 under 2 s for a 1024² image"), the cost per image, and the quality bar on a fixed prompt set. Then pick the levers: sampler and steps, CFG or guidance-distilled, resolution plus upscaler, GPU type. Offer two tiers if needed: a fast distilled preview and a slower high-quality final render.
+
+    **Safety filters** at three points:
+
+    - **Prompt filter:** a blocklist plus a text classifier for disallowed requests.
+    - **Output filter:** an image classifier for NSFW and other disallowed content. Stable Diffusion's reference pipeline ships a simple CLIP-embedding-based safety checker; production systems use stronger classifiers.
+    - **Provenance:** invisible watermarks and content credentials (C2PA metadata), so generated images can be identified.
+
+    Also plan rules for real people's faces and public figures, and abuse reporting. Every filter adds latency and false positives; measure both.
+
+    **Licensing.** Check the licence of every checkpoint and every component (VAE, text encoder, LoRAs). Open-weight licences differ: some are permissive, some forbid commercial use of the model, some have revenue thresholds or use restrictions. A fine-tune usually inherits the base model's licence. Also check the training-data story if your customers ask about copyright. Do this before you build on a model, not after.
+
+    **Build or buy.** An API is fastest to start with. Self-hosting an open model pays off at high volume, when you need custom fine-tunes (see [fine-tuning generative models](../gen-fine-tuning/)), or when data cannot leave your servers.
+  ru: |
+    Функция text-to-image — это конвейер, а не одна модель. Основной риск — вокруг модели.
+
+    **Сначала бюджеты.** Запишите цель по задержке (например, «p95 меньше 2 s для картинки 1024²»), стоимость картинки и планку качества на фиксированном наборе промптов. Потом выбирайте рычаги: сэмплер и число шагов, CFG или дистиллированный guidance, разрешение плюс апскейлер, тип GPU. Если нужно, сделайте два уровня: быстрое дистиллированное превью и медленный качественный финальный рендер.
+
+    **Фильтры безопасности** в трёх местах:
+
+    - **Фильтр промптов:** список запрещённых слов (blocklist) плюс текстовый классификатор запрещённых запросов.
+    - **Фильтр результата:** классификатор картинок для NSFW и другого запрещённого контента. В эталонном пайплайне Stable Diffusion есть простой safety checker на эмбеддингах CLIP; в продакшене используют классификаторы сильнее.
+    - **Происхождение (provenance):** невидимые водяные знаки и content credentials (метаданные C2PA), чтобы сгенерированную картинку можно было опознать.
+
+    Ещё нужны правила для лиц реальных людей и публичных персон и канал жалоб на злоупотребления. Каждый фильтр добавляет задержку и ложные срабатывания; меряйте и то, и другое.
+
+    **Лицензии.** Проверьте лицензию каждого чекпойнта и каждого компонента (VAE, текстовый энкодер, LoRA). Лицензии открытых весов разные: одни разрешают всё, другие запрещают коммерческое использование модели, третьи ставят порог по выручке или ограничения по применению. Дообученная модель обычно наследует лицензию базовой. Если клиенты спрашивают про авторские права, проверьте и историю данных для обучения. Делайте это до того, как строить продукт на модели, а не после.
+
+    **Сделать или купить (build or buy).** Через API быстрее всего начать. Своя открытая модель окупается при большом объёме, когда нужны свои дообученные версии (см. [дообучение генеративных моделей](../gen-fine-tuning/)) или когда данные нельзя выпускать за свои серверы.
+
+next.teaser: { en: "why the field moved from U-Net + DDPM to transformers + flow matching", ru: "почему область ушла от U-Net + DDPM к трансформерам + flow matching" }
+next.body:
+  en: |
+    Interviewers often ask "what changed since Stable Diffusion 1.5?". Two shifts, both about scaling and speed:
+
+    - **U-Net → transformer.** DiT (Peebles & Xie, 2023) showed that a plain transformer over latent patches gets better FID as you add compute, in a predictable way. Transformers also reuse the LLM tooling (parallelism, fused kernels) and mix text and image tokens naturally (MM-DiT in Stable Diffusion 3).
+    - **DDPM-style training → flow matching / rectified flow.** Instead of a noise schedule and $\varepsilon$-prediction, the model learns a velocity along a (nearly) straight path from noise to data. Straighter paths need fewer steps, and the objective is simpler. Stable Diffusion 3 and FLUX are trained this way.
+
+    The core ideas on this page stay the same: noise → denoise step by step, a latent space, text through attention, CFG, and distillation for speed. Details: [DiT and flow matching](../dit-flow-matching/).
+  ru: |
+    Интервьюеры часто спрашивают: «что изменилось со времён Stable Diffusion 1.5?». Два сдвига, оба про масштабирование и скорость:
+
+    - **U-Net → трансформер.** DiT (Peebles & Xie, 2023) показал, что обычный трансформер по патчам латента предсказуемо улучшает FID при росте вычислений. Кроме того, трансформеры переиспользуют инструменты из мира LLM (параллелизм, fused-ядра) и естественно смешивают токены текста и картинки (MM-DiT в Stable Diffusion 3).
+    - **Обучение в стиле DDPM → flow matching / rectified flow.** Вместо расписания шума и предсказания $\varepsilon$ модель учит скорость (velocity) вдоль (почти) прямого пути от шума к данным. Более прямым путям нужно меньше шагов, и задача обучения проще. Так обучены Stable Diffusion 3 и FLUX.
+
+    Главные идеи этой страницы остаются: шум → пошаговое удаление шума, латентное пространство, текст через attention, CFG и дистилляция для скорости. Подробности: [DiT и flow matching](../dit-flow-matching/).
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Training runs the 1,000 noising steps for each image." It jumps straight to a random step with the closed form $x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon$; one step per example.
+    - "The network predicts the clean image directly." DDPM-style models usually predict the noise $\varepsilon$ (or $v$); the clean image is computed from it. All three targets are equivalent given $x_t$ and $t$, but they train differently.
+    - "DDIM is a different model." It is a different sampler for the same trained network: deterministic, and it can skip most of the steps.
+    - "Fewer steps just make the image a bit noisier." With too few steps a plain model drifts towards blurry averages; going below ~10 calls needs distillation, not just a different sampler.
+    - "CFG is free." It needs a second (unconditional) call every step, so it doubles the denoiser compute, unless guidance is distilled into the model.
+    - "Higher CFG is always better." It improves prompt adherence but reduces diversity and burns colours at high values.
+    - "Stable Diffusion denoises pixels." It denoises a 64 × 64 × 4 VAE latent of a 512 × 512 image (48 times fewer values) and decodes once at the end.
+  ru: |
+    - «При обучении для каждой картинки прогоняют 1000 шагов зашумления». Сразу прыгают на случайный шаг по готовой формуле $x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon$; один шаг на пример.
+    - «Сеть предсказывает сразу чистую картинку». Модели в стиле DDPM обычно предсказывают шум $\varepsilon$ (или $v$), а чистую картинку из него вычисляют. При известных $x_t$ и $t$ все три цели равносильны, но учатся по-разному.
+    - «DDIM — это другая модель». Это другой сэмплер для той же обученной сети: детерминированный, и он может пропускать большую часть шагов.
+    - «Меньше шагов — просто немного больше шума на картинке». При слишком малом числе шагов обычная модель скатывается к размытым средним; чтобы уйти ниже ~10 вызовов, нужна дистилляция, а не просто другой сэмплер.
+    - «CFG бесплатен». Ему нужен второй (безусловный) вызов на каждом шаге, то есть вдвое больше вычислений денойзера, если guidance не дистиллирован внутрь модели.
+    - «Чем больше CFG, тем лучше». Модель лучше следует промпту, но разнообразие падает, а при больших значениях цвета «пережигаются».
+    - «Stable Diffusion убирает шум из пикселей». Он убирает шум из латента VAE 64 × 64 × 4 для картинки 512 × 512 (в 48 раз меньше чисел) и декодирует один раз в конце.

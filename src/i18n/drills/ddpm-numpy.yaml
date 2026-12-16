@@ -1,0 +1,51 @@
+# Text of the ddpm-numpy drill. Code and tests: src/content/drills/ddpm-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "DDPM and DDIM in numpy", ru: "DDPM и DDIM на numpy" }
+body:
+  en: |
+    Write the core of a diffusion model with **numpy only**: the noise schedule, the forward process, the training loss and a DDIM sampler. There is no neural network here. The sampler uses a given *oracle*: an exact noise predictor for data drawn from a Gaussian. If your maths is right, the samples land on that Gaussian.
+
+    Timesteps are **0-based**: `t = 0 … T-1`, and `alpha_bars[t]` is ᾱ after step `t`. Arrays have shape `(B, ...)`, a batch of images or vectors.
+
+    Write six functions:
+
+    1. `linear_schedule(T, beta_start, beta_end)`: return `(betas, alphas, alpha_bars)`, each of shape `(T,)`. β is evenly spaced, α = 1 − β, ᾱ is the running product of α (`np.cumprod`).
+    2. `q_sample(x0, t, noise, alpha_bars)`: the closed form `x_t = √ᾱ_t · x0 + √(1 − ᾱ_t) · noise`. `t` is either one int, or an int array of shape `(B,)` with one step per example. In the second case, reshape ᾱ to `(B, 1, 1, …)` so it broadcasts over the other axes.
+    3. `training_loss(eps_pred, noise)`: mean squared error over all elements, as a Python `float`.
+    4. `predict_x0(x_t, eps, t, alpha_bars)`: solve the forward formula for x0: `(x_t − √(1 − ᾱ_t) · eps) / √ᾱ_t`. `t` as in `q_sample`.
+    5. `ddim_step(x_t, eps, t, t_prev, alpha_bars)`: deterministic DDIM (η = 0). Predict x0, then re-noise it to `t_prev` with the same `eps`: `√ᾱ_prev · x0_hat + √(1 − ᾱ_prev) · eps`. `t_prev = -1` means the clean end, where ᾱ = 1.
+    6. `ddim_sample(eps_model, shape, steps, alpha_bars, rng)`: start from `rng.standard_normal(shape)`. Run `steps` DDIM steps from `t = T-1` down to the clean end, calling `eps_model(x, t)` **once per step** with an int `t`. Return the final samples. Suggested timesteps: `np.linspace(T - 1, 0, steps).round().astype(int)`.
+
+    `gaussian_oracle(mu, sigma, alpha_bars)` is given at the bottom of the file. Try it: sample with 50 steps and check that the mean and standard deviation match `mu` and `sigma`. Then try 1 step and explain what you get.
+
+    **Stretch (Senior):** add classifier-free guidance to the sampler: take two oracles (a "conditional" and an "unconditional" Gaussian) and mix them with a scale `w`. What happens to the spread of the samples as `w` grows?
+  ru: |
+    Напишите ядро диффузионной модели **только на numpy**: расписание шума, прямой процесс, loss обучения и сэмплер DDIM. Нейросети здесь нет. Сэмплер использует готовый *оракул*: точный предсказатель шума для данных из гауссова распределения. Если математика верна, сэмплы попадут в эту гауссиану.
+
+    Шаги нумеруются **с нуля**: `t = 0 … T-1`, а `alpha_bars[t]` — это ᾱ после шага `t`. Массивы имеют форму `(B, ...)`: batch картинок или векторов.
+
+    Напишите шесть функций:
+
+    1. `linear_schedule(T, beta_start, beta_end)`: верните `(betas, alphas, alpha_bars)`, каждый формы `(T,)`. β равномерно распределены, α = 1 − β, ᾱ — накопленное произведение α (`np.cumprod`).
+    2. `q_sample(x0, t, noise, alpha_bars)`: готовая формула `x_t = √ᾱ_t · x0 + √(1 − ᾱ_t) · noise`. `t` — либо одно целое число, либо массив целых формы `(B,)`, по шагу на пример. Во втором случае приведите ᾱ к форме `(B, 1, 1, …)`, чтобы сработал broadcasting по остальным осям.
+    3. `training_loss(eps_pred, noise)`: среднеквадратичная ошибка по всем элементам, как Python `float`.
+    4. `predict_x0(x_t, eps, t, alpha_bars)`: выразите x0 из формулы прямого процесса: `(x_t − √(1 − ᾱ_t) · eps) / √ᾱ_t`. `t` — как в `q_sample`.
+    5. `ddim_step(x_t, eps, t, t_prev, alpha_bars)`: детерминированный DDIM (η = 0). Предскажите x0, затем снова зашумите его до `t_prev` тем же `eps`: `√ᾱ_prev · x0_hat + √(1 − ᾱ_prev) · eps`. `t_prev = -1` означает чистый конец, где ᾱ = 1.
+    6. `ddim_sample(eps_model, shape, steps, alpha_bars, rng)`: начните с `rng.standard_normal(shape)`. Сделайте `steps` шагов DDIM от `t = T-1` до чистого конца, вызывая `eps_model(x, t)` **один раз на шаг** с целым `t`. Верните итоговые сэмплы. Шаги можно взять так: `np.linspace(T - 1, 0, steps).round().astype(int)`.
+
+    `gaussian_oracle(mu, sigma, alpha_bars)` уже есть внизу файла. Попробуйте: сгенерируйте за 50 шагов и проверьте, что среднее и стандартное отклонение совпадают с `mu` и `sigma`. Потом попробуйте 1 шаг и объясните результат.
+
+    **Со звёздочкой (Senior):** добавьте в сэмплер classifier-free guidance: возьмите два оракула («условную» и «безусловную» гауссианы) и смешайте их с масштабом `w`. Что происходит с разбросом сэмплов при росте `w`?
+
+test.test_schedule_values: { en: "linear_schedule: β from 1e-4 to 0.02, α = 1 − β, ᾱ matches known values", ru: "linear_schedule: β от 1e-4 до 0.02, α = 1 − β, ᾱ совпадает с известными значениями" }
+test.test_schedule_cumprod: { en: "ᾱ is the running product of α (small custom schedule)", ru: "ᾱ — накопленное произведение α (маленькое своё расписание)" }
+test.test_q_sample_example: { en: "q_sample matches the worked example: x₀ = 0.8, ε = 0.5 at t = 499 gives ≈ 0.704", ru: "q_sample совпадает с примером: x₀ = 0.8, ε = 0.5 при t = 499 дают ≈ 0.704" }
+test.test_q_sample_batch_t: { en: "q_sample with one t per example broadcasts over (B, C, H, W)", ru: "q_sample с отдельным t на пример делает broadcasting по (B, C, H, W)" }
+test.test_q_sample_stats: { en: "q_sample statistics: mean √ᾱ·x₀ and variance 1 − ᾱ", ru: "статистика q_sample: среднее √ᾱ·x₀ и дисперсия 1 − ᾱ" }
+test.test_training_loss: { en: "training_loss is the mean squared error, a float, 0 when exact", ru: "training_loss — среднеквадратичная ошибка, float, 0 при точном совпадении" }
+test.test_predict_x0_exact: { en: "predict_x0 recovers x₀ exactly when ε is the true noise (int t and per-example t)", ru: "predict_x0 точно восстанавливает x₀, если ε — настоящий шум (одно t и t на каждый пример)" }
+test.test_ddim_step_reference: { en: "ddim_step matches the reference DDIM (η = 0) update", ru: "ddim_step совпадает с эталонным шагом DDIM (η = 0)" }
+test.test_ddim_step_to_clean: { en: "t_prev = −1 returns the x₀ guess; with the true noise a step lands on q_sample(x₀, t_prev)", ru: "t_prev = −1 возвращает догадку x₀; с настоящим шумом шаг попадает ровно в q_sample(x₀, t_prev)" }
+test.test_sampler_gaussian: { en: "ddim_sample with the exact oracle lands on the target: mean ≈ 1.5, std ≈ 0.5", ru: "ddim_sample с точным оракулом попадает в цель: среднее ≈ 1.5, std ≈ 0.5" }
+test.test_sampler_deterministic: { en: "ddim_sample is deterministic: the same seed gives the same samples", ru: "ddim_sample детерминирован: один и тот же seed даёт те же сэмплы" }

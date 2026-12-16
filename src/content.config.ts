@@ -35,6 +35,8 @@ export const VIZ = [
   "KvAllocSim",
   "TrainMemoryCalc",
   "DpoPlayground",
+  "ToyDiffusion",
+  "NoiseSchedule",
 ] as const;
 
 export type Block =
