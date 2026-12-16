@@ -53,7 +53,21 @@ pieces.body:
   en: |
     **1. Tokens → embeddings.** A tokenizer turns text into integer ids. The embedding is a table of shape $V \times d$, where $V$ is the vocabulary size. Each id selects one row. For GPT-2 small, $V$ = 50,257 and $d$ = 768, so the table alone has 50,257 × 768 ≈ 38.6M parameters.
 
-    **2. Attention (3-line recap).** Each token makes a query, a key and a value. Its output is a weighted average of all values, with weights from softmax(query · keys / $\sqrt{d_k}$). In a decoder, a causal mask hides future tokens, and several heads do this in parallel on slices of the vector. Details: [self-attention](../self-attention/).
+    **2. Multi-head attention: tokens exchange information.** This is the only place where tokens look at each other.
+
+    - Each token's vector is multiplied by three learned matrices to get a **query** ("what am I looking for?"), a **key** ("what do I contain?") and a **value** ("what do I pass on?").
+    - Each token scores its query against the keys of all tokens, turns the scores into weights that add up to 1, and takes the weighted average of the values:
+
+    $$
+    \mathrm{Attention}(Q,K,V)=\mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}+M\right)V
+    $$
+
+    - In words: queries times keys gives an $n \times n$ table of scores. Divide by $\sqrt{d_k}$ so softmax does not saturate. Add the mask $M$. Softmax each row. Mix the values.
+    - **Mask.** In a decoder (GPT, Llama) the **causal mask** sets the scores of future tokens to $-\infty$, so token $i$ sees only tokens $1 \ldots i$. An encoder (BERT) has no causal mask. In an encoder-decoder model, the decoder also has a **cross-attention** layer: its queries come from the decoder, its keys and values from the encoder output.
+    - **Multi-head.** The vector of size $d$ is split into $h$ heads of size $d/h$. Each head attends separately, so different heads can follow different relations. The head outputs are joined and mixed by an output matrix $W_O$. Parameters: $W_Q, W_K, W_V, W_O$ are each $d \times d$, so **$4d^2$ per layer**.
+    - **Cost.** The score table is $n \times n$, so time grows as $O(n^2 \cdot d)$ and, without FlashAttention, memory as $O(n^2)$ per head. This is the part that hurts at long context.
+
+    Step-by-step animation, the $\sqrt{d_k}$ maths, and MHA vs GQA vs MLA: [attention and self-attention](../self-attention/).
 
     **3. Feed-forward network (FFN).** The same small MLP is applied to each token separately:
 
@@ -73,7 +87,21 @@ pieces.body:
   ru: |
     **1. Токены → эмбеддинги.** Токенизатор превращает текст в целые числа (id). Эмбеддинг — это таблица формы $V \times d$, где $V$ — размер словаря. Каждый id выбирает одну строку. У GPT-2 small $V$ = 50 257 и $d$ = 768, так что одна эта таблица — 50 257 × 768 ≈ 38,6M параметров.
 
-    **2. Attention (напоминание в 3 строки).** Каждый токен создаёт query, key и value. Его выход — взвешенное среднее всех values с весами softmax(query · keys / $\sqrt{d_k}$). В декодере каузальная маска (causal mask) прячет будущие токены, и несколько голов делают это параллельно на кусках вектора. Подробно: [self-attention](../self-attention/).
+    **2. Multi-head attention: токены обмениваются информацией.** Это единственное место, где токены смотрят друг на друга.
+
+    - Вектор каждого токена умножается на три обучаемые матрицы, и получаются **query** («что я ищу?»), **key** («что я содержу?») и **value** («что я передаю?»).
+    - Каждый токен сравнивает свой query с keys всех токенов, превращает оценки в веса с суммой 1 и берёт взвешенное среднее values:
+
+    $$
+    \mathrm{Attention}(Q,K,V)=\mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}+M\right)V
+    $$
+
+    - Словами: queries на keys дают таблицу оценок $n \times n$. Делим на $\sqrt{d_k}$, чтобы softmax не насыщался. Добавляем маску $M$. Применяем softmax к каждой строке. Смешиваем values.
+    - **Маска.** В декодере (GPT, Llama) **каузальная маска (causal mask)** ставит оценки будущих токенов в $-\infty$, поэтому токен $i$ видит только токены $1 \ldots i$. У энкодера (BERT) каузальной маски нет. В модели encoder-decoder у декодера есть ещё слой **cross-attention**: queries берутся из декодера, keys и values — из выхода энкодера.
+    - **Multi-head.** Вектор размера $d$ делится на $h$ голов размера $d/h$. Каждая голова считает attention отдельно, поэтому разные головы могут следить за разными связями. Выходы голов склеиваются и смешиваются выходной матрицей $W_O$. Параметры: $W_Q, W_K, W_V, W_O$ — каждая $d \times d$, то есть **$4d^2$ на слой**.
+    - **Стоимость.** Таблица оценок $n \times n$, поэтому время растёт как $O(n^2 \cdot d)$, а память без FlashAttention — как $O(n^2)$ на голову. Именно эта часть болит на длинном контексте.
+
+    Пошаговая анимация, математика $\sqrt{d_k}$ и MHA vs GQA vs MLA: [attention и self-attention](../self-attention/).
 
     **3. Feed-forward сеть (FFN).** Один и тот же маленький MLP применяется к каждому токену отдельно:
 

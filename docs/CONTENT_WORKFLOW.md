@@ -47,13 +47,15 @@ This is the required process for every new topic (concept page, system-design ca
 | quantization | llm/50 | qz- | quantize-numpy | 4332 | merged locally (84be013), awaiting fact-check |
 | inference-optimization | llm/60 | inf- | paged-kv-numpy | 4333 | merged locally, awaiting fact-check |
 | fine-tuning | llm/45 | ft- | dpo-loss-numpy | 4334 | merged locally, awaiting fact-check |
-| diffusion | gen/10 | dif- | ddpm-numpy | 4335 | paused mid-writing (resume its agent; worktree may hold uncommitted work) |
+| diffusion | gen/10 | dif- | ddpm-numpy | 4335 | writing |
 | dit-flow-matching | gen/20 | fm- | flow-matching-numpy | 4336 | queued |
 | gen-fine-tuning | gen/30 | gft- | (optional) | 4337 | queued |
 
 **The owner has limited usage: run only ONE agent at a time** (writers, then fact-checkers, strictly one by one). Queued worktrees/branches already exist and are clean; start the next writer when one finishes. Next: review + merge each branch locally (do NOT push), then the crash-course page, then the fact-check (2–3 agents split by topic), then push. The `gen` track was added on main for this batch (local commit).
 
 **2026-12-15: the owner asked to publish the 4 merged pages (transformer, quantization, inference-optimization, fine-tuning) before their fact-check.** They are live but NOT yet fact-checked; the fact-check is still required. Two links point to pages not written yet (transformer → gen/dit-flow-matching, fine-tuning → gen/gen-fine-tuning).
+
+**2026-12-16 rework (owner's request):** self-attention retitled "Attention and self-attention" with a new Mid section "Attention in general: a soft lookup" (worked example, history: Bahdanau 2014 additive, Luong 2015 dot-product, Vaswani 2017; self / causal / cross table; scoring functions); transformer step 2 expanded into a full attention summary. Include both in the fact-check.
 
 **For the fact-check: writers' "unsure" lists**
 - quantization: Blackwell FP6 at the FP8 rate; MI300 E4M3FNUZ max 240 (derived); H100 ~1,000/2,000 TFLOPS (datasheet 989/1,979); L40S 733 TFLOPS FP8 dense; NVFP4 10 PF (B200 SKUs ~9 PF) / Ultra 15 PF; B200 ~180 GB usable; LLM.int8 threshold 6 and "above ~6B"; vLLM `quantization="fp8"`, `kv_cache_dtype="fp8"`; Marlin, QuaRot/SpinQuant, QuIP#, llm-compressor, imatrix named from memory; "weight-only INT4 often 2–3×", "4 bits hurts 1–3B models more"; Hopper has no INT4 tensor cores; RTX 40 FP8.

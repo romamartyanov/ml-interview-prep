@@ -2,10 +2,10 @@
 # Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
 # Writing rules: docs/STYLE.md (plain language, short sentences).
 
-title: { en: "Self-attention", ru: "Self-attention (самовнимание)" }
+title: { en: "Attention and self-attention", ru: "Attention и self-attention (механизм внимания)" }
 summary:
-  en: "How each token looks at all the other tokens to understand its context. The core of every transformer, in LLMs and in vision models."
-  ru: "Как каждый токен смотрит на все остальные, чтобы понять свой контекст. Основа любого трансформера — и в LLM, и в моделях для картинок."
+  en: "The attention mechanism from scratch: queries, keys and values, scores, softmax and the weighted sum. Self-, causal and cross-attention, multi-head, and the cost. The core of every transformer, in LLMs and in vision models."
+  ru: "Механизм attention с нуля: queries, keys и values, оценки, softmax и взвешенная сумма. Self-, каузальный и cross-attention, multi-head и стоимость. Основа любого трансформера — и в LLM, и в моделях для картинок."
 
 h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
 idea.body:
@@ -43,6 +43,79 @@ idea.body:
     - **Всё считается параллельно** на GPU.
 
     Цена: каждый токен сравнивается с каждым. Поэтому работа растёт как **квадрат длины текста**.
+
+h.general: { en: "Attention in general: a soft lookup", ru: "Attention в общем виде: «мягкий» поиск" }
+general.body:
+  en: |
+    **Attention is the mechanism; the transformer is the architecture built around it.** This page explains the mechanism. The [transformer](../transformer/) page shows the rest of the model: embeddings, position, the feed-forward layer, residuals and norms.
+
+    **A soft dictionary lookup.** A normal dictionary takes a key and returns exactly one value. Attention takes a **query**, compares it with **every key**, and returns a **mix of all the values**. Keys that match the query better get a bigger share of the mix. Because the mix is smooth (no hard "pick one"), the whole thing is differentiable, and the model can learn what to look for.
+
+    A tiny example with 3 items. The query is $q = (1, 0)$. The keys are $(1,0)$, $(0,1)$, $(1,1)$. The values are $(10,0)$, $(0,10)$, $(5,5)$.
+
+    1. **Scores** = query · key: 1, 0, 1.
+    2. **Weights** = softmax of the scores: $e^1 / (e^1 + e^0 + e^1) = 2.718 / 6.437 = 0.422$, then 0.155 and 0.422. They add up to 1.
+    3. **Output** = weighted sum of the values: $0.422 \cdot (10,0) + 0.155 \cdot (0,10) + 0.422 \cdot (5,5) = (6.33,\ 3.67)$.
+
+    The item that does not match (key $(0,1)$) still gets a little weight. If the query were 3 times longer, $q = (3,0)$, the scores would be 3, 0, 3 and the weights 0.488, 0.024, 0.488: the lookup gets *sharper*. That is why vector sizes matter, and why the formula divides by $\sqrt{d_k}$ (see the math below).
+
+    **Where it came from.**
+
+    - Before 2014, translation models were RNN encoder–decoders. The encoder squeezed the whole input sentence into **one** vector, and long sentences lost detail.
+    - **Bahdanau et al. (2014)** let the decoder look back at **all** encoder states at every output step, with attention weights. Their score was a small neural network (*additive* attention).
+    - **Luong et al. (2015)** used simpler *dot-product* scores.
+    - **"Attention Is All You Need" (Vaswani et al., 2017)** removed the RNN completely. It kept only attention (scaled dot-product, with several heads) plus small feed-forward layers. That model is the transformer.
+
+    **Three kinds you must be able to name.** They use the same formula. They differ in *where Q, K and V come from* and *which pairs are allowed*.
+
+    <div class="table-wrap">
+
+    | Kind | Queries from | Keys and values from | Mask | Used in |
+    |---|---|---|---|---|
+    | **Self-attention** (bidirectional) | the sequence itself | the same sequence | none (only padding) | encoders: BERT, ViT |
+    | **Causal (masked) self-attention** | the sequence itself | the same sequence | a token sees only itself and earlier tokens | decoders: GPT, Llama, every chat LLM |
+    | **Cross-attention** | one sequence | **another** sequence | usually none | the decoder of the 2017 translation model and T5 (reads the encoder), Whisper (text reads audio), Stable Diffusion (image reads the text prompt) |
+
+    </div>
+
+    - In cross-attention the two sequences can have different lengths. The output has **one row per query**. For example, 4,096 image positions can attend over 77 text tokens: the score matrix is $4096 \times 77$ and the output is 4,096 vectors.
+    - "Masked" means scores of forbidden pairs are set to $-\infty$ before softmax, so their weight becomes exactly 0.
+    - **Scoring functions:** additive (a small MLP; the 2014 version), dot product (one matrix multiply; fast on GPUs) and **scaled dot product** (dot product ÷ $\sqrt{d_k}$; used by transformers).
+  ru: |
+    **Attention — это механизм; трансформер — архитектура, построенная вокруг него.** Эта страница объясняет механизм. Страница [трансформер](../transformer/) показывает остальную модель: эмбеддинги, позиции, feed-forward слой, residual-связи и нормализацию.
+
+    **«Мягкий» поиск по словарю.** Обычный словарь получает ключ и возвращает ровно одно значение. Attention получает **запрос (query)**, сравнивает его с **каждым ключом (key)** и возвращает **смесь всех значений (values)**. Ключи, которые лучше подходят к запросу, получают большую долю в смеси. Смесь плавная (нет жёсткого «выбрать одно»), поэтому всё дифференцируемо, и модель может научиться, что искать.
+
+    Маленький пример из 3 элементов. Запрос $q = (1, 0)$. Ключи: $(1,0)$, $(0,1)$, $(1,1)$. Значения: $(10,0)$, $(0,10)$, $(5,5)$.
+
+    1. **Оценки (scores)** = запрос · ключ: 1, 0, 1.
+    2. **Веса** = softmax от оценок: $e^1 / (e^1 + e^0 + e^1) = 2{,}718 / 6{,}437 = 0{,}422$, затем 0,155 и 0,422. В сумме 1.
+    3. **Выход** = взвешенная сумма значений: $0{,}422 \cdot (10,0) + 0{,}155 \cdot (0,10) + 0{,}422 \cdot (5,5) = (6{,}33;\ 3{,}67)$.
+
+    Неподходящий элемент (ключ $(0,1)$) всё равно получает немного веса. Если запрос в 3 раза длиннее, $q = (3,0)$, оценки станут 3, 0, 3, а веса — 0,488, 0,024, 0,488: поиск становится *острее*. Поэтому размер векторов важен, и поэтому формула делит на $\sqrt{d_k}$ (см. математику ниже).
+
+    **Откуда это взялось.**
+
+    - До 2014 года модели перевода были RNN encoder–decoder. Энкодер сжимал всё входное предложение в **один** вектор, и длинные предложения теряли детали.
+    - **Bahdanau и др. (2014)** разрешили декодеру на каждом шаге смотреть на **все** состояния энкодера с весами attention. Их оценка — маленькая нейросеть (*аддитивный* attention, additive attention).
+    - **Luong и др. (2015)** взяли более простые оценки через *скалярное произведение* (dot product).
+    - **«Attention Is All You Need» (Vaswani и др., 2017)** полностью убрали RNN. Остались только attention (scaled dot-product, несколько голов) и небольшие feed-forward слои. Эта модель и есть трансформер.
+
+    **Три вида, которые нужно уметь назвать.** Формула одна и та же. Разница в том, *откуда берутся Q, K и V* и *какие пары разрешены*.
+
+    <div class="table-wrap">
+
+    | Вид | Queries из | Keys и values из | Маска | Где используется |
+    |---|---|---|---|---|
+    | **Self-attention** (двунаправленный) | сама последовательность | та же последовательность | нет (только padding) | энкодеры: BERT, ViT |
+    | **Каузальный (masked) self-attention** | сама последовательность | та же последовательность | токен видит только себя и предыдущие | декодеры: GPT, Llama, любая чат-LLM |
+    | **Cross-attention** | одна последовательность | **другая** последовательность | обычно нет | декодер модели перевода 2017 года и T5 (читает энкодер), Whisper (текст читает аудио), Stable Diffusion (картинка читает текстовый промпт) |
+
+    </div>
+
+    - В cross-attention последовательности могут быть разной длины. На выходе **одна строка на каждый query**. Например, 4096 позиций картинки смотрят на 77 токенов текста: матрица оценок $4096 \times 77$, на выходе 4096 векторов.
+    - «Маска» значит: оценки запрещённых пар ставятся в $-\infty$ до softmax, поэтому их вес становится ровно 0.
+    - **Функции оценки (scoring):** аддитивная (маленький MLP; вариант 2014 года), скалярное произведение (одно умножение матриц, быстро на GPU) и **scaled dot product** (скалярное произведение ÷ $\sqrt{d_k}$; так делают трансформеры).
 
 h.see: { en: "See it", ru: "Посмотреть вживую" }
 
