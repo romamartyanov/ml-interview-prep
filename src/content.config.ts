@@ -37,6 +37,8 @@ export const VIZ = [
   "DpoPlayground",
   "ToyDiffusion",
   "NoiseSchedule",
+  "FlowPaths",
+  "TokenCalc",
 ] as const;
 
 export type Block =
