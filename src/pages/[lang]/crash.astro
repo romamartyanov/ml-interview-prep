@@ -1,0 +1,69 @@
+---
+// Screening crash course: for each topic, a 2-minute answer, how it was made faster/cheaper,
+// numbers to remember and likely screening questions, linking to the full concept pages.
+// All text: src/i18n/crash.yaml (<slug>.answer, .faster, .numbers, .q[], .a[]).
+import { getCollection } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import { hasKey, t as tt, tl, useT } from "../../i18n";
+import { href, type Locale } from "../../i18n/locales";
+import { md, mdInline } from "../../lib/markdown";
+import { langPaths } from "../../lib/paths";
+export const getStaticPaths = langPaths;
+const lang = Astro.params.lang as Locale;
+const { t } = useT(lang, "crash");
+// Order of topics on the page. A topic shows only once its text exists.
+const ORDER = ["self-attention", "transformer", "quantization", "inference-optimization", "fine-tuning", "diffusion", "dit-flow-matching", "gen-fine-tuning"];
+const concepts = await getCollection("concepts");
+const topics = await Promise.all(
+  ORDER.filter((s) => hasKey("crash", `${s}.answer`)).map(async (slug) => {
+    const c = concepts.find((x) => x.id.split("/").pop() === slug);
+    if (!c) throw new Error(`[crash] no concept page for "${slug}"`);
+    const q = tl(lang, "crash", `${slug}.q`), a = tl(lang, "crash", `${slug}.a`);
+    if (q.length !== a.length) throw new Error(`[crash] ${slug}: ${q.length} questions but ${a.length} answers`);
+    return {
+      slug,
+      title: tt(lang, `concepts/${slug}`, "title"),
+      url: href(lang, `/c/${c.id}/`),
+      answer: await md(t(`${slug}.answer`)),
+      faster: await md(t(`${slug}.faster`)),
+      numbers: await md(t(`${slug}.numbers`)),
+      qa: await Promise.all(q.map(async (x, i) => ({ q: await mdInline(x), a: await md(a[i]) }))),
+    };
+  }),
+);
+const lede = await md(t("lede"));
+---
+<Base lang={lang} title={t("title")}>
+  <article class="prose crash">
+    <h1>{t("title")}</h1>
+    <div class="lede" set:html={lede} />
+    <nav class="card crash-toc" aria-label={t("toc")}>
+      <strong>{t("toc")}</strong>
+      <ol>{topics.map((x) => <li><a href={`#${x.slug}`}>{x.title}</a></li>)}</ol>
+    </nav>
+    {topics.map((x) => (
+      <section id={x.slug}>
+        <h2>{x.title}</h2>
+        <p class="qa-count"><a href={x.url}>{t("full")}</a></p>
+        <div class="card crash-answer"><h5>{t("answer")}</h5><Fragment set:html={x.answer} /></div>
+        <h5 class="crash-h">{t("faster")}</h5>
+        <Fragment set:html={x.faster} />
+        <h5 class="crash-h">{t("numbers")}</h5>
+        <Fragment set:html={x.numbers} />
+        <h5 class="crash-h">{t("questions")}</h5>
+        {x.qa.map((p) => (
+          <details class="qa card">
+            <summary data-reveal={t("reveal")} data-hide={t("hide")}><span class="q" set:html={p.q} /></summary>
+            <div class="qa-body" set:html={p.a} />
+          </details>
+        ))}
+      </section>
+    ))}
+  </article>
+  <style is:global>
+    .crash-toc { padding: 12px 16px; margin: 0 0 8px; }
+    .crash-toc ol { margin: 6px 0 0; columns: 2 16rem; }
+    .crash-answer { padding: 4px 16px 6px; margin: 10px 0 14px; border-left: 3px solid var(--accent); }
+    .crash h5 { margin: 14px 0 4px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  </style>
+</Base>
