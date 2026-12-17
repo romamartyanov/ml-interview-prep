@@ -1,0 +1,40 @@
+# Text of the gen-ft-step-numpy drill. Code and tests: src/content/drills/gen-ft-step-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "The pieces of a DreamBooth-LoRA training step, in numpy", ru: "Детали шага обучения DreamBooth-LoRA на numpy" }
+body:
+  en: |
+    Write the parts of a fine-tuning step that differ from plain diffusion training, with **numpy only**. The forward process and the basic loss are in the [DDPM drill](../ddpm-numpy/); here you add the target for v-prediction, Min-SNR loss weights, the DreamBooth prior-preservation loss, a textual-inversion update, and merging several LoRAs into a weight.
+
+    Timesteps are **0-based**, and `alpha_bars[t]` is ᾱ after step `t`. Batches have shape `(B, ...)`. `t` is one int, or an int array of shape `(B,)` with one step per example.
+
+    1. `v_target(x0, noise, t, alpha_bars)`: the v-prediction target $v = \sqrt{\bar\alpha_t}\,\varepsilon - \sqrt{1-\bar\alpha_t}\,x_0$. For a per-example `t`, reshape ᾱ to `(B, 1, 1, …)` so it broadcasts.
+    2. `min_snr_weights(t, alpha_bars, gamma, prediction)`: with $\mathrm{SNR} = \bar\alpha / (1 - \bar\alpha)$, return $\min(\mathrm{SNR}, \gamma) / \mathrm{SNR}$ for `"epsilon"` and $\min(\mathrm{SNR}, \gamma) / (\mathrm{SNR} + 1)$ for `"v_prediction"`. In words: cap the weight of very clean, easy steps.
+    3. `dreambooth_loss(pred, target, prior_weight, weights=None)`: the first half of the batch holds instance images, the second half holds class images (as in the diffusers scripts). Per example, take the MSE over all non-batch axes. If `weights` is given, multiply each example's MSE by its weight. Average each half. Return `(instance + prior_weight * prior, instance, prior)` as floats.
+    4. `textual_inversion_step(emb, grad, new_ids, lr)`: one SGD step on the token table where **only** the rows in `new_ids` move. Every other row is frozen even if its gradient is not zero. Return a new array; don't modify `emb`.
+    5. `merge_loras(W, loras, strengths)`: each LoRA is a dict with `A` `(r, d_in)`, `B` `(d_out, r)` and `alpha`. Return $W + \sum_i s_i \frac{\alpha_i}{r_i} B_i A_i$. Each LoRA has its own rank, read it from `A`.
+    6. `unmerge_loras(W_merged, loras, strengths)`: undo the merge.
+
+    **Stretch (Senior):** your merged weight is stored in bf16 and later unmerged. Why does it not come back exactly, and what do serving systems do about it? Also: with two LoRAs that read the same inputs, how would you measure how much one leaks into the other's prompts?
+  ru: |
+    Напишите части шага дообучения, которые отличаются от обычного обучения диффузии, **только на numpy**. Прямой процесс и базовый loss есть в [задаче про DDPM](../ddpm-numpy/); здесь вы добавляете цель для v-prediction, веса loss Min-SNR, prior-preservation loss из DreamBooth, шаг textual inversion и вливание нескольких LoRA в вес.
+
+    Шаги нумеруются **с нуля**, `alpha_bars[t]` — это ᾱ после шага `t`. Batch имеет форму `(B, ...)`. `t` — одно целое число или массив целых формы `(B,)`, по шагу на пример.
+
+    1. `v_target(x0, noise, t, alpha_bars)`: цель v-prediction $v = \sqrt{\bar\alpha_t}\,\varepsilon - \sqrt{1-\bar\alpha_t}\,x_0$. Для `t` по примерам приведите ᾱ к форме `(B, 1, 1, …)`, чтобы сработал broadcasting.
+    2. `min_snr_weights(t, alpha_bars, gamma, prediction)`: при $\mathrm{SNR} = \bar\alpha / (1 - \bar\alpha)$ верните $\min(\mathrm{SNR}, \gamma) / \mathrm{SNR}$ для `"epsilon"` и $\min(\mathrm{SNR}, \gamma) / (\mathrm{SNR} + 1)$ для `"v_prediction"`. Словами: ограничить сверху вес очень чистых, лёгких шагов.
+    3. `dreambooth_loss(pred, target, prior_weight, weights=None)`: первая половина batch — картинки объекта, вторая — картинки класса (как в скриптах diffusers). Для каждого примера возьмите MSE по всем осям, кроме batch. Если даны `weights`, умножьте MSE каждого примера на его вес. Усредните каждую половину. Верните `(instance + prior_weight * prior, instance, prior)` как float.
+    4. `textual_inversion_step(emb, grad, new_ids, lr)`: один шаг SGD по таблице токенов, где двигаются **только** строки из `new_ids`. Остальные строки заморожены, даже если их градиент не нулевой. Верните новый массив; `emb` не меняйте.
+    5. `merge_loras(W, loras, strengths)`: каждая LoRA — словарь с `A` `(r, d_in)`, `B` `(d_out, r)` и `alpha`. Верните $W + \sum_i s_i \frac{\alpha_i}{r_i} B_i A_i$. У каждой LoRA свой ранг, берите его из `A`.
+    6. `unmerge_loras(W_merged, loras, strengths)`: отмените вливание.
+
+    **Задача со звёздочкой (Senior):** влитый вес хранится в bf16, а потом адаптеры вынимают. Почему вес не возвращается точно и что с этим делают системы сервинга? И ещё: как измерить, насколько одна из двух LoRA, читающих одни и те же входы, протекает в промпты другой?
+test.test_v_target_scalar_t: { en: "v-target with one int t", ru: "v-цель при одном целом t" }
+test.test_v_target_per_example_t: { en: "v-target with one t per example", ru: "v-цель с t на каждый пример" }
+test.test_min_snr_epsilon: { en: "Min-SNR weights, ε-prediction", ru: "веса Min-SNR, ε-prediction" }
+test.test_min_snr_v: { en: "Min-SNR weights, v-prediction", ru: "веса Min-SNR, v-prediction" }
+test.test_dreambooth_loss_halves: { en: "DreamBooth loss: instance and prior halves", ru: "loss DreamBooth: половины объекта и класса" }
+test.test_dreambooth_loss_weights: { en: "DreamBooth loss with per-example weights", ru: "loss DreamBooth с весами примеров" }
+test.test_textual_inversion_only_new_rows: { en: "textual inversion moves only the new rows", ru: "textual inversion двигает только новые строки" }
+test.test_merge_by_hand: { en: "merging one LoRA, checked by hand", ru: "вливание одной LoRA, проверка вручную" }
+test.test_merge_two_and_roundtrip: { en: "two LoRAs with different ranks, merge and unmerge", ru: "две LoRA с разными рангами, merge и unmerge" }
