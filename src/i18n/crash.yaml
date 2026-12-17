@@ -15,3 +15,773 @@ numbers: { en: "Numbers to remember", ru: "Числа, которые стоит
 questions: { en: "Likely questions", ru: "Вероятные вопросы" }
 reveal: { en: "show answer", ru: "показать ответ" }
 hide: { en: "hide", ru: "скрыть" }
+
+# ======================= Attention and self-attention =======================
+self-attention.answer:
+  en: |
+    Attention is a **soft search**. Each token turns its embedding into three vectors with learned matrices: a **query** (what am I looking for?), a **key** (what do I contain?) and a **value** (what do I pass on?).
+
+    1. Multiply every query by every key: an $n \times n$ table of scores.
+    2. Divide by $\sqrt{d_k}$, so softmax does not saturate. Add the mask: the causal mask sets the scores of future tokens to $-\infty$.
+    3. Softmax each row: weights that add up to 1.
+    4. Each token's output is the weighted average of the values.
+
+    $$\mathrm{Attention}(Q,K,V)=\mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}+M\right)V$$
+
+    **Self-attention**: Q, K and V come from the same sequence. **Cross-attention**: queries come from one sequence, keys and values from another (image features reading a text prompt). **Multi-head**: $h$ heads of size $d/h$, each with its own pattern, joined and mixed by $W_O$. It costs the same as one big head. Attention does not know word order, so position is added (RoPE in most LLMs).
+
+    **Cost:** $O(n^2 d)$ time per layer and, in a naive version, $O(n^2)$ memory. With a KV cache a new token costs $O(nd)$, but it must read the whole cache.
+  ru: |
+    Attention — это **мягкий поиск**. Каждый токен делает из своего эмбеддинга три вектора с помощью обучаемых матриц: **query** (что я ищу?), **key** (что во мне есть?) и **value** (что я отдам?).
+
+    1. Умножаем каждый query на каждый key: получаем таблицу оценок $n \times n$.
+    2. Делим на $\sqrt{d_k}$, чтобы softmax не насыщался. Добавляем маску: каузальная маска (causal mask) ставит оценкам будущих токенов $-\infty$.
+    3. Берём softmax по каждой строке: получаем веса, которые в сумме дают 1.
+    4. Выход токена — взвешенное среднее values.
+
+    $$\mathrm{Attention}(Q,K,V)=\mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}+M\right)V$$
+
+    **Self-attention**: Q, K и V берутся из одной последовательности. **Cross-attention**: queries из одной последовательности, keys и values из другой (признаки картинки читают текстовый промпт). **Multi-head**: $h$ голов размера $d/h$, у каждой свой паттерн. Их выходы склеивают и смешивают через $W_O$. Стоит столько же, сколько одна большая голова. Attention не знает порядка слов, поэтому позицию добавляют отдельно (в большинстве LLM — RoPE).
+
+    **Стоимость:** $O(n^2 d)$ по времени на слой и $O(n^2)$ памяти в наивной реализации. С KV cache новый токен стоит $O(nd)$, но ему нужно прочитать весь кэш.
+self-attention.faster:
+  en: |
+    - **FlashAttention**: the same exact attention, computed in tiles in fast on-chip memory. Memory drops from $O(n^2)$ to $O(n)$ and memory traffic drops a lot; the FLOPs stay the same.
+    - **KV cache**: keep K and V of past tokens, so each new token costs $O(nd)$ instead of re-running the whole text.
+    - **GQA (and MQA)**: groups of query heads share one K/V head. The KV cache gets $h/g$ times smaller (32 → 8 heads: 4×), with quality close to MHA.
+    - **MLA** (DeepSeek-V2/V3): cache one small compressed vector per token (512 + 64 numbers) instead of full K and V.
+    - **Sliding-window or local + global layers** (Mistral 7B, Gemma 2/3): a token sees only the last $W$ tokens in some layers, so cost and cache stop growing with context.
+    - **KV cache in fp8 or int4, paged KV, prefix caching**: more users and longer contexts fit on one GPU.
+    - **Linear-attention or SSM hybrids**: replaced layers cost $O(n)$ and keep a fixed-size state. The risk is weaker exact recall from far back.
+  ru: |
+    - **FlashAttention**: тот же точный attention, но по тайлам в быстрой памяти на чипе. Память падает с $O(n^2)$ до $O(n)$, трафик к памяти сильно меньше; FLOPs те же.
+    - **KV cache**: храним K и V прошлых токенов, и новый токен стоит $O(nd)$ вместо повторного прогона всего текста.
+    - **GQA (и MQA)**: группы query-голов делят одну K/V-голову. KV cache становится в $h/g$ раз меньше (32 → 8 голов: в 4 раза), качество близко к MHA.
+    - **MLA** (DeepSeek-V2/V3): в кэше лежит один маленький сжатый вектор на токен (512 + 64 числа) вместо полных K и V.
+    - **Sliding window или локальные + глобальные слои** (Mistral 7B, Gemma 2/3): в части слоёв токен видит только последние $W$ токенов. Стоимость и кэш перестают расти с контекстом.
+    - **KV cache в fp8 или int4, paged KV, prefix caching**: на одном GPU помещается больше пользователей и длиннее контекст.
+    - **Гибриды с linear attention или SSM**: заменённые слои стоят $O(n)$ и хранят состояние фиксированного размера. Риск — хуже точное воспроизведение далёкого текста.
+self-attention.numbers:
+  en: |
+    - **Variance of $q \cdot k$ is $d_k$**: with $d_k = 128$ the scores spread with a standard deviation of about 11, and softmax becomes almost one-hot. Dividing by $\sqrt{128} \approx 11.3$ brings the spread back to about 1.
+    - **128 KiB of KV cache per token** (8B model with GQA): 32 layers × 8 KV heads × 128 × 2 (K and V) × 2 bytes. So 8,192 tokens take 1 GiB per conversation; with MHA (32 KV heads) it would be 4 GiB.
+    - **$n \approx 6d$**: the context length where attention FLOPs equal the weight multiplications (about $12d$ with a causal mask). For $d = 8192$: about 49k tokens (98k causal).
+    - **Multi-head costs the same as one head**: $h$ heads of size $d/h$ do the same work as one head of size $d$.
+    - **A 4,096 × 77 score table**: cross-attention from 4,096 image positions to 77 text tokens. It does not have to be square.
+  ru: |
+    - **Дисперсия $q \cdot k$ равна $d_k$**: при $d_k = 128$ стандартное отклонение оценок около 11, и softmax становится почти one-hot. Деление на $\sqrt{128} \approx 11.3$ возвращает разброс к 1.
+    - **128 KiB KV cache на токен** (модель 8B с GQA): 32 слоя × 8 KV-голов × 128 × 2 (K и V) × 2 байта. Значит, 8 192 токена занимают 1 GiB на один диалог; с MHA (32 KV-головы) было бы 4 GiB.
+    - **$n \approx 6d$**: длина контекста, где FLOPs attention равны умножениям на веса (около $12d$ с каузальной маской). Для $d = 8192$: около 49k токенов (98k с маской).
+    - **Multi-head стоит как одна голова**: $h$ голов размера $d/h$ делают ту же работу, что одна голова размера $d$.
+    - **Таблица оценок 4 096 × 77**: cross-attention от 4 096 позиций картинки к 77 текстовым токенам. Она не обязана быть квадратной.
+self-attention.q:
+  en:
+    - "Walk me through scaled dot-product attention. What are Q, K and V?"
+    - "Why do we divide by $\\sqrt{d_k}$?"
+    - "Self-attention, causal attention, cross-attention: what is the difference?"
+    - "What is the time and memory cost of self-attention? What is the bottleneck in training, and what in generation?"
+    - "Compare MHA, MQA and GQA. Why did most modern LLMs move to GQA?"
+  ru:
+    - "Расскажите, как работает scaled dot-product attention. Что такое Q, K и V?"
+    - "Зачем делить на $\\sqrt{d_k}$?"
+    - "Self-attention, каузальный attention, cross-attention: в чём разница?"
+    - "Сколько self-attention стоит по времени и памяти? Что ограничивает скорость при обучении, а что при генерации?"
+    - "Сравните MHA, MQA и GQA. Почему большинство современных LLM перешли на GQA?"
+self-attention.a:
+  en:
+    - |-
+      Q, K and V are three learned projections of each token's vector: what it looks for, what it contains, what it passes on. Multiply every query by every key to get an $n \times n$ score table. Divide by $\sqrt{d_k}$, add the mask, and softmax each row over the keys. Each token's output is the weighted sum of the values: $\mathrm{softmax}(QK^\top/\sqrt{d_k})V$.
+    - |-
+      If q and k have values with mean 0 and variance 1, their dot product has variance $d_k$. With $d_k = 128$ the scores spread by about 11, softmax becomes almost one-hot, and its gradient is near zero, so $W_Q$ and $W_K$ stop learning. Dividing by $\sqrt{d_k}$ brings the spread back to about 1. This holds at the start of training; for scores that grow later, large models add QK-norm.
+    - |-
+      The formula is the same. They differ in where Q, K and V come from and which pairs are allowed. Self-attention: all from one sequence, every token sees every token (BERT, ViT). Causal: the same, but future scores are set to $-\infty$ before softmax, so a token sees only itself and earlier tokens (GPT, Llama). Cross-attention: queries from one sequence, keys and values from another, for example a translation decoder reading the encoder, or Stable Diffusion's image reading the prompt.
+    - |-
+      Per layer, the projections cost $O(nd^2)$ and the scores plus weighted sum $O(n^2 d)$; the $n^2$ part wins after about $n = 6d$. A naive version stores an $n \times n$ table per head, which is $O(n^2)$ memory; FlashAttention removes it, but compute stays $O(n^2 d)$. Training and prefill are limited by compute. Generation with a KV cache costs $O(nd)$ per token but reads the whole cache every step, so it is limited by memory bandwidth.
+    - |-
+      They differ in the number of K/V heads: MHA has one per query head, MQA one shared, GQA one per group (for example 8). The KV cache grows with the number of K/V heads, and it limits batch size and context when serving. MQA has the smallest cache but loses quality and can train unstably. GQA keeps quality close to MHA with a cache $h/g$ times smaller (4× for 32 → 8). Decoding waits on memory reads, so a smaller cache directly means more tokens per second.
+  ru:
+    - |-
+      Q, K и V — три обучаемые проекции вектора каждого токена: что он ищет, что в нём есть, что он отдаёт. Умножаем каждый query на каждый key и получаем таблицу оценок $n \times n$. Делим на $\sqrt{d_k}$, добавляем маску и берём softmax по ключам в каждой строке. Выход токена — взвешенная сумма values: $\mathrm{softmax}(QK^\top/\sqrt{d_k})V$.
+    - |-
+      Если у значений q и k среднее 0 и дисперсия 1, то у их скалярного произведения дисперсия $d_k$. При $d_k = 128$ оценки разбегаются примерно на 11, softmax становится почти one-hot, а его градиент — почти ноль. Тогда $W_Q$ и $W_K$ перестают учиться. Деление на $\sqrt{d_k}$ возвращает разброс к 1. Это верно в начале обучения; против роста оценок позже большие модели добавляют QK-norm.
+    - |-
+      Формула одна. Разница в том, откуда берутся Q, K и V и какие пары разрешены. Self-attention: всё из одной последовательности, каждый токен видит каждый (BERT, ViT). Каузальный: то же, но оценки будущих токенов до softmax равны $-\infty$, и токен видит только себя и прошлое (GPT, Llama). Cross-attention: queries из одной последовательности, keys и values из другой. Например, декодер перевода читает энкодер, а картинка в Stable Diffusion читает промпт.
+    - |-
+      На слой проекции стоят $O(nd^2)$, а оценки и взвешенная сумма — $O(n^2 d)$; часть с $n^2$ побеждает примерно после $n = 6d$. Наивная версия хранит таблицу $n \times n$ на голову, то есть $O(n^2)$ памяти. FlashAttention убирает её, но вычисления остаются $O(n^2 d)$. Обучение и prefill упираются в вычисления. Генерация с KV cache стоит $O(nd)$ на токен, но каждый шаг читает весь кэш, поэтому упирается в пропускную способность памяти.
+    - |-
+      Они различаются числом K/V-голов: у MHA по одной на каждую query-голову, у MQA одна общая, у GQA одна на группу (например, 8). KV cache растёт с числом K/V-голов и ограничивает batch и контекст при сервинге. У MQA самый маленький кэш, но качество хуже и обучение бывает нестабильным. GQA держит качество близко к MHA при кэше в $h/g$ раз меньше (в 4 раза для 32 → 8). Декодинг ждёт чтения памяти, поэтому меньший кэш напрямую даёт больше токенов в секунду.
+
+# ======================= The transformer =======================
+transformer.answer:
+  en: |
+    A transformer turns tokens into vectors, improves them in $N$ identical blocks, and predicts something for each position. In an LLM, that is the next token.
+
+    - **Embeddings.** Each token id becomes a vector of width $d$. Position is added, because attention alone is order-blind (modern LLMs use RoPE).
+    - **Block** = two sub-layers, each wrapped in a residual connection and a norm: $x \leftarrow x + F(\mathrm{Norm}(x))$.
+      - **Attention**: tokens exchange information. This is the only place where they do.
+      - **FFN**: a small MLP on each token alone, $d \to 4d \to d$.
+    - **Output head**: a $d \times V$ matrix gives one score per vocabulary token.
+
+    Three layouts: encoder-only (BERT, bidirectional), decoder-only (GPT, Llama, causal mask), encoder-decoder (T5, Whisper, with cross-attention). Training predicts all positions in one parallel pass. Generation makes one token per pass, with a KV cache.
+
+    A modern Llama-style block: pre-norm with RMSNorm, RoPE, GQA, a SwiGLU FFN, no biases.
+
+    **Cost:** about $12d^2$ parameters per block; about $2N$ FLOPs per token forward and $6N$ in training. Attention adds an $O(n^2 d)$ part that wins after about $n = 6d$.
+  ru: |
+    Трансформер превращает токены в векторы, улучшает их в $N$ одинаковых блоках и что-то предсказывает для каждой позиции. В LLM это следующий токен.
+
+    - **Эмбеддинги.** Id каждого токена становится вектором ширины $d$. Добавляется позиция, потому что attention сам по себе не видит порядка (современные LLM используют RoPE).
+    - **Блок** = два подслоя, каждый обёрнут в residual connection и нормализацию: $x \leftarrow x + F(\mathrm{Norm}(x))$.
+      - **Attention**: токены обмениваются информацией. Только здесь они это делают.
+      - **FFN**: маленький MLP для каждого токена отдельно, $d \to 4d \to d$.
+    - **Выходной слой (head)**: матрица $d \times V$ даёт по оценке на каждый токен словаря.
+
+    Три схемы: encoder-only (BERT, двунаправленный), decoder-only (GPT, Llama, каузальная маска), encoder-decoder (T5, Whisper, с cross-attention). При обучении все позиции предсказываются за один параллельный проход. Генерация делает один токен за проход, с KV cache.
+
+    Современный блок в стиле Llama: pre-norm с RMSNorm, RoPE, GQA, FFN со SwiGLU, без bias.
+
+    **Стоимость:** около $12d^2$ параметров на блок; около $2N$ FLOPs на токен в прямом проходе и $6N$ при обучении. Attention добавляет часть $O(n^2 d)$, которая побеждает примерно после $n = 6d$.
+transformer.faster:
+  en: |
+    - **FlashAttention**: the same exact attention, computed in tiles. No $n \times n$ table in GPU memory and much less memory traffic.
+    - **GQA / MQA / MLA**: fewer key and value heads, so the KV cache is 4–8× smaller or more. Faster decoding and more users per GPU.
+    - **Sliding-window (local) attention**: each token sees only the last $W$ tokens in some or all layers, so cost and cache stop growing with context. Mistral 7B: $W$ = 4,096; Gemma 3: 5 local layers (window 1,024) per global one.
+    - **Mixture of experts (MoE)**: many FFNs, each token uses a few. Compute follows the active parameters (Mixtral: about 12.9B of 46.7B), but memory must hold all of them.
+    - **Quantization**: weights and KV cache in 8 or 4 bits instead of 16, so 2–4× less memory and bandwidth.
+    - **Serving tricks**: paged KV cache, prefix caching, continuous batching, speculative decoding.
+    - **Small models trained on more tokens**: Llama 3 8B saw over 15T tokens, almost 2,000 per parameter (Chinchilla's optimum is about 20). Training is paid once; cheaper inference pays on every request.
+  ru: |
+    - **FlashAttention**: тот же точный attention, посчитанный по тайлам. Нет таблицы $n \times n$ в памяти GPU и намного меньше трафика к памяти.
+    - **GQA / MQA / MLA**: меньше голов для keys и values, поэтому KV cache меньше в 4–8 раз и больше. Декодинг быстрее, на GPU помещается больше пользователей.
+    - **Sliding window (локальный attention)**: в части или во всех слоях токен видит только последние $W$ токенов. Стоимость и кэш перестают расти с контекстом. Mistral 7B: $W$ = 4 096; Gemma 3: 5 локальных слоёв (окно 1 024) на один глобальный.
+    - **Mixture of experts (MoE)**: много FFN, каждый токен использует несколько. Вычисления зависят от активных параметров (Mixtral: около 12.9B из 46.7B), но в памяти нужно держать все.
+    - **Квантизация (quantization)**: веса и KV cache в 8 или 4 битах вместо 16, то есть в 2–4 раза меньше памяти и чтения из неё.
+    - **Приёмы сервинга**: paged KV cache, prefix caching, continuous batching, speculative decoding.
+    - **Маленькие модели на большем числе токенов**: Llama 3 8B видела больше 15T токенов, почти 2 000 на параметр (оптимум Chinchilla — около 20). Обучение оплачивается один раз, а дешёвый инференс экономит на каждом запросе.
+transformer.numbers:
+  en: |
+    - **≈ 12·d² parameters per block**: attention $4d^2$ ($W_Q, W_K, W_V, W_O$) + FFN $8d^2$ ($d \times 4d$ and $4d \times d$). Two thirds are in the FFN.
+    - **GPT-2 small ≈ 124M**: blocks 12 × 12 × 768² ≈ 85M, token embeddings 50,257 × 768 ≈ 38.6M, positions 0.8M. A third is the embedding table.
+    - **2N forward, 6N training FLOPs per token**: 2 FLOPs per weight forward; backward costs twice the forward. Llama 2 7B forward: 2 × 6.7B ≈ 13.5 GFLOPs per token. A whole training run: $C \approx 6ND$.
+    - **$n = 6d$**: attention ($4n^2 d$) equals the weight matmuls ($24nd^2$). For $d$ = 4,096 that is 24,576 tokens. At 4k context attention is about 14% of the FLOPs; at 128k, over 80%.
+    - **16 bytes per parameter to train with Adam**: 2 + 2 + 4 + 4 + 4. A 7B model needs 112 GB before activations, but only about 2 bytes per parameter for bf16 inference.
+    - **SwiGLU hidden size ≈ 8/3·d**: three matrices instead of two keep the FFN at $8d^2$. Llama 2 7B: $\tfrac{8}{3} \times 4096 \approx 10{,}923 \to$ 11,008.
+  ru: |
+    - **≈ 12·d² параметров на блок**: attention $4d^2$ ($W_Q, W_K, W_V, W_O$) + FFN $8d^2$ ($d \times 4d$ и $4d \times d$). Две трети — в FFN.
+    - **GPT-2 small ≈ 124M**: блоки 12 × 12 × 768² ≈ 85M, эмбеддинги токенов 50 257 × 768 ≈ 38.6M, позиции 0.8M. Треть модели — таблица эмбеддингов.
+    - **2N FLOPs на токен вперёд, 6N при обучении**: 2 FLOPs на вес в прямом проходе; обратный проход в два раза дороже прямого. Llama 2 7B вперёд: 2 × 6.7B ≈ 13.5 GFLOPs на токен. Всё обучение: $C \approx 6ND$.
+    - **$n = 6d$**: attention ($4n^2 d$) равен умножениям на веса ($24nd^2$). Для $d$ = 4 096 это 24 576 токенов. При контексте 4k attention — около 14% FLOPs, при 128k — больше 80%.
+    - **16 байт на параметр для обучения с Adam**: 2 + 2 + 4 + 4 + 4. Модели 7B нужно 112 GB ещё до активаций, а для инференса в bf16 — около 2 байт на параметр.
+    - **Скрытый размер SwiGLU ≈ 8/3·d**: три матрицы вместо двух держат FFN на $8d^2$. Llama 2 7B: $\tfrac{8}{3} \times 4096 \approx 10{,}923 \to$ 11 008.
+transformer.q:
+  en:
+    - "Walk me through one transformer block. What does each part do?"
+    - "Encoder-only, decoder-only, encoder-decoder: what is the difference and when do you use each?"
+    - "How is a decoder-only LLM trained, and how is that different from generating text with it?"
+    - "Estimate the parameter count of GPT-2 small (12 layers, d = 768, vocabulary 50,257). Where are most of the parameters?"
+    - "What has been improved since the 2017 transformer to make it faster and cheaper to train and serve?"
+  ru:
+    - "Расскажите про один блок трансформера. Что делает каждая часть?"
+    - "Encoder-only, decoder-only, encoder-decoder: в чём разница и когда что использовать?"
+    - "Как обучают decoder-only LLM и чем это отличается от генерации текста?"
+    - "Оцените число параметров GPT-2 small (12 слоёв, d = 768, словарь 50 257). Где большая часть параметров?"
+    - "Что улучшили со времён трансформера 2017 года, чтобы обучать и сервить его быстрее и дешевле?"
+transformer.a:
+  en:
+    - |-
+      Two sub-layers. Multi-head attention lets tokens exchange information. The FFN widens each token's vector to $d_\text{ff}$ (usually $4d$), applies a nonlinearity (ReLU, GELU or SwiGLU) and projects back, for each token alone. Each sub-layer is wrapped in a residual connection, $x = x + F(\mathrm{Norm}(x))$, with LayerNorm or RMSNorm before it in modern models (pre-norm). Input and output are both $(n, d)$, so blocks stack.
+    - |-
+      Encoder-only (BERT): bidirectional attention, trained to fill in masked tokens; good for classification, embeddings and search. Decoder-only (GPT, Llama): causal mask, next-token prediction; generation, chat, any task as a prompt. Encoder-decoder (the 2017 model, T5, Whisper): the decoder reads the encoder through cross-attention; translation, summarisation, speech-to-text. Most LLMs are decoder-only: one objective works on any text, scales well, and KV caching is simple.
+    - |-
+      Training: feed the text, and position $i$ predicts token $i+1$ (labels shifted by one). The causal mask stops a position from seeing the answer, so all $n$ predictions come from one parallel pass (teacher forcing). The loss is the average cross-entropy. Inference: prefill the prompt in one pass and keep K and V in the KV cache, then decode one token per pass. It is sequential because each token depends on the one chosen before, so a 500-token answer needs 500 passes.
+    - |-
+      Per block about $12d^2$: attention $4d^2$ (Q, K, V, O) plus FFN $8d^2$. So two thirds of the block is the FFN, not attention. GPT-2 small: $12 \times 768^2 \approx 7.08$M per block, × 12 blocks ≈ 85M. Add token embeddings 50,257 × 768 ≈ 38.6M and positions ≈ 0.8M; the head is tied, so the total is ≈ 124M, a third of it embeddings.
+    - |-
+      - **FlashAttention**: exact attention in tiles; $O(n)$ memory instead of $O(n^2)$ and less memory traffic.
+      - **GQA / MQA / MLA**: fewer K/V heads, a smaller KV cache, faster decode.
+      - **Sliding-window or local + global layers**: bounded attention cost and cache.
+      - **MoE FFNs**: compute follows active, not total, parameters.
+      - **Quantization** and bf16/fp8 training; serving tricks (paged KV, prefix caching, continuous batching, speculative decoding); small models trained on many more tokens.
+  ru:
+    - |-
+      Два подслоя. Multi-head attention даёт токенам обменяться информацией. FFN расширяет вектор каждого токена до $d_\text{ff}$ (обычно $4d$), применяет нелинейность (ReLU, GELU или SwiGLU) и проецирует обратно, для каждого токена отдельно. Каждый подслой обёрнут в residual connection, $x = x + F(\mathrm{Norm}(x))$. В современных моделях LayerNorm или RMSNorm стоит перед подслоем (pre-norm). Вход и выход имеют форму $(n, d)$, поэтому блоки ставятся друг за другом.
+    - |-
+      Encoder-only (BERT): двунаправленный attention, учится восстанавливать замаскированные токены; подходит для классификации, эмбеддингов и поиска. Decoder-only (GPT, Llama): каузальная маска, предсказание следующего токена; генерация, чат, любая задача в виде промпта. Encoder-decoder (модель 2017 года, T5, Whisper): декодер читает энкодер через cross-attention; перевод, суммаризация, распознавание речи. Большинство LLM — decoder-only: одна цель обучения подходит для любого текста, хорошо масштабируется, KV cache устроен просто.
+    - |-
+      Обучение: подаём текст, позиция $i$ предсказывает токен $i+1$ (метки сдвинуты на один). Каузальная маска не даёт позиции увидеть ответ, поэтому все $n$ предсказаний получаются за один параллельный проход (teacher forcing). Loss — средняя cross-entropy. Инференс: prefill прогоняет промпт за один проход и сохраняет K и V в KV cache, затем decode делает по одному токену за проход. Это последовательно, потому что каждый токен зависит от выбранного перед ним. Ответ из 500 токенов — это 500 проходов.
+    - |-
+      На блок около $12d^2$: attention $4d^2$ (Q, K, V, O) плюс FFN $8d^2$. Значит, две трети блока — это FFN, а не attention. GPT-2 small: $12 \times 768^2 \approx 7.08$M на блок, × 12 блоков ≈ 85M. Плюс эмбеддинги токенов 50 257 × 768 ≈ 38.6M и позиции ≈ 0.8M. Выходной слой общий с эмбеддингами, так что всего ≈ 124M, треть из них — эмбеддинги.
+    - |-
+      - **FlashAttention**: точный attention по тайлам; $O(n)$ памяти вместо $O(n^2)$ и меньше трафика к памяти.
+      - **GQA / MQA / MLA**: меньше K/V-голов, меньше KV cache, быстрее декодинг.
+      - **Sliding window или локальные + глобальные слои**: ограниченная стоимость attention и размер кэша.
+      - **MoE вместо одного FFN**: вычисления зависят от активных, а не всех параметров.
+      - **Квантизация** и обучение в bf16/fp8; приёмы сервинга (paged KV, prefix caching, continuous batching, speculative decoding); маленькие модели, обученные на гораздо большем числе токенов.
+
+# ======================= Quantization =======================
+quantization.answer:
+  en: |
+    Every number is stored in a fixed number of bits: its **bit width**. FP32 takes 32 bits (4 bytes), BF16 and FP16 take 16, INT8 and FP8 take 8, INT4 and FP4 take 4. A float has a sign, an exponent (gives range) and a mantissa (gives precision): BF16 is 1-8-7, FP16 is 1-5-10.
+
+    **Quantization** stores weights (sometimes also activations and the KV cache) in fewer bits. Divide each value by a **scale**, round it to a small grid, and multiply back when you use it: $q = \mathrm{round}(x/s)$, $\hat x = s \cdot q$. Scales are shared by small groups (for example 128 weights), so one outlier hurts only its group.
+
+    Why it pays: a 7B model is 14 GB in BF16 and about 3.6 GB in 4 bits. Decode reads all weights every step, so fewer bytes mean more tokens per second. With W8A8 or W4A4 on GPUs that support the format, the matmul also gets faster.
+
+    Methods: GPTQ and AWQ for 4-bit weights; SmoothQuant and FP8 for 8-bit weights and activations. FP8 tensor cores start with Ada and Hopper, block-scaled FP4 (MXFP4, NVFP4) with Blackwell.
+
+    **Cost:** rounding error. 8 bits is usually close to lossless; 4 bits must be measured on your tasks.
+  ru: |
+    Каждое число хранится в фиксированном числе бит — это его **разрядность (bit width)**. FP32 занимает 32 бита (4 байта), BF16 и FP16 — 16, INT8 и FP8 — 8, INT4 и FP4 — 4. У float есть знак, экспонента (даёт диапазон) и мантисса (даёт точность): BF16 — это 1-8-7, FP16 — 1-5-10.
+
+    **Квантизация (quantization)** хранит веса (иногда ещё активации и KV cache) в меньшем числе бит. Делим значение на **масштаб (scale)**, округляем до маленькой сетки и умножаем обратно при использовании: $q = \mathrm{round}(x/s)$, $\hat x = s \cdot q$. Один масштаб дают небольшой группе (например, 128 весам), и выброс портит только свою группу.
+
+    Зачем: модель 7B занимает 14 GB в BF16 и около 3.6 GB в 4 битах. Decode каждый шаг читает все веса, так что меньше байт — больше токенов в секунду. С W8A8 или W4A4 на GPU, который поддерживает формат, ускоряется и само умножение матриц.
+
+    Методы: GPTQ и AWQ для 4-битных весов; SmoothQuant и FP8 для 8-битных весов и активаций. Тензорные ядра FP8 появились в Ada и Hopper, FP4 с блочными масштабами (MXFP4, NVFP4) — в Blackwell.
+
+    **Цена:** ошибка округления. 8 бит обычно почти без потерь; 4 бита нужно проверять на своих задачах.
+quantization.faster:
+  en: |
+    - **Weight-only W4A16 / W8A16 (GPTQ, AWQ)**: 4× or 2× fewer weight bytes than BF16, so faster decode at small batch (often 2–3× in practice). The maths stays in 16 bits, so it runs on any GPU.
+    - **FP8 W8A8 (Ada, Hopper, Blackwell)**: both matmul inputs in 8 bits, so the FP8 tensor cores do about 2× the BF16 FLOPs on H100, and weight memory halves.
+    - **SmoothQuant**: moves activation outliers into the weights with a per-channel factor folded into the previous norm. Plain INT8 W8A8 then works (up to 1.56× faster, 2× less memory reported).
+    - **Per-group scales**: one scale per 128 weights, so an outlier only hurts its own group. It costs 4.125–4.5 bits per weight instead of 4.
+    - **Microscaling, MXFP4 / NVFP4 (Blackwell)**: a scale per 32 or 16 values, applied inside the tensor core. 4-bit floats become usable for weights and activations; FP8 → FP4 roughly doubles throughput.
+    - **FP8 KV cache**: halves the per-user memory that grows with context.
+    - **Rotations (QuaRot, SpinQuant)**: a Hadamard rotation spreads outliers over all channels, which made W4A4 workable.
+  ru: |
+    - **Только веса, W4A16 / W8A16 (GPTQ, AWQ)**: в 4 или 2 раза меньше байт весов, чем в BF16, поэтому decode при маленьком batch быстрее (на практике часто в 2–3 раза). Вычисления остаются 16-битными, работает на любом GPU.
+    - **FP8 W8A8 (Ada, Hopper, Blackwell)**: оба входа умножения в 8 битах. Тензорные ядра FP8 на H100 дают около 2× FLOPs от BF16, память на веса падает вдвое.
+    - **SmoothQuant**: переносит выбросы активаций в веса через множитель на канал, который вшивают в предыдущую нормализацию. После этого работает обычный INT8 W8A8 (в статье: до 1.56× быстрее и вдвое меньше памяти).
+    - **Масштаб на группу**: один scale на 128 весов, и выброс портит только свою группу. Цена — 4.125–4.5 бита на вес вместо 4.
+    - **Microscaling, MXFP4 / NVFP4 (Blackwell)**: масштаб на 32 или 16 значений, его применяет само тензорное ядро. 4-битные float становятся пригодны для весов и активаций; переход FP8 → FP4 примерно удваивает производительность.
+    - **KV cache в FP8**: вдвое меньше памяти на пользователя, которая растёт с контекстом.
+    - **Повороты (QuaRot, SpinQuant)**: поворот Адамара (Hadamard) размазывает выбросы по всем каналам; это сделало W4A4 рабочим.
+quantization.numbers:
+  en: |
+    - **bytes = params × bits / 8**: a 7B model is 28 GB in FP32, 14 GB in BF16, 7 GB in INT8, 3.5 GB in INT4 + 0.11 GB of group-128 scales ≈ 3.6 GB. A 70B model: 140 / 70 / ≈ 36 GB in BF16 / FP8 / INT4.
+    - **Effective bits = b + scale bits / g**: INT4 with an FP16 scale per 128 weights is 4 + 16/128 = 4.125; MXFP4 is 4 + 8/32 = 4.25; NVFP4 is 4 + 8/16 = 4.5.
+    - **Largest values**: FP16 65,504; BF16 ≈ 3.4 × 10³⁸ (same as FP32); FP8 E4M3 448, E5M2 57,344; FP4 E2M1 6, with only 8 magnitudes: 0, 0.5, 1, 1.5, 2, 3, 4, 6.
+    - **INT8 = −128 … 127 (256 values), INT4 = −8 … 7 (16 values)**: the step is always 1, so integers need a scale.
+    - **Decode speed limit, 7B on H100 (3.35 TB/s)**: BF16 14 GB → 4.2 ms → ≈ 240 tokens/s; INT4 3.6 GB → 1.1 ms → ≈ 930 tokens/s. Upper bounds; real INT4 gains are often 2–3×.
+  ru: |
+    - **байты = параметры × биты / 8**: модель 7B — 28 GB в FP32, 14 GB в BF16, 7 GB в INT8, 3.5 GB в INT4 + 0.11 GB масштабов на группы по 128 ≈ 3.6 GB. Модель 70B: 140 / 70 / ≈ 36 GB в BF16 / FP8 / INT4.
+    - **Эффективные биты = b + биты масштаба / g**: INT4 с масштабом FP16 на 128 весов — 4 + 16/128 = 4.125; MXFP4 — 4 + 8/32 = 4.25; NVFP4 — 4 + 8/16 = 4.5.
+    - **Максимальные значения**: FP16 65 504; BF16 ≈ 3.4 × 10³⁸ (как у FP32); FP8 E4M3 448, E5M2 57 344; FP4 E2M1 6, и всего 8 модулей: 0, 0.5, 1, 1.5, 2, 3, 4, 6.
+    - **INT8 = −128 … 127 (256 значений), INT4 = −8 … 7 (16 значений)**: шаг всегда 1, поэтому целым числам нужен масштаб.
+    - **Предел скорости decode, 7B на H100 (3.35 TB/s)**: BF16 14 GB → 4.2 мс → ≈ 240 токенов/с; INT4 3.6 GB → 1.1 мс → ≈ 930 токенов/с. Это верхние границы; реальный выигрыш INT4 часто в 2–3 раза.
+quantization.q:
+  en:
+    - "What exactly is the bit width of a number? How are integers and floats stored, and which bit widths do weights and activations use?"
+    - "What is quantization? Explain the scale, the zero point, and symmetric vs asymmetric."
+    - "How much memory do the weights of a 7B model take in FP16, INT8 and INT4? Why does a 4-bit model generate faster?"
+    - "Why are activations harder to quantize than weights? What is the difference between W4A16 and W8A8?"
+    - "Which low-precision formats does each NVIDIA GPU generation support, up to Blackwell? What is microscaling?"
+  ru:
+    - "Что такое разрядность (bit width) числа? Как хранятся целые числа и float и какую разрядность используют веса и активации?"
+    - "Что такое квантизация? Объясните масштаб, нулевую точку (zero point), симметричную и асимметричную схему."
+    - "Сколько памяти занимают веса модели 7B в FP16, INT8 и INT4? Почему 4-битная модель генерирует быстрее?"
+    - "Почему активации квантизовать сложнее, чем веса? Чем W4A16 отличается от W8A8?"
+    - "Какие форматы низкой точности поддерживает каждое поколение GPU NVIDIA, вплоть до Blackwell? Что такое microscaling?"
+quantization.a:
+  en:
+    - |-
+      Bit width is how many bits one stored number takes; $n$ bits give $2^n$ values. Signed integers use two's complement: INT8 is −128 … 127, INT4 is −8 … 7, always with step 1. Floats have sign, exponent and mantissa: FP32 1-8-23, FP16 1-5-10, BF16 1-8-7, FP8 E4M3 or E5M2, FP4 E2M1. Training uses BF16 weights and activations with FP32 master weights; inference uses BF16, FP8, INT8 or 4-bit weights.
+    - |-
+      Map real values to a small integer grid: $q = \mathrm{clamp}(\mathrm{round}(x/s) + z)$, and back with $\hat x = s(q - z)$. The scale $s$ stretches the grid to the data; inside the range the error is at most $s/2$. Symmetric: $z = 0$ and $s = \max|x| / q_\text{max}$ (127 or 7); the usual choice for weights, and cheaper in the matmul. Asymmetric: the grid covers $[\min x, \max x]$ and $z$ puts the real 0 exactly on a grid point; good for skewed activations, such as after ReLU.
+    - |-
+      Bytes = params × bits / 8: 14 GB in FP16, 7 GB in INT8, 3.5 GB in INT4 plus about 0.11 GB of group-128 scales ≈ 3.6 GB. Decode is memory-bandwidth-bound: each step reads every weight for about 1 FLOP per byte. So the time per token is at least weight bytes ÷ bandwidth: on an H100 about 4.2 ms in BF16 against 1.1 ms in INT4. Real gains are 2–3×, because the step also reads the KV cache and unpacks 4-bit values.
+    - |-
+      In large LLMs a few hidden channels carry very large values in almost every token. With one scale per tensor they set the grid, and everything else collapses toward 0. A scale per input channel sits inside the matmul sum, so integer matmuls cannot use it. W4A16 (GPTQ, AWQ) stores weights in 4 bits and computes in 16: it saves memory and bandwidth, not FLOPs. W8A8 also quantizes activations so the 8-bit tensor cores run; it needs outlier handling, such as SmoothQuant or FP8.
+    - |-
+      Volta: FP16. Turing: adds INT8, INT4. Ampere: adds TF32, BF16, 2:4 sparsity. Ada and Hopper: FP8 (E4M3, E5M2), with the Transformer Engine on Hopper. Blackwell: FP6, FP4 and block-scaled MXFP8/6/4 and NVFP4. Microscaling means each block of 32 values (16 for NVFP4) shares one scale that the tensor core applies inside the dot product, so an outlier hurts only its block. Without native support a format can only be stored and unpacked: a memory win, not a FLOP win.
+  ru:
+    - |-
+      Разрядность — это сколько бит занимает одно хранимое число; $n$ бит дают $2^n$ значений. Целые со знаком хранятся в дополнительном коде (two's complement): INT8 — это −128 … 127, INT4 — −8 … 7, шаг всегда 1. У float есть знак, экспонента и мантисса: FP32 1-8-23, FP16 1-5-10, BF16 1-8-7, FP8 E4M3 или E5M2, FP4 E2M1. При обучении веса и активации в BF16, а мастер-копия весов в FP32. При инференсе — BF16, FP8, INT8 или 4-битные веса.
+    - |-
+      Отображаем вещественные значения на маленькую целочисленную сетку: $q = \mathrm{clamp}(\mathrm{round}(x/s) + z)$, обратно $\hat x = s(q - z)$. Масштаб $s$ растягивает сетку под данные; внутри диапазона ошибка не больше $s/2$. Симметричная схема: $z = 0$, $s = \max|x| / q_\text{max}$ (127 или 7); обычный выбор для весов и дешевле в умножении. Асимметричная: сетка покрывает $[\min x, \max x]$, а $z$ ставит настоящий 0 точно в узел сетки; хороша для смещённых активаций, например после ReLU.
+    - |-
+      Байты = параметры × биты / 8: 14 GB в FP16, 7 GB в INT8, 3.5 GB в INT4 плюс около 0.11 GB масштабов на группы по 128 ≈ 3.6 GB. Decode упирается в пропускную способность памяти: каждый шаг читает каждый вес ради примерно 1 FLOP на байт. Значит, время на токен не меньше, чем байты весов ÷ пропускная способность: на H100 около 4.2 мс в BF16 против 1.1 мс в INT4. Реальный выигрыш в 2–3 раза: шаг ещё читает KV cache и распаковывает 4-битные значения.
+    - |-
+      В больших LLM несколько скрытых каналов несут очень большие значения почти в каждом токене. С одним масштабом на тензор они задают сетку, и всё остальное схлопывается к 0. Масштаб на входной канал оказывается внутри суммы умножения матриц, поэтому целочисленное умножение не может его использовать. W4A16 (GPTQ, AWQ) хранит веса в 4 битах и считает в 16: экономит память и её чтение, но не FLOPs. W8A8 квантизует и активации, чтобы работали 8-битные тензорные ядра; для этого нужно справиться с выбросами, например через SmoothQuant или FP8.
+    - |-
+      Volta: FP16. Turing: добавляет INT8, INT4. Ampere: добавляет TF32, BF16, разреженность 2:4. Ada и Hopper: FP8 (E4M3, E5M2), в Hopper — с Transformer Engine. Blackwell: FP6, FP4 и форматы с блочным масштабом MXFP8/6/4 и NVFP4. Microscaling: каждый блок из 32 значений (16 для NVFP4) делит один масштаб, и тензорное ядро применяет его внутри скалярного произведения. Выброс портит только свой блок. Без аппаратной поддержки формат можно только хранить и распаковывать: выигрыш по памяти, но не по FLOPs.
+
+# ======================= LLM inference optimization =======================
+inference-optimization.answer:
+  en: |
+    Serving has two phases.
+
+    - **Prefill** reads the whole prompt in one forward pass. Thousands of tokens share each weight read, so the GPU is busy with maths: it is **compute-bound**. Prefill sets **TTFT** (time to first token).
+    - **Decode** writes one token per pass. To make it, the GPU reads all the weights and the request's whole KV cache, for very little maths: it is **memory-bandwidth-bound**. Decode sets **TPOT** (time per output token).
+
+    Two rules follow. Decode speed is set by **bytes read per step**: a 16 GB model on an H100 (3.35 TB/s) cannot beat about 4.8 ms per token. The number of users is set by **bytes of memory per user**, mostly the KV cache.
+
+    So the levers are: **continuous batching** (many users share one weight read); **paged KV memory** and **prefix caching** (more users fit, less repeated prefill); **quantization**, GQA and an fp8 KV cache (fewer bytes); **FlashAttention**, fused kernels and CUDA graphs (cheaper steps); **speculative decoding** (fewer sequential steps); **chunked prefill** and prefill/decode **disaggregation** (stable latency); **tensor parallelism** when the model does not fit.
+
+    **Cost:** you trade latency for throughput. Grow the batch only up to the latency target, and track cost per million tokens.
+  ru: |
+    У сервинга две фазы.
+
+    - **Prefill** читает весь промпт за один прямой проход. Тысячи токенов делят каждое чтение весов, поэтому GPU занят вычислениями: шаг упирается в вычисления (**compute-bound**). Prefill задаёт **TTFT** (время до первого токена).
+    - **Decode** пишет один токен за проход. Для этого GPU читает все веса и весь KV cache запроса, а считает очень мало: шаг упирается в пропускную способность памяти (**memory-bandwidth-bound**). Decode задаёт **TPOT** (время на один выходной токен).
+
+    Отсюда два правила. Скорость decode задают **байты, прочитанные за шаг**: модель на 16 GB на H100 (3.35 TB/s) не может быть быстрее примерно 4.8 мс на токен. Число пользователей задают **байты памяти на пользователя**, в основном KV cache.
+
+    Поэтому рычаги такие: **continuous batching** (много пользователей делят одно чтение весов); **paged KV** и **prefix caching** (помещается больше пользователей, меньше повторного prefill); **квантизация**, GQA и KV cache в fp8 (меньше байт); **FlashAttention**, слитые ядра (fused kernels) и CUDA graphs (шаги дешевле); **speculative decoding** (меньше последовательных шагов); **chunked prefill** и разделение prefill и decode (**disaggregation**) для стабильной задержки; **tensor parallelism**, когда модель не помещается.
+
+    **Цена:** вы меняете задержку на пропускную способность. Растите batch только до целевой задержки и следите за ценой за миллион токенов.
+inference-optimization.faster:
+  en: |
+    - **Continuous batching** (Orca): the batch is rebuilt at every decode step. Finished requests leave and new ones join at once, so the GPU stays full: much higher throughput at the same latency.
+    - **PagedAttention** (vLLM): the KV cache lives in 16-token blocks found through a block table, like OS pages. Earlier systems used only 20–38% of KV memory for real tokens; vLLM wastes under 4%, which gave 2–4× throughput.
+    - **Prefix caching**: reuse the KV cache of a shared beginning (system prompt, chat history). Cuts TTFT and prefill compute.
+    - **Quantization** (fp8 or int4 weights, fp8 KV cache): fewer bytes per step, so faster decode, more users, fewer GPUs.
+    - **FlashAttention, kernel fusion, CUDA graphs**: fewer trips to slow GPU memory and fewer CPU kernel launches. Same outputs.
+    - **Speculative decoding**: a small draft model guesses several tokens, and the big model checks them in one pass. Same output distribution, fewer sequential steps at small batch.
+    - **Chunked prefill and disaggregation**: cut long prompts into chunks under a token budget per step, or run prefill and decode on separate GPUs. No more stalls in the p99 inter-token latency.
+  ru: |
+    - **Continuous batching** (Orca): batch собирается заново на каждом шаге decode. Готовые запросы сразу уходят, новые сразу входят, и GPU всегда загружен: намного больше пропускной способности при той же задержке.
+    - **PagedAttention** (vLLM): KV cache хранится блоками по 16 токенов через таблицу блоков, как страницы памяти в ОС. Прежние системы использовали под реальные токены только 20–38% памяти KV; vLLM теряет меньше 4%, что дало в 2–4 раза больше пропускной способности.
+    - **Prefix caching**: повторно используем KV cache общего начала (системный промпт, история чата). Снижает TTFT и вычисления в prefill.
+    - **Квантизация** (веса в fp8 или int4, KV cache в fp8): меньше байт за шаг, значит, decode быстрее, пользователей больше, GPU меньше.
+    - **FlashAttention, слияние ядер (kernel fusion), CUDA graphs**: меньше обращений к медленной памяти GPU и меньше запусков ядер с CPU. Выход не меняется.
+    - **Speculative decoding**: маленькая черновая (draft) модель угадывает несколько токенов, большая проверяет их за один проход. Распределение выхода то же, а последовательных шагов меньше при маленьком batch.
+    - **Chunked prefill и disaggregation**: режем длинные промпты на куски с бюджетом токенов на шаг или ставим prefill и decode на разные GPU. Пропадают зависания в p99 задержки между токенами.
+inference-optimization.numbers:
+  en: |
+    - **Ridge point ≈ 295 FLOPs per byte** on H100: 989 TFLOP/s ÷ 3.35 TB/s. Batch-1 decode does about 1 FLOP per byte, 300× below, so it waits on memory.
+    - **8B in bf16 at batch 1**: 16 GB ÷ 3.35 TB/s ≈ 4.8 ms → at most ≈ 209 tokens/s on H100. On L4 (0.3 TB/s): ≈ 53 ms → ≈ 19 tokens/s.
+    - **KV pool for 8B on an 80 GB H100**: 72 − 14.9 − 3 ≈ 54 GiB; at 128 KiB per token that is ≈ 442,000 tokens. Reserving 8,192 per request fits 54 requests; paged, with a real average of 1,500 tokens, ≈ 294.
+    - **Batch 64 at 2k context**: 16 GB of weights + 64 × 268 MB of cache ≈ 33 GB per step → ≈ 9.9 ms → ≈ 6,460 tokens/s in total. That is 31× the batch-1 throughput, and each user is about 2× slower.
+    - **Cost per 1M tokens = \$/hour ÷ (tokens/s × 3,600) × 10⁶**: \$3/hour at 2,500 tokens/s → 9M tokens/hour → ≈ \$0.33. At 30% average load: ≈ \$1.11.
+    - **End-to-end latency = TTFT + TPOT × (n_out − 1)**: 0.3 s + 0.02 s × 499 ≈ 10.3 s for 500 tokens.
+  ru: |
+    - **Точка перегиба (ridge point) ≈ 295 FLOPs на байт** у H100: 989 TFLOP/s ÷ 3.35 TB/s. Decode при batch 1 делает около 1 FLOP на байт, в 300 раз меньше, поэтому ждёт память.
+    - **8B в bf16 при batch 1**: 16 GB ÷ 3.35 TB/s ≈ 4.8 мс → максимум ≈ 209 токенов/с на H100. На L4 (0.3 TB/s): ≈ 53 мс → ≈ 19 токенов/с.
+    - **Пул KV для 8B на H100 80 GB**: 72 − 14.9 − 3 ≈ 54 GiB; при 128 KiB на токен это ≈ 442 000 токенов. Если резервировать по 8 192 на запрос, влезает 54 запроса; со страничной памятью и реальным средним 1 500 токенов — ≈ 294.
+    - **Batch 64 при контексте 2k**: 16 GB весов + 64 × 268 MB кэша ≈ 33 GB за шаг → ≈ 9.9 мс → ≈ 6 460 токенов/с всего. Это в 31 раз больше, чем при batch 1, а каждый пользователь медленнее примерно в 2 раза.
+    - **Цена за 1M токенов = \$/час ÷ (токены/с × 3 600) × 10⁶**: \$3/час при 2 500 токенов/с → 9M токенов в час → ≈ \$0.33. При средней загрузке 30%: ≈ \$1.11.
+    - **Полная задержка = TTFT + TPOT × (n_out − 1)**: 0.3 с + 0.02 с × 499 ≈ 10.3 с для 500 токенов.
+inference-optimization.q:
+  en:
+    - "What are the two phases of LLM inference, and why do they need different optimisations?"
+    - "Which metrics would you use to describe LLM serving performance?"
+    - "Estimate the best possible decode speed of an 8B bf16 model at batch 1 on an H100. Why does batching raise throughput almost for free?"
+    - "Explain continuous batching and PagedAttention. What problem does each solve?"
+    - "Your LLM service is too expensive. What would you try, and in what order?"
+  ru:
+    - "Какие две фазы у инференса LLM и почему им нужны разные оптимизации?"
+    - "Какими метриками вы опишете производительность сервинга LLM?"
+    - "Оцените лучшую возможную скорость decode модели 8B в bf16 при batch 1 на H100. Почему batching увеличивает пропускную способность почти бесплатно?"
+    - "Объясните continuous batching и PagedAttention. Какую проблему решает каждый?"
+    - "Ваш сервис на LLM слишком дорогой. Что вы попробуете и в каком порядке?"
+inference-optimization.a:
+  en:
+    - |-
+      Prefill runs the whole prompt in one forward pass. Many tokens share each weight read, so it is compute-bound, and it sets TTFT. Decode writes one token per pass and reads all weights plus the whole KV cache, so it is memory-bandwidth-bound, and it sets TPOT. Prefill wants fewer FLOPs and efficient kernels. Decode wants fewer bytes per token, or more sequences sharing each read (batching).
+    - |-
+      - **TTFT**: queue wait + prefill; what the user feels first.
+      - **TPOT / ITL**: the gap between tokens; the p99 of ITL shows stalls.
+      - **End-to-end latency** ≈ TTFT + TPOT × (n_out − 1).
+      - **Throughput** (tokens/s, requests/s) and **cost per million tokens**.
+      - Report percentiles, not averages. **Goodput** = the throughput that still meets the latency targets.
+    - |-
+      At batch 1 each step reads every weight once: 16 GB ÷ 3.35 TB/s ≈ 4.8 ms, so at most ≈ 209 tokens/s; real numbers are lower. With $B$ sequences the weights are read once and used $B$ times. FLOPs grow, weight bytes do not, so step time barely changes. It stops when compute catches up (≈ 295 sequences for bf16 on H100, ignoring the cache). In practice the KV cache memory and the TPOT target limit the batch first.
+    - |-
+      Static batching waits until the longest request in the group ends; short ones sit idle, new ones wait. Continuous batching rebuilds the batch at every decode step, so the GPU stays full. PagedAttention stores the KV cache in fixed blocks (16 tokens in vLLM) through a per-request block table, like OS pages, instead of reserving the maximum length. Waste drops to at most one partial block per sequence. The gain is more requests in the batch, so 2–4× throughput, not a faster kernel.
+    - |-
+      Measure first: tokens/s, latency percentiles, where the memory goes. Then the free wins: a modern engine with continuous batching, paged KV and prefix caching. Then fewer bytes: fp8 weights and an fp8 KV cache, after a quality check. Then right-size: GPU type, batch limits within the latency target, autoscaling to real traffic. Then speculative decoding, a smaller or distilled model, and parallelism choices.
+  ru:
+    - |-
+      Prefill прогоняет весь промпт за один прямой проход. Много токенов делят каждое чтение весов, поэтому он упирается в вычисления и задаёт TTFT. Decode пишет один токен за проход и читает все веса и весь KV cache, поэтому упирается в пропускную способность памяти и задаёт TPOT. Prefill нужны меньше FLOPs и эффективные ядра. Decode нужно меньше байт на токен или больше последовательностей на одно чтение (batching).
+    - |-
+      - **TTFT**: ожидание в очереди + prefill; это пользователь чувствует первым.
+      - **TPOT / ITL**: интервал между токенами; p99 у ITL показывает зависания.
+      - **Полная задержка** ≈ TTFT + TPOT × (n_out − 1).
+      - **Пропускная способность** (токены/с, запросы/с) и **цена за миллион токенов**.
+      - Показывайте перцентили, а не средние. **Goodput** — пропускная способность, при которой цели по задержке ещё выполняются.
+    - |-
+      При batch 1 каждый шаг читает каждый вес один раз: 16 GB ÷ 3.35 TB/s ≈ 4.8 мс, то есть максимум ≈ 209 токенов/с; реальные числа ниже. С $B$ последовательностями веса читаются один раз и используются $B$ раз. FLOPs растут, а байты весов нет, поэтому время шага почти не меняется. Это заканчивается, когда вычисления догоняют память (≈ 295 последовательностей для bf16 на H100, без учёта кэша). На практике batch раньше ограничивают память под KV cache и цель по TPOT.
+    - |-
+      Статический batching ждёт, пока закончится самый длинный запрос группы; короткие простаивают, новые ждут. Continuous batching собирает batch заново на каждом шаге decode, и GPU всегда загружен. PagedAttention хранит KV cache фиксированными блоками (16 токенов в vLLM) через таблицу блоков у каждого запроса, как страницы в ОС, а не резервирует максимальную длину. Потери падают до одного неполного блока на последовательность. Выигрыш — больше запросов в batch, то есть в 2–4 раза больше пропускной способности, а не более быстрое ядро.
+    - |-
+      Сначала измерить: токены/с, перцентили задержки, куда уходит память. Потом бесплатные шаги: современный движок с continuous batching, paged KV и prefix caching. Потом меньше байт: веса и KV cache в fp8, после проверки качества. Потом подобрать размер: тип GPU, лимиты batch в рамках цели по задержке, автомасштабирование под реальный трафик. Затем speculative decoding, меньшая или дистиллированная модель и выбор параллелизма.
+
+# ======================= Fine-tuning LLMs (with LoRA and QLoRA) =======================
+fine-tuning.answer:
+  en: |
+    **Fine-tuning** continues training a pretrained model on your own, smaller dataset, so the behaviour is built into the weights. Use it for format, style, a narrow task, or to replace a big prompted model with a small one. For facts that change, use RAG.
+
+    After pretraining: **SFT** (next-token loss on the answer only, prompt masked) → **preference tuning**: RLHF (reward model + PPO with a KL penalty) or **DPO** (one loss on chosen/rejected pairs, no reward model) → **RL with verifiable rewards** (GRPO) for reasoning.
+
+    **PEFT** trains a few parameters and freezes the rest. The default is **LoRA**: keep $W$ frozen and add $\Delta W = \frac{\alpha}{r} BA$, two thin matrices with a small rank $r$ (8–16). $B$ starts at zero, so step 0 is the base model.
+
+    - **Pros:** about 0.6% of parameters trained; files of tens of MB; merge into $W$ for zero inference cost; many adapters on one base.
+    - **Cons:** learns less new knowledge than full fine-tuning; activations and compute stay large.
+
+    **QLoRA** also stores the frozen base in 4-bit NF4 and de-quantises each layer to bf16 for the maths. It is the cheapest, but each step is slower.
+
+    **Cost** (7B, before activations): full ≈ 112 GB, LoRA ≈ 14.6 GB, QLoRA ≈ 4–5 GB.
+  ru: |
+    **Fine-tuning** — это дообучение предобученной модели на вашем, гораздо меньшем датасете. Поведение встраивается в веса. Его используют для формата, стиля, узкой задачи или чтобы заменить большую модель с промптом маленькой. Для меняющихся фактов используйте RAG.
+
+    После pretraining: **SFT** (next-token loss только на ответе, промпт замаскирован) → **preference tuning**: RLHF (reward-модель + PPO со штрафом KL) или **DPO** (один loss на парах «лучший / худший ответ», без reward-модели) → **RL с проверяемой наградой** (GRPO) для рассуждений.
+
+    **PEFT** обучает немного параметров, а остальные замораживает. Стандартный выбор — **LoRA**: $W$ заморожена, к ней добавляем $\Delta W = \frac{\alpha}{r} BA$, две тонкие матрицы с маленьким рангом $r$ (8–16). $B$ стартует с нуля, поэтому шаг 0 — это базовая модель.
+
+    - **Плюсы:** обучается около 0.6% параметров; файлы в десятки MB; можно влить в $W$, и инференс ничего не стоит сверху; много адаптеров на одной базе.
+    - **Минусы:** выучивает меньше новых знаний, чем полный fine-tuning; активации и вычисления остаются большими.
+
+    **QLoRA** ещё и хранит замороженную базу в 4-битном NF4, а для вычислений распаковывает каждый слой в bf16. Это самый дешёвый вариант, но каждый шаг медленнее.
+
+    **Стоимость** (7B, без активаций): полный ≈ 112 GB, LoRA ≈ 14.6 GB, QLoRA ≈ 4–5 GB.
+fine-tuning.faster:
+  en: |
+    - **LoRA**: train two thin matrices per layer and freeze $W$. Gradients and Adam state exist only for about 40M of 7B parameters: 112 GB → ≈ 14.6 GB. A step costs about $4N$ instead of $6N$ FLOPs, roughly a third less.
+    - **QLoRA**: the frozen base in 4-bit NF4 (blocks of 64, scales quantized again), plus paged optimizers. A 7B model needs ≈ 4–5 GB; the paper fine-tuned 65B on one 48 GB GPU.
+    - **ZeRO / FSDP**: shard optimizer states, then gradients, then weights across GPUs. 7B on 8 GPUs: 112 GB → 38.5 / 26.25 / 14 GB per GPU (stages 1 / 2 / 3).
+    - **Gradient checkpointing**: keep only each block's input and recompute the rest. Activations for 7B at 2k tokens drop from about 9 GB to under 1 GB, for about 30% more compute.
+    - **8-bit optimizers**: Adam's $m$ and $v$ in 8 bits, so 16 → 10 bytes per parameter, usually with the same quality.
+    - **DPO instead of RLHF with PPO**: no reward model, no sampling during training, two models (policy + frozen reference) instead of four.
+    - **GRPO instead of PPO**: the group's mean reward is the baseline, so no value network as big as the policy.
+  ru: |
+    - **LoRA**: обучаем две тонкие матрицы на слой и замораживаем $W$. Градиенты и состояние Adam есть только у примерно 40M из 7B параметров: 112 GB → ≈ 14.6 GB. Шаг стоит около $4N$ FLOPs вместо $6N$, примерно на треть меньше.
+    - **QLoRA**: замороженная база в 4-битном NF4 (блоки по 64, масштабы тоже квантизованы), плюс paged optimizers. Модели 7B нужно ≈ 4–5 GB; в статье 65B дообучили на одном GPU с 48 GB.
+    - **ZeRO / FSDP**: делим между GPU состояние оптимизатора, потом градиенты, потом сами веса. 7B на 8 GPU: 112 GB → 38.5 / 26.25 / 14 GB на GPU (стадии 1 / 2 / 3).
+    - **Gradient checkpointing**: храним только вход каждого блока, остальное пересчитываем. Активации 7B на 2k токенов падают примерно с 9 GB до меньше 1 GB, ценой около 30% вычислений сверху.
+    - **8-битные оптимизаторы**: $m$ и $v$ у Adam в 8 битах, то есть 16 → 10 байт на параметр, обычно без потери качества.
+    - **DPO вместо RLHF с PPO**: нет reward-модели и генерации во время обучения, две модели (policy + замороженная reference) вместо четырёх.
+    - **GRPO вместо PPO**: базой служит средняя награда группы, поэтому не нужна value-сеть размером с саму модель.
+fine-tuning.numbers:
+  en: |
+    - **16 bytes per trained parameter** (Adam, mixed precision): 2 bf16 weights + 2 gradients + 4 fp32 master copy + 4 + 4 Adam moments. A 7B model: 7 × 10⁹ × 16 = 112 GB.
+    - **LoRA size = $r(d + k)$ per matrix**: a 4096 × 4096 layer at $r = 8$ has 65,536 trainable numbers against 16.8M (0.39%). A 7B model, all linear layers, $r = 16$: ≈ 40M (0.59%), ≈ 80 MB in bf16.
+    - **7B memory before activations**: full ≈ 112 GB; LoRA 14 GB + 40M × 16 bytes = 0.64 GB ≈ 14.6 GB; QLoRA 7 × 10⁹ × 0.5 = 3.5 GB + overhead ≈ 4–5 GB.
+    - **Learning rates**: full SFT ≈ 1e-5 – 2e-5; LoRA ≈ 1e-4 – 2e-4 (about 10× higher, the adapter starts at zero); DPO ≈ 1e-7 – 5e-6, with β ≈ 0.1.
+    - **DPO loss at step 0 = log 2 ≈ 0.693**: the policy equals the reference, so both implicit rewards are 0. Any other value means a bug.
+    - **Full SFT of 7B on 1B tokens**: 8 × 7 × 10⁹ × 10⁹ = 5.6 × 10¹⁹ FLOPs (6N + one extra forward for checkpointing) ÷ 4 × 10¹⁴ FLOP/s ≈ 39 H100-hours ≈ \$120 at \$3/hour.
+  ru: |
+    - **16 байт на обучаемый параметр** (Adam, смешанная точность): 2 на веса в bf16 + 2 на градиенты + 4 на fp32 мастер-копию + 4 + 4 на моменты Adam. Модель 7B: 7 × 10⁹ × 16 = 112 GB.
+    - **Размер LoRA = $r(d + k)$ на матрицу**: у слоя 4096 × 4096 при $r = 8$ — 65 536 обучаемых чисел против 16.8M (0.39%). Модель 7B, все линейные слои, $r = 16$: ≈ 40M (0.59%), ≈ 80 MB в bf16.
+    - **Память для 7B без активаций**: полный ≈ 112 GB; LoRA 14 GB + 40M × 16 байт = 0.64 GB ≈ 14.6 GB; QLoRA 7 × 10⁹ × 0.5 = 3.5 GB + накладные ≈ 4–5 GB.
+    - **Learning rate**: полный SFT ≈ 1e-5 – 2e-5; LoRA ≈ 1e-4 – 2e-4 (примерно в 10 раз выше, адаптер стартует с нуля); DPO ≈ 1e-7 – 5e-6, β ≈ 0.1.
+    - **Loss DPO на шаге 0 = log 2 ≈ 0.693**: policy совпадает с reference, обе неявные награды равны 0. Любое другое значение — баг.
+    - **Полный SFT 7B на 1B токенов**: 8 × 7 × 10⁹ × 10⁹ = 5.6 × 10¹⁹ FLOPs (6N + ещё один прямой проход из-за checkpointing) ÷ 4 × 10¹⁴ FLOP/s ≈ 39 часов H100 ≈ \$120 при \$3/час.
+fine-tuning.q:
+  en:
+    - "When would you fine-tune an LLM instead of prompting it or using RAG?"
+    - "How does SFT work, and how is DPO different from RLHF with PPO?"
+    - "What is LoRA? How does it work, and what are its pros and cons?"
+    - "What does QLoRA add on top of LoRA? How much memory does a 7B fine-tune need: full, LoRA, QLoRA?"
+    - "You must fully fine-tune a 7B model on 8 GPUs, and it does not fit. What do you do?"
+  ru:
+    - "Когда вы будете дообучать LLM, а не писать промпт или использовать RAG?"
+    - "Как работает SFT и чем DPO отличается от RLHF с PPO?"
+    - "Что такое LoRA? Как она работает, какие у неё плюсы и минусы?"
+    - "Что QLoRA добавляет к LoRA? Сколько памяти нужно для дообучения модели 7B: полного, с LoRA, с QLoRA?"
+    - "Нужно полностью дообучить модель 7B на 8 GPU, и она не помещается. Что вы сделаете?"
+fine-tuning.a:
+  en:
+    - |-
+      Try in this order: prompting with examples, then RAG for knowledge, then fine-tuning. Fine-tune for behaviour that prompts don't give reliably: a strict format or schema, a house style, a narrow task, exact tool calls. Or to replace a big prompted model with a small cheap one: lower latency, lower cost, shorter prompts. Not for facts that change: use RAG. And build an evaluation set first, or you can't tell if it helped.
+    - |-
+      SFT is next-token training on (prompt, answer) dialogues in the chat template. The loss counts only the answer tokens (prompt labels set to −100), including the end-of-turn token. RLHF trains a reward model on chosen/rejected pairs, then optimises the policy with PPO for reward minus a KL penalty to the SFT model: four models in memory, sampling, many knobs. DPO reaches the same objective with one loss on the pairs: push $\beta \log(\pi_\theta/\pi_\text{ref})$ of the chosen answer above the rejected one's. No reward model, no sampling; β ≈ 0.1 limits the drift.
+    - |-
+      Freeze each weight $W$ and add $\Delta W = \frac{\alpha}{r} BA$, where $B$ and $A$ are thin matrices with rank $r$ of 8–16. $A$ starts random and $B$ at zero, so step 0 is exactly the base model. Pros: about 0.6% of parameters trained, gradients and Adam state only for them, small swappable files, merge $BA$ into $W$ for zero inference cost, many adapters on one base. Cons: it learns less new knowledge than full fine-tuning (but also forgets less); activations stay, and compute drops only by about a third.
+    - |-
+      QLoRA stores the frozen base in 4-bit NF4 (blocks of 64, scales quantized again), adds paged optimizers, and de-quantises each layer to bf16 for the maths; the adapters stay 16-bit. For 7B: full ≈ 7 × 10⁹ × 16 bytes = 112 GB; LoRA ≈ 14 GB frozen bf16 + 0.64 GB ≈ 14.6 GB; QLoRA ≈ 3.5 GB + overhead ≈ 4–5 GB. Activations come on top in all three. The price: slower steps, and the adapter fits the 4-bit weights, which matters when you merge.
+    - |-
+      Plain data parallel keeps 16 bytes per parameter on every GPU: 112 GB, too much for an 80 GB card. Shard with ZeRO or FSDP: stage 1 (optimizer states) 38.5 GB, stage 2 (+ gradients) 26.25 GB, stage 3 (+ weights) 14 GB per GPU. Add gradient checkpointing for activations, gradient accumulation for the batch, and 8-bit Adam if needed (16 → 10 bytes). ZeRO-3 sends about 1.5× the data of plain data parallel; NVLink usually hides it.
+  ru:
+    - |-
+      Порядок такой: промпт с примерами, потом RAG для знаний, потом fine-tuning. Дообучайте ради поведения, которое промпт не даёт надёжно: строгий формат или схема, фирменный стиль, узкая задача, точный формат вызова инструментов. Или чтобы заменить большую модель с промптом маленькой и дешёвой: меньше задержка, меньше цена, короче промпты. Не для меняющихся фактов: для них RAG. И сначала соберите eval-набор, иначе не поймёте, помогло ли.
+    - |-
+      SFT — это обучение на следующий токен на диалогах (промпт, ответ) в chat template. Loss считается только по токенам ответа (метки промпта = −100), включая токен конца реплики. RLHF обучает reward-модель на парах «лучший / худший ответ», а потом оптимизирует policy через PPO: награда минус штраф KL к SFT-модели. Это четыре модели в памяти, генерация и много настроек. DPO достигает той же цели одним loss на парах: поднимает $\beta \log(\pi_\theta/\pi_\text{ref})$ лучшего ответа выше, чем у худшего. Нет reward-модели и генерации; β ≈ 0.1 ограничивает уход от reference.
+    - |-
+      Замораживаем каждую матрицу $W$ и добавляем $\Delta W = \frac{\alpha}{r} BA$, где $B$ и $A$ — тонкие матрицы ранга $r$ = 8–16. $A$ стартует случайной, а $B$ — нулевой, поэтому шаг 0 — это ровно базовая модель. Плюсы: обучается около 0.6% параметров, градиенты и состояние Adam только для них, маленькие сменные файлы, $BA$ можно влить в $W$ без затрат на инференсе, много адаптеров на одной базе. Минусы: выучивает меньше новых знаний, чем полный fine-tuning (зато и меньше забывает); активации остаются, а вычисления падают лишь примерно на треть.
+    - |-
+      QLoRA хранит замороженную базу в 4-битном NF4 (блоки по 64, масштабы тоже квантизованы), добавляет paged optimizers и для вычислений распаковывает каждый слой в bf16; адаптеры остаются 16-битными. Для 7B: полный ≈ 7 × 10⁹ × 16 байт = 112 GB; LoRA ≈ 14 GB замороженных весов в bf16 + 0.64 GB ≈ 14.6 GB; QLoRA ≈ 3.5 GB + накладные ≈ 4–5 GB. Во всех трёх случаях сверху идут активации. Цена: шаги медленнее, и адаптер подогнан под 4-битные веса, что важно при слиянии.
+    - |-
+      Обычный data parallel держит 16 байт на параметр на каждом GPU: 112 GB, слишком много для карты на 80 GB. Делим состояние через ZeRO или FSDP: стадия 1 (оптимизатор) — 38.5 GB, стадия 2 (+ градиенты) — 26.25 GB, стадия 3 (+ веса) — 14 GB на GPU. Добавляем gradient checkpointing для активаций, gradient accumulation для batch и при необходимости 8-битный Adam (16 → 10 байт). ZeRO-3 пересылает примерно в 1.5 раза больше данных, чем data parallel; NVLink обычно это прячет.
+
+# ======================= Diffusion models =======================
+diffusion.answer:
+  en: |
+    **Forward process:** add a little Gaussian noise many times (DDPM: 1,000 steps) until only noise is left. Nothing is learned here. You can jump straight to any step: $x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon$, the clean image times a signal weight plus noise times a noise weight.
+
+    **Training:** take an image, a random step $t$ and noise $\varepsilon$, build $x_t$, and train the network to predict the noise: loss $= \|\varepsilon - \varepsilon_\theta(x_t, t)\|^2$. It is plain regression, so training is stable. One network covers all noise levels, because it sees $t$.
+
+    **Generation:** start from pure noise. Predict the noise, remove a small part of it, repeat. One big step from noise would land on a blurry average.
+
+    **Text control:** a frozen text encoder (CLIP, T5) feeds the denoiser through **cross-attention**. **Classifier-free guidance** runs the model with and without the prompt and pushes along the difference by a scale $w$.
+
+    **Latent diffusion** (Stable Diffusion): a VAE compresses 512 × 512 × 3 to 64 × 64 × 4, a U-Net denoises there, and the decoder runs once at the end.
+
+    **Cost:** steps × (2 with CFG) × one denoiser call. DDPM needed 1,000 calls; samplers cut that to 20–50, distillation to 1–4.
+  ru: |
+    **Прямой процесс:** много раз добавляем немного гауссова шума (DDPM: 1 000 шагов), пока не останется один шум. Здесь ничего не обучается. Можно сразу прыгнуть на любой шаг: $x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon$ — чистая картинка с весом сигнала плюс шум с весом шума.
+
+    **Обучение:** берём картинку, случайный шаг $t$ и шум $\varepsilon$, строим $x_t$ и учим сеть предсказывать шум: loss $= \|\varepsilon - \varepsilon_\theta(x_t, t)\|^2$. Это обычная регрессия, поэтому обучение стабильно. Одна сеть покрывает все уровни шума, потому что видит $t$.
+
+    **Генерация:** стартуем с чистого шума. Предсказываем шум, убираем его небольшую часть, повторяем. Один большой шаг из шума дал бы размытое среднее.
+
+    **Управление текстом:** замороженный текстовый энкодер (CLIP, T5) подаёт промпт в денойзер через **cross-attention**. **Classifier-free guidance** запускает модель с промптом и без него и усиливает разницу с коэффициентом $w$.
+
+    **Латентная диффузия** (Stable Diffusion): VAE сжимает 512 × 512 × 3 до 64 × 64 × 4, U-Net убирает шум там, а декодер запускается один раз в конце.
+
+    **Стоимость:** шаги × (2 с CFG) × один вызов денойзера. DDPM требовал 1 000 вызовов; сэмплеры сократили это до 20–50, дистилляция — до 1–4.
+diffusion.faster:
+  en: |
+    - **Latent diffusion**: denoise a 64 × 64 × 4 VAE latent instead of 512 × 512 × 3 pixels. 48× fewer values, and 4,096× less work per attention layer.
+    - **DDIM and ODE samplers** (Euler/Heun, DPM-Solver++): the same trained network with a deterministic update that can take big jumps. 1,000 calls → 20–50 (DDIM) or 10–25 (DPM-Solver++), no retraining.
+    - **Step distillation** (progressive, consistency models / LCM, adversarial ADD): train a student to take big jumps → 1–4 steps (LCM, SDXL Turbo).
+    - **Guidance distillation**: the student outputs the guided prediction directly, so the second CFG call goes away: 2× cheaper.
+    - **Caching between steps** (DeepCache): reuse the deep U-Net features for a few steps. About 2.3× on SD 1.5 with no training.
+    - **Cheaper calls**: fp16/bf16, 8-bit weights and activations (diffusion is compute-bound, so quantizing activations is what brings speed), fused attention, `torch.compile`, TensorRT.
+    - **Native resolution + upscaler**: generating directly at 2× resolution costs at least 4× and duplicates objects.
+  ru: |
+    - **Латентная диффузия**: убираем шум из латента VAE 64 × 64 × 4, а не из пикселей 512 × 512 × 3. В 48 раз меньше чисел и в 4 096 раз меньше работы на слой attention.
+    - **DDIM и ODE-сэмплеры** (Euler/Heun, DPM-Solver++): та же обученная сеть, но детерминированное обновление, которое может делать большие прыжки. 1 000 вызовов → 20–50 (DDIM) или 10–25 (DPM-Solver++), без переобучения.
+    - **Дистилляция шагов** (progressive, consistency models / LCM, adversarial ADD): учим модель-ученика делать большие прыжки → 1–4 шага (LCM, SDXL Turbo).
+    - **Дистилляция guidance**: ученик сразу выдаёт усиленное предсказание, и второй вызов для CFG не нужен: в 2 раза дешевле.
+    - **Кэширование между шагами** (DeepCache): глубокие признаки U-Net переиспользуются несколько шагов подряд. Около 2.3× на SD 1.5 без обучения.
+    - **Дешевле каждый вызов**: fp16/bf16, 8-битные веса и активации (диффузия упирается в вычисления, поэтому ускоряет именно квантизация активаций), слитый attention, `torch.compile`, TensorRT.
+    - **Родное разрешение + апскейлер**: генерация сразу в 2× разрешении стоит минимум в 4 раза дороже и дублирует объекты.
+diffusion.numbers:
+  en: |
+    - **DDPM: $T$ = 1,000 steps, $\beta$ from 0.0001 to 0.02.** At $t$ = 500, $\bar\alpha \approx 0.079$: a pixel 0.8 with noise 0.5 becomes 0.280 × 0.8 + 0.960 × 0.5 = 0.224 + 0.480 ≈ 0.704, mostly noise.
+    - **48× fewer values in the latent**: 512 × 512 × 3 = 786,432 against 64 × 64 × 4 = 16,384. Positions: 4,096 against 262,144, so 64² = 4,096× less attention work.
+    - **CFG = 2 network calls per step.** The prompt is dropped for 10–20% of training examples; Stable Diffusion's default scale in diffusers is 7.5.
+    - **50 evaluations ≈ 1.05 s vs 4 ≈ 0.15 s**: 25 steps with CFG against a distilled 4-step model without CFG (example timings: 40 ms per batch-of-2 call, 25 ms per single call, 50 ms for text encoder + VAE).
+    - **SD 1.x: an 860M-parameter U-Net, CLIP text of 77 tokens × 768.**
+  ru: |
+    - **DDPM: $T$ = 1 000 шагов, $\beta$ от 0.0001 до 0.02.** При $t$ = 500 $\bar\alpha \approx 0.079$: пиксель 0.8 с шумом 0.5 становится 0.280 × 0.8 + 0.960 × 0.5 = 0.224 + 0.480 ≈ 0.704, это уже в основном шум.
+    - **В латенте в 48 раз меньше чисел**: 512 × 512 × 3 = 786 432 против 64 × 64 × 4 = 16 384. Позиций 4 096 против 262 144, то есть в 64² = 4 096 раз меньше работы attention.
+    - **CFG = 2 вызова сети на шаг.** Промпт выбрасывают в 10–20% обучающих примеров; стандартный коэффициент Stable Diffusion в diffusers — 7.5.
+    - **50 вызовов ≈ 1.05 с против 4 ≈ 0.15 с**: 25 шагов с CFG против дистиллированной модели на 4 шага без CFG (условные времена: 40 мс на вызов с batch 2, 25 мс на одиночный вызов, 50 мс на текстовый энкодер + VAE).
+    - **SD 1.x: U-Net на 860M параметров, текст CLIP — 77 токенов × 768.**
+diffusion.q:
+  en:
+    - "How does a diffusion model generate an image? Explain it as you would in a screening."
+    - "What exactly does the network learn, and what is the loss?"
+    - "What is classifier-free guidance? How is it trained, how is it used, and what does it cost?"
+    - "Why is diffusion sampling slow, and how do DDIM and better samplers make it faster?"
+    - "Why does Stable Diffusion work in a latent space, and what else makes generation faster and cheaper?"
+  ru:
+    - "Как диффузионная модель генерирует картинку? Объясните, как на скрининге."
+    - "Что именно учит сеть и какой у неё loss?"
+    - "Что такое classifier-free guidance? Как его обучают, как используют и сколько он стоит?"
+    - "Почему сэмплинг в диффузии медленный и как DDIM и лучшие сэмплеры его ускоряют?"
+    - "Почему Stable Diffusion работает в латентном пространстве и что ещё делает генерацию быстрее и дешевле?"
+diffusion.a:
+  en:
+    - |-
+      The forward process adds Gaussian noise step by step until only noise is left; it is fixed, nothing is learned. The network learns the reverse: given a noisy image and the step $t$, predict the noise. To generate, start from pure noise and remove the predicted noise step by step (DDPM: 1,000 steps; DDIM: 20–50). Text comes in through cross-attention, and classifier-free guidance makes the model follow it more strongly. Stable Diffusion does all of this in a small VAE latent and decodes once.
+    - |-
+      For each image, pick a random $t$ and noise $\varepsilon$, and build $x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon$ in one shot, with no loop over steps. Train $\varepsilon_\theta(x_t, t)$ with MSE against $\varepsilon$. $t$ is an input, so one network covers all noise levels. Predicting $\varepsilon$ is the same as predicting the clean image: $\hat x_0 = (x_t - \sqrt{1-\bar\alpha_t}\,\hat\varepsilon)/\sqrt{\bar\alpha_t}$.
+    - |-
+      In training, drop the prompt for 10–20% of examples, so one network is both conditional and unconditional. At sampling, run both and push further along the difference: $\hat\varepsilon = \varepsilon_\text{uncond} + w(\varepsilon_\text{cond} - \varepsilon_\text{uncond})$, where $w = 1$ is the plain conditional model. Higher $w$ follows the prompt better but lowers diversity and burns colours. It costs two network calls per step, about 2× compute, unless guidance is distilled into the model.
+    - |-
+      Each step is a full network pass over the whole image, and DDPM uses 1,000 steps. One big step from noise lands on a blurry average, so you need many steps. DDIM uses the same trained model with a deterministic update and can skip levels: 20–50 calls instead of 1,000, with no retraining. Higher-order ODE solvers such as DPM-Solver++ need 10–25. Below about 10 calls every training-free sampler degrades, and you need distillation.
+    - |-
+      A VAE compresses 512 × 512 × 3 to 64 × 64 × 4: 48× fewer values, and 4,096 instead of 262,144 positions, so 4,096× less work per attention layer. The diffusion model spends its compute on content, and the decoder runs once. Other levers: fewer steps (good samplers, then step distillation to 1–4 steps), guidance distillation (one call per step instead of two), caching between steps, fp16 and 8-bit quantization, fused attention and compilation.
+  ru:
+    - |-
+      Прямой процесс по шагам добавляет гауссов шум, пока не останется один шум; он фиксирован, ничего не обучается. Сеть учит обратное: по зашумлённой картинке и шагу $t$ предсказать шум. Для генерации стартуем с чистого шума и по шагам убираем предсказанный шум (DDPM: 1 000 шагов; DDIM: 20–50). Текст входит через cross-attention, а classifier-free guidance заставляет модель следовать ему сильнее. Stable Diffusion делает всё это в маленьком латенте VAE и декодирует один раз.
+    - |-
+      Для каждой картинки берём случайный $t$ и шум $\varepsilon$ и сразу строим $x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon$, без цикла по шагам. Обучаем $\varepsilon_\theta(x_t, t)$ с MSE к $\varepsilon$. $t$ — это вход, поэтому одна сеть покрывает все уровни шума. Предсказать $\varepsilon$ — то же, что предсказать чистую картинку: $\hat x_0 = (x_t - \sqrt{1-\bar\alpha_t}\,\hat\varepsilon)/\sqrt{\bar\alpha_t}$.
+    - |-
+      При обучении выбрасываем промпт в 10–20% примеров, и одна сеть становится и условной, и безусловной. При сэмплинге запускаем обе версии и двигаемся дальше по разнице: $\hat\varepsilon = \varepsilon_\text{uncond} + w(\varepsilon_\text{cond} - \varepsilon_\text{uncond})$, где $w = 1$ — обычная условная модель. Большой $w$ лучше следует промпту, но снижает разнообразие и пережигает цвета. Цена — два вызова сети на шаг, примерно 2× вычислений, если guidance не дистиллирован в модель.
+    - |-
+      Каждый шаг — полный проход сети по всей картинке, а в DDPM таких шагов 1 000. Один большой шаг из шума даёт размытое среднее, поэтому шагов нужно много. DDIM использует ту же обученную модель с детерминированным обновлением и может пропускать уровни: 20–50 вызовов вместо 1 000, без переобучения. ODE-решателям высокого порядка вроде DPM-Solver++ хватает 10–25. Меньше примерно 10 вызовов любой сэмплер без обучения деградирует, и нужна дистилляция.
+    - |-
+      VAE сжимает 512 × 512 × 3 до 64 × 64 × 4: в 48 раз меньше чисел и 4 096 позиций вместо 262 144, то есть в 4 096 раз меньше работы на слой attention. Диффузионная модель тратит вычисления на содержание, а декодер запускается один раз. Другие рычаги: меньше шагов (хорошие сэмплеры, потом дистилляция шагов до 1–4), дистилляция guidance (один вызов на шаг вместо двух), кэширование между шагами, fp16 и 8-битная квантизация, слитый attention и компиляция.
+
+# ======================= DiT and flow matching =======================
+dit-flow-matching.answer:
+  en: |
+    Modern generators (Stable Diffusion 3, FLUX.1, HunyuanVideo, Wan) keep latent diffusion and replace two parts.
+
+    **1. The network: U-Net → DiT.** Cut the VAE latent into patches, like a ViT: a 32 × 32 × 4 latent with patch 2 gives 256 tokens. Run plain transformer blocks. The timestep and a pooled condition enter through **adaLN-Zero**: they set a scale, a shift and a gate per block, and the gate starts at zero, so each block starts as the identity. The prompt tokens enter through cross-attention or **MM-DiT** joint attention (text and image tokens in one sequence, separate weights). Why: quality improves predictably with compute, and all the LLM tooling works.
+
+    **2. The target: noise → velocity (flow matching, rectified flow).** With $t = 0$ as data and $t = 1$ as noise: $x_t = (1-t)\,x_0 + t\,\varepsilon$, the target is $v = \varepsilon - x_0$, the loss is MSE. Sampling solves an ODE from noise back to data with a few Euler steps. Straighter paths lose less quality when you cut steps.
+
+    **Video:** a 3D VAE (4× in time, 8 × 8 in space) and spacetime patches. A 5-second 720p clip is about 118,800 tokens.
+
+    **Cost:** about $2PN$ + $4LN^2d$ FLOPs per step, × steps, × 2 with CFG. For video, attention dominates.
+  ru: |
+    Современные генераторы (Stable Diffusion 3, FLUX.1, HunyuanVideo, Wan) сохраняют латентную диффузию и меняют две части.
+
+    **1. Сеть: U-Net → DiT.** Режем латент VAE на патчи, как в ViT: латент 32 × 32 × 4 с патчем 2 даёт 256 токенов. Дальше обычные блоки трансформера. Шаг $t$ и сжатый вектор условия входят через **adaLN-Zero**: они задают масштаб, сдвиг и гейт (gate) в каждом блоке. Гейт стартует с нуля, поэтому каждый блок вначале — тождественное отображение. Токены промпта входят через cross-attention или совместный attention **MM-DiT** (текст и картинка в одной последовательности, веса раздельные). Почему: качество предсказуемо растёт с вычислениями, и работает весь инструментарий LLM.
+
+    **2. Цель обучения: шум → скорость (flow matching, rectified flow).** Пусть $t = 0$ — данные, $t = 1$ — шум: $x_t = (1-t)\,x_0 + t\,\varepsilon$, цель — скорость (velocity) $v = \varepsilon - x_0$, loss — MSE. Сэмплинг решает ODE от шума обратно к данным за несколько шагов Эйлера. Более прямые пути меньше теряют в качестве, когда шагов мало.
+
+    **Видео:** 3D VAE (в 4 раза по времени, 8 × 8 по пространству) и пространственно-временные патчи (spacetime patches). Ролик 720p на 5 секунд — около 118 800 токенов.
+
+    **Стоимость:** около $2PN$ + $4LN^2d$ FLOPs на шаг, × число шагов, × 2 с CFG. В видео доминирует attention.
+dit-flow-matching.faster:
+  en: |
+    - **Flow matching with good timestep sampling**: straighter noise → data paths. In the SD3 study, rectified flow with logit-normal $t$ lost the least quality when the step count was cut.
+    - **Reflow**: retrain on the model's own (noise, sample) pairs so paths become nearly straight. InstaFlow reached 1 step after reflow + distillation.
+    - **Adversarial distillation (LADD)**: SD3-Turbo samples in 4 steps without guidance; FLUX.1 [schnell] in 1–4 steps.
+    - **Guidance distillation**: one network call per step instead of two (FLUX.1 [dev]).
+    - **Caching between steps (TeaCache)**: reuse a block's output from the previous step. Training-free, up to 4.41× reported on a video model.
+    - **Fewer tokens**: a stronger VAE (LTX-Video 1:192 → 6,144 tokens for 121 frames) or bigger patches (patch 2 instead of 1 → 4× fewer tokens, up to 16× less attention).
+    - **Cheaper steps**: FP8 weights and activations, FlashAttention-3-class kernels, `torch.compile`. Splitting tokens over GPUs (Ulysses, ring attention) cuts latency, not cost.
+  ru: |
+    - **Flow matching с хорошим выбором $t$**: более прямые пути от шума к данным. В исследовании SD3 rectified flow с logit-normal $t$ меньше всех терял в качестве при сокращении шагов.
+    - **Reflow**: переобучаем модель на её собственных парах (шум, сэмпл), и пути становятся почти прямыми. InstaFlow дошёл до 1 шага после reflow + дистилляции.
+    - **Состязательная дистилляция (LADD)**: SD3-Turbo генерирует за 4 шага без guidance; FLUX.1 [schnell] — за 1–4 шага.
+    - **Дистилляция guidance**: один вызов сети на шаг вместо двух (FLUX.1 [dev]).
+    - **Кэширование между шагами (TeaCache)**: переиспользуем выход блока с прошлого шага. Без обучения, до 4.41× на видеомодели по данным авторов.
+    - **Меньше токенов**: сильнее сжимающий VAE (LTX-Video 1:192 → 6 144 токена на 121 кадр) или патчи крупнее (патч 2 вместо 1 → в 4 раза меньше токенов, до 16 раз меньше attention).
+    - **Дешевле шаг**: веса и активации в FP8, ядра уровня FlashAttention-3, `torch.compile`. Деление токенов между GPU (Ulysses, ring attention) снижает задержку, но не цену.
+dit-flow-matching.numbers:
+  en: |
+    - **256 tokens for a 256² image**: VAE → 32 × 32 × 4 latent → patch 2 → 16 × 16. At 1024², an SD3-style model has 4,096 tokens: 4× the 1,024 tokens of 512², so 16× the attention.
+    - **118,800 tokens for 5 s of 720p video** (HunyuanVideo): 129 frames → 33 latent frames; 720 × 1280 → 90 × 160 latent → 45 × 80 = 3,600 tokens per frame; 33 × 3,600 = 118,800. About 13,500× the attention of a 512² image.
+    - **Resolution shift**: $t' = \alpha t / (1 + (\alpha - 1)t)$, SD3 used $\alpha = 3$ at 1024². So $t = 0.5$ becomes 1.5 / 2 = 0.75.
+    - **Logit-normal $t$** ($m = 0$, $s = 1$): 68% of training samples fall in $t \in [0.27, 0.73]$, against 46% with uniform sampling.
+    - **Cost per step** (assumed 400 TFLOP/s effective, \$3/hour): FLUX-sized 1024² image ≈ 110 TFLOP, so 30 steps ≈ 8 s ≈ \$0.007. HunyuanVideo-sized 720p clip ≈ 13.5 PFLOP (about 75% attention), so 50 steps ≈ 28 GPU-minutes ≈ \$1.40.
+  ru: |
+    - **256 токенов на картинку 256²**: VAE → латент 32 × 32 × 4 → патч 2 → 16 × 16. При 1024² у модели в стиле SD3 4 096 токенов: в 4 раза больше 1 024 токенов для 512², то есть в 16 раз больше attention.
+    - **118 800 токенов на 5 с видео 720p** (HunyuanVideo): 129 кадров → 33 латентных кадра; 720 × 1280 → латент 90 × 160 → 45 × 80 = 3 600 токенов на кадр; 33 × 3 600 = 118 800. Примерно в 13 500 раз больше attention, чем у картинки 512².
+    - **Сдвиг по разрешению**: $t' = \alpha t / (1 + (\alpha - 1)t)$, SD3 брала $\alpha = 3$ при 1024². Тогда $t = 0.5$ становится 1.5 / 2 = 0.75.
+    - **Logit-normal $t$** ($m = 0$, $s = 1$): 68% обучающих примеров попадает в $t \in [0.27, 0.73]$ против 46% при равномерном выборе.
+    - **Стоимость шага** (условно 400 TFLOP/s на деле, \$3/час): картинка 1024² на модели размера FLUX ≈ 110 TFLOP, 30 шагов ≈ 8 с ≈ \$0.007. Ролик 720p на модели размера HunyuanVideo ≈ 13.5 PFLOP (около 75% — attention), 50 шагов ≈ 28 GPU-минут ≈ \$1.40.
+dit-flow-matching.q:
+  en:
+    - "What is a Diffusion Transformer (DiT), and how is it different from the U-Net in Stable Diffusion 1.5?"
+    - "Explain flow matching (rectified flow): what is the path, what does the network learn, how do you train and sample?"
+    - "Flow matching vs DDPM-style diffusion: what is the same, what is different, and why did the field switch?"
+    - "How is a video model different from an image DiT, and why is video so expensive?"
+    - "Your flow-matching image model needs 40 steps with CFG. Product wants under 1 second. What is your plan?"
+  ru:
+    - "Что такое Diffusion Transformer (DiT) и чем он отличается от U-Net в Stable Diffusion 1.5?"
+    - "Объясните flow matching (rectified flow): какой путь, что учит сеть, как обучать и сэмплировать?"
+    - "Flow matching против диффузии в стиле DDPM: что общего, что разного и почему область перешла на него?"
+    - "Чем видеомодель отличается от DiT для картинок и почему видео такое дорогое?"
+    - "Вашей flow-matching модели для картинок нужно 40 шагов с CFG. Продукт хочет меньше 1 секунды. Какой у вас план?"
+dit-flow-matching.a:
+  en:
+    - |-
+      The latent diffusion setup stays; only the denoiser changes. Patchify the latent like a ViT (32 × 32 × 4 with patch 2 → 256 tokens), run plain transformer blocks, and a final linear layer plus unpatchify gives back a latent-shaped prediction. The timestep and condition enter through adaLN-Zero: a scale, a shift and a zero-initialised gate per block, so every block starts as the identity. Why: FID improves predictably with compute, and LLM tooling (FlashAttention, parallelism, quantization) works out of the box.
+    - |-
+      First state the convention: here $t = 0$ is data and $t = 1$ is noise; papers differ. The path is a straight line, $x_t = (1-t)\,x_0 + t\,\varepsilon$, and the target velocity is $v = \varepsilon - x_0$, the same at every $t$. Training: random image, noise and $t$; MSE between $v_\theta(x_t, t)$ and $\varepsilon - x_0$. Sampling: start at noise and take Euler steps $x \leftarrow x + (t_\text{next} - t)\,v_\theta$ from $t = 1$ down to 0.
+    - |-
+      Both write $x_t = a_t x_0 + b_t \varepsilon$, train a network by regression, sample by solving an ODE or SDE, and use latents and CFG. Diffusion moves along a curve ($a^2 + b^2 = 1$), usually with $\varepsilon$-prediction and schedule tables. Rectified flow moves along a straight line ($a = 1-t$, $b = t$) with a velocity target and simpler code. The payoff is less quality loss at few steps, but only with good timestep sampling: in the SD3 study, plain rectified flow with uniform $t$ was not better at 5 steps.
+    - |-
+      A 3D causal VAE compresses time 4× and space 8 × 8, and spacetime patches (1 × 2 × 2) become tokens with 3D RoPE. A 5-second 720p clip in a HunyuanVideo-like model is 33 latent frames × 3,600 = 118,800 tokens, against 1,024 for a 512² image: about 13,500× the attention work. Current open models use full 3D attention, so attention is about three quarters of the FLOPs. FlashAttention-style kernels are what make it possible at all.
+    - |-
+      The baseline is 40 steps × 2 calls = 80 network calls. Free wins first: a good timestep shift and solver, FP8, compilation, caching between steps. Then guidance distillation, one call per step as in FLUX.1 [dev]: 2×. Then step distillation: reflow to straighten paths, adversarial distillation (LADD → SD3-Turbo at 4 steps; FLUX.1 [schnell] at 1–4). Check diversity, guidance response and LoRA compatibility with a human side-by-side on a fixed prompt set.
+  ru:
+    - |-
+      Схема латентной диффузии остаётся, меняется только денойзер. Режем латент на патчи как в ViT (32 × 32 × 4 с патчем 2 → 256 токенов), прогоняем через обычные блоки трансформера, а последний линейный слой и обратная сборка патчей дают предсказание в форме латента. Шаг $t$ и условие входят через adaLN-Zero: масштаб, сдвиг и гейт с нулевой инициализацией в каждом блоке, так что каждый блок вначале — тождественное отображение. Почему: FID предсказуемо улучшается с вычислениями, и инструменты LLM (FlashAttention, параллелизм, квантизация) работают сразу.
+    - |-
+      Сначала договоритесь о конвенции: здесь $t = 0$ — данные, $t = 1$ — шум; в статьях по-разному. Путь — прямая, $x_t = (1-t)\,x_0 + t\,\varepsilon$, а целевая скорость $v = \varepsilon - x_0$ одинакова при любом $t$. Обучение: случайные картинка, шум и $t$; MSE между $v_\theta(x_t, t)$ и $\varepsilon - x_0$. Сэмплинг: стартуем с шума и делаем шаги Эйлера $x \leftarrow x + (t_\text{next} - t)\,v_\theta$ от $t = 1$ до 0.
+    - |-
+      В обоих случаях $x_t = a_t x_0 + b_t \varepsilon$, сеть обучается регрессией, сэмплинг решает ODE или SDE, есть латенты и CFG. Диффузия движется по кривой ($a^2 + b^2 = 1$), обычно с предсказанием $\varepsilon$ и таблицами расписания шума. Rectified flow движется по прямой ($a = 1-t$, $b = t$) с целью-скоростью и более простым кодом. Выигрыш — меньше потерь качества при малом числе шагов, но только с хорошим выбором $t$: в исследовании SD3 простой rectified flow с равномерным $t$ на 5 шагах не был лучше.
+    - |-
+      3D-каузальный VAE сжимает время в 4 раза и пространство в 8 × 8, а пространственно-временные патчи (1 × 2 × 2) становятся токенами с 3D RoPE. Ролик 720p на 5 секунд в модели вроде HunyuanVideo — это 33 латентных кадра × 3 600 = 118 800 токенов против 1 024 у картинки 512²: примерно в 13 500 раз больше работы attention. Современные открытые модели используют полный 3D attention, поэтому attention — около трёх четвертей FLOPs. Сделать это вообще возможным позволяют только ядра в стиле FlashAttention.
+    - |-
+      Исходно 40 шагов × 2 вызова = 80 вызовов сети. Сначала бесплатное: хороший сдвиг $t$ и решатель, FP8, компиляция, кэширование между шагами. Потом дистилляция guidance, один вызов на шаг, как в FLUX.1 [dev]: 2×. Потом дистилляция шагов: reflow, чтобы выпрямить пути, и состязательная дистилляция (LADD → SD3-Turbo на 4 шагах; FLUX.1 [schnell] на 1–4). Проверьте разнообразие, реакцию на guidance и совместимость с LoRA через сравнение людьми на фиксированном наборе промптов.
+
+# ======================= Fine-tuning image and video models =======================
+gen-fine-tuning.answer:
+  en: |
+    Fine-tuning a text-to-image model teaches it a **subject** (your dog, your product), a **style**, a **new control input** (pose, depth, a reference image), or a **behaviour** such as fewer steps. Every method keeps the **same denoising loss as pretraining**. They differ only in which parameters get gradients.
+
+    - **Textual inversion**: learn one new token vector; the model stays frozen. A few KB, but it can only express what the model already draws.
+    - **DreamBooth**: fine-tune the whole denoiser on 3–5 photos with a rare token ("a sks dog"). A **prior-preservation loss** on class images that the frozen model generated fights overfitting and language drift.
+    - **LoRA**: low-rank updates on the attention projections. The default; DreamBooth + LoRA is the usual recipe.
+    - **ControlNet, T2I-Adapter, IP-Adapter**: a side network for a new input; the base stays frozen. ControlNet's zero convolutions make step 0 exactly the base model.
+    - **Video**: mostly LoRA (AnimateDiff motion modules, LoRA on video DiTs). **Preferences**: Diffusion-DPO.
+
+    **Cost:** a full DreamBooth copy of SD 1.5 is about 1.7 GB; a rank-4 LoRA is 1.6 MB; IP-Adapter needs no training per user at all.
+  ru: |
+    Fine-tuning модели text-to-image учит её **объекту** (ваша собака, ваш продукт), **стилю**, **новому управляющему входу** (поза, глубина, картинка-референс) или **поведению**, например генерации за меньшее число шагов. Все методы сохраняют **тот же loss на шум, что и в pretraining**. Разница только в том, какие параметры получают градиенты.
+
+    - **Textual inversion**: учим один новый вектор токена, модель заморожена. Несколько KB, но модель может выразить только то, что уже умеет рисовать.
+    - **DreamBooth**: дообучаем весь денойзер на 3–5 фото с редким токеном («a sks dog»). **Prior-preservation loss** на картинках класса, которые сгенерировала замороженная модель, борется с переобучением и дрейфом языка (language drift).
+    - **LoRA**: низкоранговые добавки к проекциям attention. Стандартный выбор; обычный рецепт — DreamBooth + LoRA.
+    - **ControlNet, T2I-Adapter, IP-Adapter**: боковая сеть для нового входа, база заморожена. Нулевые свёртки (zero convolutions) в ControlNet делают шаг 0 ровно базовой моделью.
+    - **Видео**: в основном LoRA (motion-модули AnimateDiff, LoRA на видео-DiT). **Предпочтения**: Diffusion-DPO.
+
+    **Стоимость:** полная копия SD 1.5 после DreamBooth — около 1.7 GB; LoRA ранга 4 — 1.6 MB; IP-Adapter вообще не требует обучения на пользователя.
+gen-fine-tuning.faster:
+  en: |
+    - **LoRA instead of full DreamBooth**: about 0.8M trainable parameters at rank 4 instead of 860M; the file shrinks from 1.7 GB to 1.6 MB; minutes on one GPU.
+    - **QLoRA (4-bit NF4 base)**: FLUX.1-dev (12B) trains at about 9 GB peak on an RTX 4090, against 26 GB for LoRA on a bf16 base and about 120 GB (estimated) for a full fine-tune.
+    - **Cache latents and text embeddings**: the VAE and the text encoders run once over the data and then leave the GPU.
+    - **8-bit Adam, gradient checkpointing, memory-efficient attention**: optimizer state 8 → 2 bytes per trained parameter; activations recomputed; the attention matrix never stored whole.
+    - **Encoder adapters (IP-Adapter)**: trained once (about 22M parameters); after that a new user needs no training, only a reference image.
+    - **Speed LoRAs (LCM-LoRA, SDXL-Lightning)**: few-step sampling packed into a LoRA that plugs into fine-tunes of the same base: about 4 steps.
+    - **Video**: train on fewer frames and lower resolution first, cache the video latents, quantize the frozen base.
+  ru: |
+    - **LoRA вместо полного DreamBooth**: около 0.8M обучаемых параметров при ранге 4 вместо 860M; файл уменьшается с 1.7 GB до 1.6 MB; минуты на одном GPU.
+    - **QLoRA (база в 4-битном NF4)**: FLUX.1-dev (12B) обучается с пиком около 9 GB на RTX 4090, против 26 GB для LoRA на базе в bf16 и около 120 GB (оценка) для полного fine-tuning.
+    - **Кэш латентов и текстовых эмбеддингов**: VAE и текстовые энкодеры один раз проходят по данным и уходят с GPU.
+    - **8-битный Adam, gradient checkpointing, экономный attention**: состояние оптимизатора 8 → 2 байта на обучаемый параметр; активации пересчитываются; матрица attention никогда не хранится целиком.
+    - **Адаптеры-энкодеры (IP-Adapter)**: обучаются один раз (около 22M параметров); дальше новому пользователю обучение не нужно, только картинка-референс.
+    - **LoRA для скорости (LCM-LoRA, SDXL-Lightning)**: генерация за несколько шагов упакована в LoRA, которая подключается к дообученным версиям той же базы: около 4 шагов.
+    - **Видео**: сначала обучаем на меньшем числе кадров и низком разрешении, кэшируем видеолатенты, квантизуем замороженную базу.
+gen-fine-tuning.numbers:
+  en: |
+    - **SD 1.5 LoRA = 199,296 × r parameters**: at $r = 4$ that is 797,184 ≈ 0.8M, 1.6 MB in fp16, 0.09% of the 860M U-Net. At $r = 64$: 12.75M ≈ 25.5 MB.
+    - **DreamBooth paper settings**: 3–5 photos, about 1,000 class images, prior weight λ = 1, about 1,000 steps at learning rate 5 × 10⁻⁶, about 5 minutes on one A100.
+    - **Flux memory**: full fine-tune 12B × 16 bytes = 192 GB; just holding it in bf16 is 12B × 2 = 24 GB; NF4 weights ≈ 12B × 0.5 ≈ 6 GB, about 9 GB peak with QLoRA.
+    - **Per-user LoRAs at scale**: a Flux rank-16 attention LoRA ≈ 37 MB, so 1M users ≈ 37 TB. Full SD 1.5 copies would be 1.7 GB × 10⁶ = 1.7 PB.
+    - **ControlNet**: a trainable copy of about 361M parameters; about 23% more memory and 34% more time per step; it learns the condition suddenly, usually in under 10K steps.
+  ru: |
+    - **LoRA для SD 1.5 = 199 296 × r параметров**: при $r = 4$ это 797 184 ≈ 0.8M, 1.6 MB в fp16, 0.09% от U-Net на 860M. При $r = 64$: 12.75M ≈ 25.5 MB.
+    - **Настройки из статьи DreamBooth**: 3–5 фото, около 1 000 картинок класса, вес prior-loss λ = 1, около 1 000 шагов с learning rate 5 × 10⁻⁶, около 5 минут на одном A100.
+    - **Память для Flux**: полный fine-tuning 12B × 16 байт = 192 GB; просто держать модель в bf16 — 12B × 2 = 24 GB; веса в NF4 ≈ 12B × 0.5 ≈ 6 GB, пик около 9 GB с QLoRA.
+    - **LoRA на каждого пользователя в масштабе**: LoRA ранга 16 на attention Flux ≈ 37 MB, значит, 1M пользователей ≈ 37 TB. Полные копии SD 1.5 заняли бы 1.7 GB × 10⁶ = 1.7 PB.
+    - **ControlNet**: обучаемая копия примерно на 361M параметров; около 23% памяти и 34% времени на шаг сверху; модель начинает следовать условию резко, обычно меньше чем за 10K шагов.
+gen-fine-tuning.q:
+  en:
+    - "What are the main ways to fine-tune a text-to-image diffusion model, and what does each one train?"
+    - "How does DreamBooth work? Why the rare token, and what is the prior-preservation loss for?"
+    - "How does ControlNet add a new condition like pose or depth? Why the zero convolutions?"
+    - "Can you fine-tune a 12B Flux model on a 24 GB GPU? Estimate the memory for full fine-tuning, LoRA and QLoRA."
+    - "IP-Adapter or a trained LoRA for putting a user's pet into generated scenes?"
+  ru:
+    - "Какие основные способы дообучить диффузионную модель text-to-image и что обучает каждый?"
+    - "Как работает DreamBooth? Зачем редкий токен и для чего prior-preservation loss?"
+    - "Как ControlNet добавляет новое условие вроде позы или карты глубины? Зачем нулевые свёртки?"
+    - "Можно ли дообучить Flux на 12B на GPU с 24 GB? Оцените память для полного fine-tuning, LoRA и QLoRA."
+    - "IP-Adapter или обученная LoRA, чтобы вставлять питомца пользователя в сгенерированные сцены?"
+gen-fine-tuning.a:
+  en:
+    - |-
+      - **Textual inversion**: only a new token embedding; a file of a few KB.
+      - **DreamBooth**: the whole denoiser on 3–5 images, with a rare token and a prior-preservation loss.
+      - **LoRA**: low-rank updates on the attention projections; MB-size files that can be mixed and weighted.
+      - **ControlNet, T2I-Adapter, IP-Adapter**: a side network for a new input, with the base frozen.
+
+      All use the same denoising loss as pretraining; they differ in which parameters get gradients.
+    - |-
+      Fine-tune the denoiser on 3–5 photos with prompts like "a [V] dog". The rare token has almost no meaning, so an old meaning does not fight the subject; the class noun lets the model reuse what it knows about dogs. Training on 4 images overfits and causes language drift: "a dog" starts to draw your dog. The prior-preservation loss adds a term on images the frozen model generated from "a dog", so the class stays as it was.
+    - |-
+      Keep the base frozen and make a trainable copy of its encoder (12 blocks + the middle block in SD). A tiny conv net maps the condition image to latent size, the copy reads it, and its outputs are added to the frozen U-Net's skip connections through 1 × 1 zero convolutions. They output zero at step 0, so training starts exactly from the base model and random noise never hits it. Their weight gradient depends on a non-zero input, so they still learn: the same idea as LoRA's $B = 0$.
+    - |-
+      Full fine-tuning with Adam: about 16 bytes × 12B = 192 GB before activations, so no. LoRA on a bf16 base: the weights alone are 12B × 2 = 24 GB, and Hugging Face measured 26 GB peak, so it does not fit either. QLoRA: an NF4 base of about 6 GB, a rank-4 LoRA of 4.67M parameters, cached latents and text embeddings, 8-bit Adam and checkpointing: about 9 GB peak on an RTX 4090. The price is slower steps because of de-quantisation: about 41 minutes for 700 steps.
+    - |-
+      IP-Adapter reads a reference image through decoupled cross-attention. It was trained once (about 22M parameters), so there is zero training per user and the result is instant. But identity fidelity is lower, and it can copy the reference's pose or style. A LoRA needs minutes of GPU training per user and a stored adapter, but gives the best likeness. A common product answer: IP-Adapter for the instant preview or free tier, a trained LoRA as the premium tier.
+  ru:
+    - |-
+      - **Textual inversion**: только новый эмбеддинг токена; файл в несколько KB.
+      - **DreamBooth**: весь денойзер на 3–5 картинках, с редким токеном и prior-preservation loss.
+      - **LoRA**: низкоранговые добавки к проекциям attention; файлы в мегабайты, их можно смешивать с весами.
+      - **ControlNet, T2I-Adapter, IP-Adapter**: боковая сеть для нового входа, база заморожена.
+
+      Все используют тот же loss на шум, что и pretraining; разница в том, какие параметры получают градиенты.
+    - |-
+      Дообучаем денойзер на 3–5 фото с промптами вида «a [V] dog». У редкого токена почти нет смысла, поэтому старое значение не спорит с объектом; слово класса позволяет переиспользовать то, что модель знает о собаках. Обучение на 4 картинках переобучает модель и вызывает дрейф языка: «a dog» начинает рисовать вашу собаку. Prior-preservation loss добавляет слагаемое на картинках, которые замороженная модель сгенерировала по «a dog», и класс остаётся прежним.
+    - |-
+      База заморожена, делаем обучаемую копию её энкодера (12 блоков + средний блок в SD). Маленькая свёрточная сеть приводит картинку-условие к размеру латента, копия её читает, а её выходы добавляются к skip connections замороженного U-Net через свёртки 1 × 1 с нулевой инициализацией. На шаге 0 они выдают ноль, поэтому обучение начинается ровно с базовой модели и случайный шум в неё не попадает. Градиент их весов зависит от ненулевого входа, поэтому они всё равно учатся — та же идея, что $B = 0$ в LoRA.
+    - |-
+      Полный fine-tuning с Adam: около 16 байт × 12B = 192 GB ещё до активаций — нет. LoRA на базе в bf16: одни веса — 12B × 2 = 24 GB, Hugging Face намерил пик 26 GB — тоже не влезает. QLoRA: база в NF4 около 6 GB, LoRA ранга 4 на 4.67M параметров, закэшированные латенты и текстовые эмбеддинги, 8-битный Adam и checkpointing: пик около 9 GB на RTX 4090. Цена — шаги медленнее из-за распаковки весов: около 41 минуты на 700 шагов.
+    - |-
+      IP-Adapter читает картинку-референс через раздельный cross-attention (decoupled cross-attention). Его обучили один раз (около 22M параметров), поэтому обучения на пользователя нет, и результат мгновенный. Но сходство с объектом ниже, и он может скопировать позу или стиль референса. LoRA требует минут обучения на GPU для каждого пользователя и хранения адаптера, зато даёт лучшее сходство. Частый продуктовый ответ: IP-Adapter для мгновенного превью или бесплатного тарифа, обученная LoRA — для премиума.
