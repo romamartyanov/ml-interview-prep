@@ -1,0 +1,63 @@
+# Text of the optimizers-numpy drill. Code and tests: src/content/drills/optimizers-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "SGD, Adam, AdamW, clipping and a cosine schedule in numpy", ru: "SGD, Adam, AdamW, clipping и косинусное расписание на numpy" }
+body:
+  en: |
+    Write one update step of three optimizers, gradient clipping and a learning-rate schedule with **numpy only**. Interviewers ask this to check that you know the exact update rules: bias correction in Adam, and why AdamW's weight decay is not the same as L2.
+
+    All arrays have the same shape. Return **new** arrays; do not change the inputs in place. The conventions follow PyTorch.
+
+    1. `sgd_momentum_step(w, g, buf, lr, momentum=0.9)` → `(new_w, new_buf)`.
+       $\text{buf} \leftarrow \mu \cdot \text{buf} + g$, then $w \leftarrow w - \text{lr} \cdot \text{buf}$. This is PyTorch's form: there is no $(1 - \mu)$ factor in front of $g$.
+    2. `adam_step(w, g, m, v, t, lr=1e-3, beta1=0.9, beta2=0.999, eps=1e-8, weight_decay=0.0)` → `(new_w, new_m, new_v)`.
+       - `t` is the step number, starting at **1**.
+       - $m \leftarrow \beta_1 m + (1-\beta_1) g$, $\;v \leftarrow \beta_2 v + (1-\beta_2) g^2$.
+       - Bias correction: $\hat m = m / (1 - \beta_1^t)$, $\;\hat v = v / (1 - \beta_2^t)$.
+       - Update: $w \leftarrow w - \text{lr} \cdot \hat m / (\sqrt{\hat v} + \varepsilon)$. Note that $\varepsilon$ is **outside** the square root.
+       - `weight_decay` here is classic **L2**: add $\lambda w$ to the gradient **before** the moments (this is what `torch.optim.Adam` does).
+    3. `adamw_step(..., weight_decay=0.01)` → `(new_w, new_m, new_v)`. **Decoupled** decay: first $w \leftarrow w \cdot (1 - \text{lr} \cdot \lambda)$, then a plain Adam step with the original gradient. The decay must not enter $m$ or $v$.
+    4. `clip_by_global_norm(grads, max_norm)` → `(clipped_list, total_norm)`. `grads` is a list of arrays. The total norm is the square root of the sum of squares of **all** entries of **all** arrays. Scale every array by $\min(1, \text{max\_norm} / (\text{total\_norm} + 10^{-6}))$. This is what `torch.nn.utils.clip_grad_norm_` does.
+    5. `cosine_with_warmup(step, warmup, total, peak, min_lr=0.0)` → a number.
+       - For `step < warmup`: linear warmup, $\text{peak} \cdot \text{step} / \text{warmup}$.
+       - After that: cosine from `peak` at `step = warmup` down to `min_lr` at `step = total`; stay at `min_lr` after `total`.
+       - With $p = (\text{step} - \text{warmup}) / (\text{total} - \text{warmup})$: $\;\text{lr} = \text{min\_lr} + (\text{peak} - \text{min\_lr}) \cdot \tfrac{1}{2}(1 + \cos \pi p)$.
+
+    **Check by hand:** Adam's first step with $g = 0.5$, lr $= 0.1$. Then $m = 0.05$, $v = 0.00025$, $\hat m = 0.5$, $\hat v = 0.25$, and the step is $0.1 \cdot 0.5 / 0.5 = 0.1$. Without bias correction it would be $0.1 \cdot 0.05 / 0.0158 \approx 0.32$, more than three times too big.
+
+    **Stretch (Senior):** with $g = 0$ and $w = 100$, how far does one step of Adam + L2 move $w$, and how far does AdamW move it? Why does this matter for weights with large gradients?
+  ru: |
+    Напишите один шаг обновления трёх оптимизаторов, клиппинг градиента и расписание learning rate **только на numpy**. Это спрашивают, чтобы проверить, что вы знаете точные формулы: коррекцию смещения (bias correction) в Adam и почему weight decay в AdamW — это не то же самое, что L2.
+
+    Все массивы одной формы. Возвращайте **новые** массивы; не меняйте входы на месте (in place). Соглашения как в PyTorch.
+
+    1. `sgd_momentum_step(w, g, buf, lr, momentum=0.9)` → `(new_w, new_buf)`.
+       $\text{buf} \leftarrow \mu \cdot \text{buf} + g$, потом $w \leftarrow w - \text{lr} \cdot \text{buf}$. Это форма PyTorch: множителя $(1 - \mu)$ перед $g$ нет.
+    2. `adam_step(w, g, m, v, t, lr=1e-3, beta1=0.9, beta2=0.999, eps=1e-8, weight_decay=0.0)` → `(new_w, new_m, new_v)`.
+       - `t` — номер шага, начиная с **1**.
+       - $m \leftarrow \beta_1 m + (1-\beta_1) g$, $\;v \leftarrow \beta_2 v + (1-\beta_2) g^2$.
+       - Коррекция смещения: $\hat m = m / (1 - \beta_1^t)$, $\;\hat v = v / (1 - \beta_2^t)$.
+       - Шаг: $w \leftarrow w - \text{lr} \cdot \hat m / (\sqrt{\hat v} + \varepsilon)$. $\varepsilon$ стоит **снаружи** корня.
+       - `weight_decay` здесь — классическая **L2**: прибавьте $\lambda w$ к градиенту **до** моментов (так делает `torch.optim.Adam`).
+    3. `adamw_step(..., weight_decay=0.01)` → `(new_w, new_m, new_v)`. **Отделённый (decoupled)** decay: сначала $w \leftarrow w \cdot (1 - \text{lr} \cdot \lambda)$, потом обычный шаг Adam с исходным градиентом. Decay не должен попасть в $m$ и $v$.
+    4. `clip_by_global_norm(grads, max_norm)` → `(clipped_list, total_norm)`. `grads` — список массивов. Общая норма — корень из суммы квадратов **всех** элементов **всех** массивов. Умножьте каждый массив на $\min(1, \text{max\_norm} / (\text{total\_norm} + 10^{-6}))$. Так делает `torch.nn.utils.clip_grad_norm_`.
+    5. `cosine_with_warmup(step, warmup, total, peak, min_lr=0.0)` → число.
+       - При `step < warmup`: линейный warmup, $\text{peak} \cdot \text{step} / \text{warmup}$.
+       - Дальше: косинус от `peak` при `step = warmup` до `min_lr` при `step = total`; после `total` оставаться на `min_lr`.
+       - При $p = (\text{step} - \text{warmup}) / (\text{total} - \text{warmup})$: $\;\text{lr} = \text{min\_lr} + (\text{peak} - \text{min\_lr}) \cdot \tfrac{1}{2}(1 + \cos \pi p)$.
+
+    **Проверка вручную:** первый шаг Adam при $g = 0.5$, lr $= 0.1$. Тогда $m = 0.05$, $v = 0.00025$, $\hat m = 0.5$, $\hat v = 0.25$, и шаг равен $0.1 \cdot 0.5 / 0.5 = 0.1$. Без коррекции смещения было бы $0.1 \cdot 0.05 / 0.0158 \approx 0.32$ — больше чем в три раза больше нужного.
+
+    **Со звёздочкой (Senior):** при $g = 0$ и $w = 100$ насколько сдвинет $w$ один шаг Adam + L2, а насколько — AdamW? Почему это важно для весов с большими градиентами?
+
+test.test_sgd_momentum: { en: "SGD with momentum: buf = 0.9·buf + g, w −= lr·buf; two steps by hand", ru: "SGD с momentum: buf = 0.9·buf + g, w −= lr·buf; два шага вручную" }
+test.test_adam_first_step: { en: "Adam step 1 by hand: bias correction makes the step ≈ lr·sign(g)", ru: "Шаг 1 Adam вручную: коррекция смещения делает шаг ≈ lr·sign(g)" }
+test.test_adam_reference: { en: "Adam over 6 steps with changing gradients matches a reference", ru: "Adam за 6 шагов с меняющимися градиентами совпадает с эталоном" }
+test.test_adam_l2: { en: "Adam's weight_decay is L2: it is added to the gradient and goes through m and v", ru: "weight_decay в Adam — это L2: прибавляется к градиенту и проходит через m и v" }
+test.test_adamw_decoupled: { en: "AdamW: w·(1 − lr·wd), then a plain Adam step; decay stays out of m and v", ru: "AdamW: w·(1 − lr·wd), потом обычный шаг Adam; decay не попадает в m и v" }
+test.test_adamw_not_l2: { en: "AdamW ≠ Adam + L2: with a zero gradient, AdamW shrinks w by exactly lr·wd·w", ru: "AdamW ≠ Adam + L2: при нулевом градиенте AdamW уменьшает w ровно на lr·wd·w" }
+test.test_clip_scales: { en: "global-norm clipping: norm of [3, 4] and [12] is 13; clipped to 6.5 keeps the direction", ru: "клиппинг по общей норме: норма [3, 4] и [12] равна 13; после клиппинга до 6.5 направление то же" }
+test.test_clip_noop: { en: "clipping does nothing when the norm is already below max_norm; inputs not modified", ru: "клиппинг ничего не делает, если норма уже меньше max_norm; входы не меняются" }
+test.test_schedule_endpoints: { en: "cosine_with_warmup: 0 at step 0, peak at the end of warmup, min_lr at the end, midpoint halfway", ru: "cosine_with_warmup: 0 на шаге 0, пик в конце warmup, min_lr в конце, середина на полпути" }
+test.test_schedule_monotone: { en: "the schedule rises during warmup and never rises after it", ru: "расписание растёт во время warmup и никогда не растёт после него" }
+test.test_no_inplace: { en: "optimizer steps return new arrays and leave w, g and the state unchanged", ru: "шаги оптимизаторов возвращают новые массивы и не меняют w, g и состояние" }
