@@ -39,6 +39,8 @@ export const VIZ = [
   "NoiseSchedule",
   "FlowPaths",
   "TokenCalc",
+  "WhatGetsTrained",
+  "LoraMix",
 ] as const;
 
 export type Block =

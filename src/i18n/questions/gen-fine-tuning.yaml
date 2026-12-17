@@ -1,0 +1,708 @@
+# Question texts for fine-tuning image and video generators. Structure (id, level, type): src/content/questions/gen-fine-tuning.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+gft-methods.q: { en: "What are the main ways to fine-tune a text-to-image diffusion model, and what does each one train?", ru: "Какие есть основные способы дообучить диффузионную модель text-to-image и что обучает каждый?" }
+gft-methods.key_points:
+  en:
+    - "Four goals: a subject, a style, a new control input, a domain or behaviour (incl. speed)"
+    - "Textual inversion: only a new token embedding; model frozen; KB-size file"
+    - "DreamBooth: the whole denoiser on 3–5 images, rare token + prior-preservation loss"
+    - "LoRA: low-rank updates on attention projections; MB-size; can be mixed and weighted"
+    - "ControlNet / T2I-Adapter / IP-Adapter: a side network for a new input; base frozen"
+    - "All use the same denoising loss as pretraining; they differ in which parameters get gradients"
+  ru:
+    - "Четыре цели: объект, стиль, новый управляющий вход, домен или поведение (включая скорость)"
+    - "Textual inversion: только новый embedding токена; модель заморожена; файл в KB"
+    - "DreamBooth: весь денойзер на 3–5 картинках, редкий токен + prior-preservation loss"
+    - "LoRA: низкоранговые поправки к проекциям attention; MB; можно смешивать с весами"
+    - "ControlNet / T2I-Adapter / IP-Adapter: сеть сбоку для нового входа; база заморожена"
+    - "Все используют тот же denoising loss, что и предобучение; различаются тем, какие параметры получают градиенты"
+gft-methods.answer:
+  en: |
+    The main point: every method keeps the pretraining loss (predict the noise or the velocity) and changes only *which numbers* are allowed to move.
+
+    - **Textual inversion** learns one new token vector, for example $S_*$, so "a photo of $S_*$" draws your object. The model is frozen. In SD 1.x that is 768 numbers, a file of a few KB. It is limited to what the model can already draw.
+    - **DreamBooth** fine-tunes the whole denoiser on 3–5 photos with a prompt like "a [V] dog". [V] is a rare token; "dog" is the class. A prior-preservation loss on the model's own "a dog" images stops it from forgetting the class. Best likeness, but a full model copy (about 1.7 GB in fp16 for SD 1.5).
+    - **LoRA** freezes the model and trains low-rank updates $BA$ on the attention projections. For SD 1.5 at rank 4 that is about 0.8M parameters, a few MB. LoRAs can be loaded together with weights. DreamBooth-LoRA is the usual recipe.
+    - **ControlNet** trains a copy of the encoder that reads a condition image (pose, depth, edges). It is joined to the frozen model by zero-initialised convolutions.
+    - **T2I-Adapter** is a lighter separate network for the same kind of control.
+    - **IP-Adapter** adds new key/value projections so cross-attention can also read a reference image. It is trained once and needs no per-user training.
+  ru: |
+    Главное: каждый метод сохраняет loss предобучения (предсказать шум или скорость) и меняет только то, *каким числам* разрешено двигаться.
+
+    - **Textual inversion** учит один новый вектор токена, например $S_*$, чтобы «a photo of $S_*$» рисовал ваш объект. Модель заморожена. В SD 1.x это 768 чисел, файл в несколько KB. Ограничен тем, что модель уже умеет рисовать.
+    - **DreamBooth** дообучает весь денойзер на 3–5 фото с промптом вроде «a [V] dog». [V] — редкий токен, «dog» — класс. Prior-preservation loss на собственных картинках модели «a dog» не даёт ей забыть класс. Лучшее сходство, но полная копия модели (около 1,7 GB в fp16 для SD 1.5).
+    - **LoRA** замораживает модель и обучает низкоранговые поправки $BA$ к проекциям attention. Для SD 1.5 при ранге 4 это около 0,8M параметров, несколько MB. Несколько LoRA можно загружать вместе с весами. DreamBooth-LoRA — обычный рецепт.
+    - **ControlNet** обучает копию энкодера, которая читает картинку-условие (поза, глубина, контуры). Она подключена к замороженной модели через свёртки, инициализированные нулями.
+    - **T2I-Adapter** — более лёгкая отдельная сеть для такого же управления.
+    - **IP-Adapter** добавляет новые проекции key/value, чтобы cross-attention мог читать ещё и картинку-образец. Его обучают один раз, и под пользователя ничего обучать не нужно.
+gft-methods.follow_ups:
+  en: ["Which of these would you use to add pose control, and why not LoRA?", "Why can't textual inversion learn a face as well as DreamBooth?"]
+  ru: ["Что из этого взять, чтобы добавить управление позой, и почему не LoRA?", "Почему textual inversion не выучивает лицо так же хорошо, как DreamBooth?"]
+
+gft-dreambooth.q: { en: "How does DreamBooth work? Why the rare token, and what is the prior-preservation loss for?", ru: "Как работает DreamBooth? Зачем редкий токен и для чего prior-preservation loss?" }
+gft-dreambooth.key_points:
+  en:
+    - "Fine-tune the denoiser (all layers) on 3–5 subject images with 'a [V] class' prompts"
+    - "Rare token: weak prior, so its old meaning doesn't fight the subject; class noun reuses class knowledge"
+    - "Problems: overfitting and language drift (the class prompt now draws your subject)"
+    - "Prior loss: the frozen model generates class images; train on them with the class prompt, weight λ (paper: λ = 1)"
+    - "Paper numbers for SD: ~1000 steps, lr 5e-6, ~5 min on an A100"
+  ru:
+    - "Дообучаем денойзер (все слои) на 3–5 картинках объекта с промптами «a [V] class»"
+    - "Редкий токен: слабое предзнание, старый смысл не спорит с объектом; слово класса использует знания о классе"
+    - "Проблемы: переобучение и language drift (промпт класса теперь рисует ваш объект)"
+    - "Prior loss: замороженная модель генерирует картинки класса; учимся на них с промптом класса, вес λ (в статье λ = 1)"
+    - "Цифры статьи для SD: ~1000 шагов, lr 5e-6, ~5 минут на A100"
+gft-dreambooth.answer:
+  en: |
+    DreamBooth binds a new identifier to a specific subject by fine-tuning the denoiser on 3–5 photos.
+
+    **Prompt design.** The training prompt is "a [V] dog". [V] is a rare token: it has almost no meaning, so the model can attach your subject to it without fighting an old meaning. (A common word like "dog2" would partly mean "dog".) The class noun "dog" lets the model reuse everything it knows about dogs: anatomy, poses, how dogs look in different scenes.
+
+    **The problem.** Fine-tuning all weights on 4 images causes two failures. *Overfitting*: outputs copy the training photos. *Language drift*: the model forgets the class, so "a dog" now draws your dog, and the variety of dogs collapses.
+
+    **Prior-preservation loss.** Before training, the frozen model generates many images from "a dog" (the paper used about 1000). Each step trains on both sets:
+
+    $L = \|\varepsilon - \varepsilon_\theta(z_t, t, c_{\text{[V] dog}})\|^2 + \lambda \|\varepsilon' - \varepsilon_\theta(z'_{t'}, t', c_{\text{dog}})\|^2$
+
+    The second term says: for the plain class prompt, keep doing what the original model did. The paper used $\lambda = 1$, about 1000 steps, a learning rate of $5 \times 10^{-6}$ for Stable Diffusion, and about 5 minutes on one A100. Today the same recipe is usually run with LoRA instead of full weights.
+  ru: |
+    DreamBooth привязывает новый идентификатор к конкретному объекту, дообучая денойзер на 3–5 фото.
+
+    **Промпт.** Обучающий промпт — «a [V] dog». [V] — редкий токен: у него почти нет смысла, поэтому модель может привязать к нему ваш объект, не споря со старым значением. (Обычное слово вроде «dog2» частично значило бы «dog».) Слово класса «dog» позволяет модели использовать всё, что она знает о собаках: анатомию, позы, как собаки выглядят в разных сценах.
+
+    **Проблема.** Дообучение всех весов на 4 картинках даёт два сбоя. *Переобучение*: генерации копируют обучающие фото. *Language drift*: модель забывает класс, и «a dog» теперь рисует вашу собаку, а разнообразие собак пропадает.
+
+    **Prior-preservation loss.** До обучения замороженная модель генерирует много картинок по «a dog» (в статье около 1000). На каждом шаге учимся на обоих наборах:
+
+    $L = \|\varepsilon - \varepsilon_\theta(z_t, t, c_{\text{[V] dog}})\|^2 + \lambda \|\varepsilon' - \varepsilon_\theta(z'_{t'}, t', c_{\text{dog}})\|^2$
+
+    Второй член говорит: для простого промпта класса делай то же, что исходная модель. В статье $\lambda = 1$, около 1000 шагов, learning rate $5 \times 10^{-6}$ для Stable Diffusion и около 5 минут на одной A100. Сегодня тот же рецепт обычно запускают с LoRA вместо всех весов.
+gft-dreambooth.follow_ups:
+  en: ["Why generate the class images with the model itself instead of using real photos?", "What would you change if the subject is a person's face?"]
+  ru: ["Почему картинки класса генерирует сама модель, а не берут настоящие фото?", "Что бы вы поменяли, если объект — лицо человека?"]
+
+gft-controlnet.q: { en: "How does ControlNet add a new condition like pose or depth? Why the zero convolutions?", ru: "Как ControlNet добавляет новое условие вроде позы или глубины? Зачем нулевые свёртки?" }
+gft-controlnet.key_points:
+  en:
+    - "Base model frozen; a trainable copy of the encoder (12 blocks + middle block in SD) reads the condition"
+    - "Condition image encoded by a tiny conv net to the latent size (512 → 64)"
+    - "Copy's outputs added to the frozen U-Net's skip connections through 1×1 convs with zero weight and bias"
+    - "Zero convs: output 0 at step 0, so training starts exactly from the base model; no noise hits it"
+    - "Their weight gradient depends on a non-zero input, so they still learn (same idea as LoRA's B = 0)"
+    - "Data: <50K to >1M triples; 50% empty prompts; 'sudden convergence'"
+  ru:
+    - "База заморожена; обучаемая копия энкодера (12 блоков + средний в SD) читает условие"
+    - "Картинку-условие маленькая свёрточная сеть переводит в размер латента (512 → 64)"
+    - "Выходы копии прибавляются к skip-соединениям замороженной U-Net через свёртки 1×1 с нулевыми весом и bias"
+    - "Нулевые свёртки: на шаге 0 выход 0, обучение стартует ровно с базы; шум её не портит"
+    - "Градиент их веса зависит от ненулевого входа, поэтому они всё равно учатся (как B = 0 в LoRA)"
+    - "Данные: от <50K до >1M троек; 50% пустых промптов; «внезапная сходимость»"
+gft-controlnet.answer:
+  en: |
+    ControlNet keeps the pretrained model frozen and trains a **copy** of its encoder to read the new condition.
+
+    **Structure.** In Stable Diffusion, the 12 encoder blocks and the middle block are copied. The copy starts from the pretrained weights, so it already knows good image features. A tiny 4-layer conv net maps the 512 × 512 condition image to 64 × 64 to match the latent. The copy gets the noisy latent plus the condition. Its outputs are added to the frozen U-Net's skip connections.
+
+    **Zero convolutions.** Every join is a 1 × 1 convolution with weight and bias set to zero. Per block: $y_c = F(x) + Z(F_{\text{copy}}(x + Z(c)))$. At step 0 both $Z$ output zero, so $y_c = F(x)$: the model is exactly the base model. A randomly initialised join would add noise to a carefully trained network and damage it in the first steps.
+
+    **Why it still learns.** The gradient with respect to the zero conv's weight is (upstream gradient) × (its input). The input is not zero, so the weight moves at the first step. Then gradients flow into the copy. It is the same trick as LoRA's $B = 0$.
+
+    **Training facts from the paper:** datasets from under 50K to over 1M pairs; half the prompts replaced by empty strings so the network learns meaning from the condition; the model starts following the condition suddenly, usually within 10K steps.
+  ru: |
+    ControlNet оставляет предобученную модель замороженной и обучает **копию** её энкодера, которая читает новое условие.
+
+    **Устройство.** В Stable Diffusion копируют 12 блоков энкодера и средний блок. Копия стартует с предобученных весов, поэтому уже знает хорошие признаки картинок. Маленькая 4-слойная свёрточная сеть переводит картинку-условие 512 × 512 в 64 × 64, под размер латента. Копия получает шумный латент плюс условие. Её выходы прибавляются к skip-соединениям замороженной U-Net.
+
+    **Нулевые свёртки.** Каждый стык — свёртка 1 × 1 с нулевыми весом и bias. Для блока: $y_c = F(x) + Z(F_{\text{copy}}(x + Z(c)))$. На шаге 0 оба $Z$ выдают ноль, значит, $y_c = F(x)$: модель ровно базовая. Случайно инициализированный стык добавил бы шум в тщательно обученную сеть и испортил бы её на первых шагах.
+
+    **Почему всё равно учится.** Градиент по весу нулевой свёртки равен (градиент сверху) × (её вход). Вход не нулевой, поэтому вес сдвигается уже на первом шаге. Дальше градиенты идут в копию. Это тот же трюк, что $B = 0$ в LoRA.
+
+    **Факты об обучении из статьи:** наборы от меньше 50K до больше 1M пар; половину промптов заменяют пустой строкой, чтобы сеть училась понимать смысл по условию; модель начинает следовать условию внезапно, обычно в пределах 10K шагов.
+gft-controlnet.follow_ups:
+  en: ["What does ControlNet cost at inference, and how does T2I-Adapter reduce it?", "Can you use a ControlNet trained on SD 1.5 with a community fine-tune of SD 1.5?"]
+  ru: ["Сколько ControlNet стоит на инференсе и как T2I-Adapter это уменьшает?", "Можно ли использовать ControlNet, обученный на SD 1.5, с fine-tune из сообщества на базе SD 1.5?"]
+
+gft-choose.q: { en: "Textual inversion, full DreamBooth or LoRA: which would you pick for a product photo shoot of one sneaker, and why?", ru: "Textual inversion, полный DreamBooth или LoRA: что выберете для фотосессии одной модели кроссовок и почему?" }
+gft-choose.key_points:
+  en:
+    - "The axis: how much the model must change vs cost (file size, training, serving)"
+    - "TI: tiny but only re-uses what the model can draw; logos and exact details fail"
+    - "Full DreamBooth: best fidelity, but ~1.7 GB per product and easy to overfit"
+    - "LoRA (DreamBooth-LoRA): near-DreamBooth fidelity, MB files, swappable on one base"
+    - "Pick LoRA; maybe raise rank or add the text encoder if details are lost"
+  ru:
+    - "Ось: насколько сильно надо изменить модель против стоимости (размер файла, обучение, сервинг)"
+    - "TI: крошечный, но использует только то, что модель уже умеет; логотипы и точные детали не выходят"
+    - "Полный DreamBooth: лучшее сходство, но ~1,7 GB на товар и легко переобучить"
+    - "LoRA (DreamBooth-LoRA): сходство близко к DreamBooth, файлы в MB, меняются на одной базе"
+    - "Выбор — LoRA; если детали теряются, поднять ранг или обучать и текстовый энкодер"
+gft-choose.answer:
+  en: |
+    I would pick **DreamBooth-LoRA**: DreamBooth's recipe (a rare token, prior preservation, 10–30 varied photos) with only LoRA weights trained.
+
+    The axis is how much the model must change against what it costs.
+
+    - **Textual inversion** only finds a word vector. The model must already be able to draw this exact sneaker from existing concepts. Logos, stitching and exact colour blocks usually come out wrong. It is great when you need thousands of tiny concepts and fidelity can be rough.
+    - **Full DreamBooth** gives the best fidelity, but each product is a full copy of the denoiser (about 1.7 GB for SD 1.5 in fp16; much more for SDXL or Flux). It overfits easily and needs much more GPU memory. Fine for one hero product, bad for a catalogue.
+    - **LoRA** gets close to DreamBooth fidelity with a file of a few MB to tens of MB. All products share one base model in memory, and adapters swap per request. If small details are lost, raise the rank, add the text-encoder LoRA, or add more close-up photos.
+
+    For exact logos and text on the product, I would also consider generating the scene and compositing or inpainting the real product photo, because diffusion models still get small text wrong.
+  ru: |
+    Я бы выбрал **DreamBooth-LoRA**: рецепт DreamBooth (редкий токен, prior preservation, 10–30 разнообразных фото), но обучаются только веса LoRA.
+
+    Ось выбора — насколько сильно надо изменить модель против того, сколько это стоит.
+
+    - **Textual inversion** только подбирает вектор слова. Модель уже должна уметь нарисовать именно этот кроссовок из известных понятий. Логотипы, строчки и точные цветовые блоки обычно выходят неверно. Хорош, когда нужны тысячи крошечных концептов, а точность может быть грубой.
+    - **Полный DreamBooth** даёт лучшее сходство, но каждый товар — полная копия денойзера (около 1,7 GB для SD 1.5 в fp16; для SDXL или Flux гораздо больше). Он легко переобучается и требует гораздо больше памяти GPU. Годится для одного главного товара, плох для каталога.
+    - **LoRA** почти дотягивает до сходства DreamBooth с файлом от нескольких MB до десятков MB. Все товары делят одну базовую модель в памяти, адаптеры меняются на каждый запрос. Если мелкие детали теряются, поднимите ранг, добавьте LoRA на текстовый энкодер или больше крупных планов.
+
+    Для точных логотипов и надписей на товаре я бы ещё рассмотрел генерацию сцены и вклейку или inpainting настоящего фото товара, потому что диффузионные модели до сих пор путают мелкий текст.
+gft-choose.follow_ups:
+  en: ["The catalogue has 50,000 products. What changes?", "How would you check that the LoRA hasn't overfitted?"]
+  ru: ["В каталоге 50 000 товаров. Что меняется?", "Как проверить, что LoRA не переобучилась?"]
+
+gft-ip-vs-lora.q: { en: "IP-Adapter or a trained LoRA for putting a user's pet into generated scenes?", ru: "IP-Adapter или обученная LoRA, чтобы помещать питомца пользователя в сгенерированные сцены?" }
+gft-ip-vs-lora.key_points:
+  en:
+    - "IP-Adapter: decoupled cross-attention reads a reference image; trained once (~22M params); zero training per user"
+    - "Instant, no GPU training cost, but lower identity fidelity; can copy the reference's pose/style"
+    - "LoRA: minutes of training per user, a stored adapter, best identity"
+    - "Common product answer: IP-Adapter for the instant preview / free tier, LoRA as the premium tier"
+    - "λ (image weight) trades image likeness vs prompt following"
+  ru:
+    - "IP-Adapter: decoupled cross-attention читает картинку-образец; обучен один раз (~22M параметров); ноль обучения на пользователя"
+    - "Мгновенно, без стоимости обучения, но сходство ниже; может копировать позу и стиль образца"
+    - "LoRA: минуты обучения на пользователя, хранимый адаптер, лучшее сходство"
+    - "Частый продуктовый ответ: IP-Adapter для мгновенного превью / бесплатного тарифа, LoRA — премиум"
+    - "λ (вес картинки) меняет баланс между сходством с образцом и следованием промпту"
+gft-ip-vs-lora.answer:
+  en: |
+    It is a trade-off between **time-to-first-image and cost** on one side and **likeness** on the other.
+
+    **IP-Adapter.** A frozen CLIP image encoder embeds the user's photo. New key/value projections in every cross-attention layer let the image latents attend to it, and the result is added to the text attention with a weight $\lambda$. It was trained once (about 22M parameters), so a new user needs **no training**: the first image arrives in seconds. The downsides: likeness is usually weaker than a trained model, especially for fine identity details. It also tends to copy the reference's pose, lighting or style when $\lambda$ is high. Lower $\lambda$ follows the text better but looks less like the pet.
+
+    **LoRA.** DreamBooth-style training on 5–20 photos of the pet takes minutes of GPU time. You store a small adapter per user and load it per request. Likeness is best, and the pet can appear in any pose the prompt asks for.
+
+    **What I would ship:** IP-Adapter for the instant preview or free tier. Offer a trained LoRA (async, a few minutes) for users who want higher quality. Measure both on the same evaluation set.
+  ru: |
+    Это компромисс между **временем до первой картинки и стоимостью** с одной стороны и **сходством** с другой.
+
+    **IP-Adapter.** Замороженный энкодер картинок CLIP кодирует фото пользователя. Новые проекции key/value в каждом слое cross-attention позволяют латентам картинки смотреть на него, и результат прибавляется к текстовому attention с весом $\lambda$. Его обучили один раз (около 22M параметров), поэтому новому пользователю **ничего обучать не надо**: первая картинка готова за секунды. Минусы: сходство обычно слабее, чем у обученной модели, особенно в мелких деталях внешности. И при большом $\lambda$ он склонен копировать позу, свет или стиль образца. Меньший $\lambda$ лучше следует тексту, но питомец меньше похож.
+
+    **LoRA.** Обучение в стиле DreamBooth на 5–20 фото питомца занимает минуты GPU. На пользователя храним маленький адаптер и подгружаем на запрос. Сходство лучшее, и питомец может быть в любой позе из промпта.
+
+    **Что бы я выкатил:** IP-Adapter для мгновенного превью или бесплатного тарифа. Обученную LoRA (асинхронно, несколько минут) — для тех, кто хочет качество выше. Обе версии мерить на одном наборе для оценки.
+gft-ip-vs-lora.follow_ups:
+  en: ["Why does IP-Adapter use separate cross-attention for the image instead of appending image tokens to the text?", "Can you combine IP-Adapter with ControlNet?"]
+  ru: ["Почему IP-Adapter использует отдельный cross-attention для картинки, а не дописывает токены картинки к тексту?", "Можно ли сочетать IP-Adapter с ControlNet?"]
+
+gft-lora-size.q: { en: "Estimate the number of parameters and the file size of a rank-4 LoRA on all attention projections of the SD 1.5 U-Net.", ru: "Оцените число параметров и размер файла LoRA ранга 4 на всех проекциях attention в U-Net SD 1.5." }
+gft-lora-size.key_points:
+  en:
+    - "One linear d_out × d_in: r × (d_in + d_out)"
+    - "16 attention blocks: widths 320 ×5, 640 ×5, 1280 ×6 (sum 12,480); text width 768"
+    - "Per block: self-attn 4 × 2d·r; cross-attn 2 × 2d·r + 2 × (d + 768)·r → (14d + 1536)·r"
+    - "Total 199,296·r; r = 4 → 797,184 ≈ 0.8M params"
+    - "fp32 ≈ 3.2 MB (HF blog: 3.29 MB file), fp16 ≈ 1.6 MB; ~0.09% of the 860M U-Net"
+  ru:
+    - "Один линейный слой d_out × d_in: r × (d_in + d_out)"
+    - "16 блоков attention: ширины 320 ×5, 640 ×5, 1280 ×6 (сумма 12 480); ширина текста 768"
+    - "На блок: self-attn 4 × 2d·r; cross-attn 2 × 2d·r + 2 × (d + 768)·r → (14d + 1536)·r"
+    - "Итого 199 296·r; r = 4 → 797 184 ≈ 0,8M параметров"
+    - "fp32 ≈ 3,2 MB (в блоге HF — файл 3,29 MB), fp16 ≈ 1,6 MB; ~0,09% от U-Net в 860M"
+gft-lora-size.answer:
+  en: |
+    **Formula.** A LoRA on a $d_{out} \times d_{in}$ linear layer has $r(d_{in} + d_{out})$ numbers.
+
+    **Where the attention is.** The SD 1.5 U-Net has 16 transformer blocks: 2 at each of 320, 640, 1280 channels on the way down, 1 in the middle at 1280, and 3 at each of 1280, 640, 320 on the way up. So widths 320 ×5, 640 ×5, 1280 ×6, summing to 12,480. The text encoder's tokens have width 768.
+
+    **One block of width d.** Self-attention: q, k, v, out are all $d \to d$: $4 \times 2d \cdot r$. Cross-attention: q and out are $d \to d$ ($2 \times 2d \cdot r$); k and v map $768 \to d$ ($2 \times (d + 768) r$). Total: $(8d + 4d + 2d + 1536) r = (14d + 1536) r$.
+
+    **Sum.** $r(14 \times 12{,}480 + 1536 \times 16) = r(174{,}720 + 24{,}576) = 199{,}296\, r$. At $r = 4$: **797,184** parameters.
+
+    **File.** × 4 bytes = 3.19 MB in fp32. The Hugging Face LoRA blog reported a 3.29 MB file, which matches, given file metadata. In fp16 it is 1.6 MB. Against the 860M U-Net it is 0.09%.
+
+    **Sanity check:** full DreamBooth stores all 860M parameters, about 1,000 times more.
+  ru: |
+    **Формула.** LoRA на линейном слое $d_{out} \times d_{in}$ содержит $r(d_{in} + d_{out})$ чисел.
+
+    **Где attention.** В U-Net SD 1.5 16 блоков-трансформеров: по 2 на 320, 640, 1280 каналов на пути вниз, 1 в середине на 1280 и по 3 на 1280, 640, 320 на пути вверх. Значит, ширины 320 ×5, 640 ×5, 1280 ×6, сумма 12 480. Токены текстового энкодера имеют ширину 768.
+
+    **Один блок ширины d.** Self-attention: q, k, v, out все $d \to d$: $4 \times 2d \cdot r$. Cross-attention: q и out — $d \to d$ ($2 \times 2d \cdot r$); k и v переводят $768 \to d$ ($2 \times (d + 768) r$). Итого: $(8d + 4d + 2d + 1536) r = (14d + 1536) r$.
+
+    **Сумма.** $r(14 \times 12\,480 + 1536 \times 16) = r(174\,720 + 24\,576) = 199\,296\, r$. При $r = 4$: **797 184** параметра.
+
+    **Файл.** × 4 байта = 3,19 MB в fp32. В блоге Hugging Face про LoRA файл весил 3,29 MB, что сходится с учётом метаданных файла. В fp16 — 1,6 MB. От U-Net в 860M это 0,09%.
+
+    **Проверка на здравый смысл:** полный DreamBooth хранит все 860M параметров, примерно в 1000 раз больше.
+gft-lora-size.follow_ups:
+  en: ["What is the count at rank 64, and why are community LoRAs often 100+ MB?", "How does the count change for Flux with width 3072?"]
+  ru: ["Сколько выйдет при ранге 64 и почему LoRA из сообщества часто весят 100+ MB?", "Как изменится счёт для Flux с шириной 3072?"]
+
+# ---------------- Senior ----------------
+gft-loss.q: { en: "What loss do you use to fine-tune a diffusion or flow model, and how do you choose timesteps and their weights?", ru: "Какой loss используют для дообучения диффузионной или flow-модели и как выбирать шаги и их веса?" }
+gft-loss.key_points:
+  en:
+    - "Same objective as pretraining; the target must match the base: ε (SD 1.5), v (SD 2.x 768), noise − x0 velocity (Flux, SD3)"
+    - "Wrong target trains silently and gives garbage; read the scheduler config"
+    - "DDPM-style: t uniform over 0…999; Min-SNR-γ weight min(SNR, γ)/SNR (ε) or /(SNR+1) (v), γ = 5"
+    - "Flow models: uniform by default in diffusers' Flux script; logit-normal option samples middle noise levels more"
+    - "DreamBooth adds the prior term with weight λ on the class half of the batch"
+  ru:
+    - "Та же цель, что при предобучении; цель должна совпадать с базой: ε (SD 1.5), v (SD 2.x 768), скорость noise − x0 (Flux, SD3)"
+    - "С неверной целью обучение идёт молча и даёт мусор; читайте конфиг scheduler"
+    - "В стиле DDPM: t равномерно из 0…999; вес Min-SNR-γ: min(SNR, γ)/SNR (ε) или /(SNR+1) (v), γ = 5"
+    - "Flow-модели: в скрипте Flux в diffusers по умолчанию равномерно; вариант logit-normal чаще берёт средние уровни шума"
+    - "DreamBooth добавляет prior-член с весом λ на половине batch с классом"
+gft-loss.answer:
+  en: |
+    **The loss is the pretraining loss.** Encode the image to a latent $z_0$, sample $t$ and noise $\varepsilon$, build $z_t$, and regress the network output onto the **same target the base was trained on**:
+
+    - $\varepsilon$ for SD 1.5;
+    - $v = \sqrt{\bar\alpha_t}\varepsilon - \sqrt{1-\bar\alpha_t} z_0$ for the SD 2.x 768 models;
+    - the flow velocity `noise - z0` for Flux and SD3.
+
+    A mismatch does not crash. It quietly trains the model towards a different function, and samples turn to mush. Read `prediction_type` from the scheduler config.
+
+    **Timesteps.** DDPM-style scripts sample $t$ uniformly. **Min-SNR-γ** weighting caps the weight of easy, low-noise steps. With $\mathrm{SNR} = \bar\alpha / (1-\bar\alpha)$, the weight is $\min(\mathrm{SNR}, \gamma)/\mathrm{SNR}$ for ε-prediction and $\min(\mathrm{SNR}, \gamma)/(\mathrm{SNR}+1)$ for v-prediction, with $\gamma = 5$ recommended in diffusers. Example: at SNR = 20 (very clean), ε weight = 5/20 = 0.25. At SNR = 2 it stays 1.
+
+    For flow models the diffusers Flux script samples uniformly by default. Its `logit_normal` option puts more samples at middle noise levels, where the SD3 paper found the most useful signal.
+
+    **DreamBooth** adds the prior term: the batch is split into instance and class halves, and loss = MSE(instance) + λ · MSE(class), λ = 1 by default.
+  ru: |
+    **Loss — тот же, что при предобучении.** Кодируем картинку в латент $z_0$, выбираем $t$ и шум $\varepsilon$, строим $z_t$ и учим выход сети приближать **ту же цель, на которой обучали базу**:
+
+    - $\varepsilon$ для SD 1.5;
+    - $v = \sqrt{\bar\alpha_t}\varepsilon - \sqrt{1-\bar\alpha_t} z_0$ для моделей SD 2.x на 768;
+    - скорость потока `noise - z0` для Flux и SD3.
+
+    Несовпадение ничего не роняет. Оно тихо учит модель другой функции, и генерации превращаются в кашу. Берите `prediction_type` из конфига scheduler.
+
+    **Шаги.** Скрипты в стиле DDPM выбирают $t$ равномерно. Взвешивание **Min-SNR-γ** ограничивает вес лёгких шагов с малым шумом. При $\mathrm{SNR} = \bar\alpha / (1-\bar\alpha)$ вес равен $\min(\mathrm{SNR}, \gamma)/\mathrm{SNR}$ для ε-prediction и $\min(\mathrm{SNR}, \gamma)/(\mathrm{SNR}+1)$ для v-prediction; diffusers советует $\gamma = 5$. Пример: при SNR = 20 (очень чисто) вес для ε = 5/20 = 0,25. При SNR = 2 он остаётся 1.
+
+    Для flow-моделей скрипт Flux в diffusers по умолчанию выбирает шаги равномерно. Вариант `logit_normal` чаще берёт средние уровни шума — там, по статье про SD3, самый полезный сигнал.
+
+    **DreamBooth** добавляет prior-член: batch делится на половину с объектом и половину с классом, и loss = MSE(объект) + λ · MSE(класс), по умолчанию λ = 1.
+gft-loss.follow_ups:
+  en: ["Why is the weight of very clean steps a problem for ε-prediction in the first place?", "How would you detect a target mismatch early?"]
+  ru: ["Почему вес очень чистых шагов вообще проблема для ε-prediction?", "Как рано заметить несовпадение цели?"]
+
+gft-overfit.q: { en: "After a DreamBooth-LoRA run, every image shows the dog on the same sofa, and 'a photo of a dog' also gives your dog. What happened and how do you fix it?", ru: "После DreamBooth-LoRA на каждой картинке собака на одном и том же диване, а «a photo of a dog» тоже даёт вашу собаку. Что случилось и как исправить?" }
+gft-overfit.key_points:
+  en:
+    - "Two symptoms: overfitting to the training photos (sofa) and language drift (class prompt hijacked)"
+    - "Causes: too many steps / too high LR, no or weak prior preservation, photos share a background, captions don't mention it, token too common"
+    - "Checks: sample saved checkpoints on a fixed prompt set; class prompt; DINO vs CLIP-T curve"
+    - "Fixes: earlier checkpoint, fewer steps / lower LR, prior loss with class images, varied photos, caption the sofa, rarer token, lower LoRA strength"
+  ru:
+    - "Два симптома: переобучение на обучающих фото (диван) и language drift (промпт класса захвачен)"
+    - "Причины: много шагов / высокий LR, нет или слабый prior preservation, на всех фото один фон, в подписях он не упомянут, слишком частый токен"
+    - "Проверки: генерации сохранённых чекпойнтов на фиксированном наборе промптов; промпт класса; кривая DINO против CLIP-T"
+    - "Исправления: более ранний чекпойнт, меньше шагов / ниже LR, prior loss с картинками класса, разные фото, описать диван в подписи, более редкий токен, меньшая сила LoRA"
+gft-overfit.answer:
+  en: |
+    There are two failures here.
+
+    1. **Overfitting.** The model memorised the training photos, including the sofa. Likely causes: too many steps or too high a learning rate, and all photos sharing the same background. If no caption mentions the sofa, the sofa is "explained" by the trigger token.
+    2. **Language drift.** The class prompt "a dog" was hijacked. Likely causes: no prior preservation (or too few class images, or a tiny λ), or a trigger token that is too close to "dog".
+
+    **How I would confirm it:** render every saved checkpoint on a fixed prompt set ("sks dog on the beach", "sks dog as a watercolour", plus the plain "a photo of a dog") with fixed seeds. Plot subject similarity (DINO) against prompt adherence (CLIP-T) per checkpoint. Overfitting shows as DINO rising while CLIP-T falls.
+
+    **Fixes, cheapest first:**
+
+    - pick an earlier checkpoint, or lower the LoRA strength at inference (0.6–0.8);
+    - retrain with fewer steps or a lower learning rate;
+    - turn on prior preservation with 100–1000 class images and λ around 1;
+    - use more varied photos, and caption the background ("on a grey sofa") so it becomes promptable instead of part of the dog;
+    - use a rarer trigger token.
+  ru: |
+    Здесь два сбоя.
+
+    1. **Переобучение.** Модель запомнила обучающие фото вместе с диваном. Вероятные причины: слишком много шагов или высокий learning rate, и на всех фото один фон. Если ни одна подпись не упоминает диван, диван «объясняется» trigger-токеном.
+    2. **Language drift.** Промпт класса «a dog» захвачен. Вероятные причины: нет prior preservation (или мало картинок класса, или крошечный λ), или trigger-токен слишком близок к «dog».
+
+    **Как я бы это подтвердил:** сгенерировать каждый сохранённый чекпойнт на фиксированном наборе промптов («sks dog on the beach», «sks dog as a watercolour» и простой «a photo of a dog») с фиксированными seed. Построить похожесть объекта (DINO) против следования промпту (CLIP-T) по чекпойнтам. Переобучение видно так: DINO растёт, а CLIP-T падает.
+
+    **Исправления, от дешёвых к дорогим:**
+
+    - взять более ранний чекпойнт или уменьшить силу LoRA на инференсе (0,6–0,8);
+    - переобучить с меньшим числом шагов или меньшим learning rate;
+    - включить prior preservation со 100–1000 картинками класса и λ около 1;
+    - взять более разнообразные фото и описать фон в подписи («on a grey sofa»), чтобы он стал управляемым промптом, а не частью собаки;
+    - взять более редкий trigger-токен.
+gft-overfit.follow_ups:
+  en: ["The opposite happens: the trigger word has no effect. What do you check?", "Two LoRAs together give a person the dog's fur colour. What is going on?"]
+  ru: ["Происходит обратное: trigger word ничего не делает. Что проверите?", "Две LoRA вместе дают человеку цвет шерсти собаки. Что происходит?"]
+
+gft-flux-memory.q: { en: "Can you fine-tune a 12B Flux model on a 24 GB GPU? Estimate the memory for full fine-tuning, LoRA and QLoRA.", ru: "Можно ли дообучить 12B-модель Flux на GPU с 24 GB? Оцените память для полного fine-tuning, LoRA и QLoRA." }
+gft-flux-memory.key_points:
+  en:
+    - "Full fine-tune with Adam: ~16 bytes/param × 12B = 192 GB before activations; no"
+    - "LoRA on a bf16 base: weights alone 12B × 2 = 24 GB; the HF blog measured 26 GB peak; does not fit a 24 GB card"
+    - "QLoRA: NF4 base ≈ 12B × 0.5 = 6 GB; LoRA r = 4 = 4.67M params; measured ~9 GB peak on an RTX 4090"
+    - "Also needed: cache latents and text embeddings (VAE, T5, CLIP off GPU), 8-bit Adam, gradient checkpointing"
+    - "Cost: ~41 min for 700 steps at 512×768; slower than bf16 because of dequantisation"
+  ru:
+    - "Полный fine-tuning с Adam: ~16 байт/параметр × 12B = 192 GB до активаций; нет"
+    - "LoRA на базе bf16: одни веса 12B × 2 = 24 GB; в блоге HF измерили 26 GB пика; на карту 24 GB не влезает"
+    - "QLoRA: база NF4 ≈ 12B × 0,5 = 6 GB; LoRA r = 4 = 4,67M параметров; измерено ~9 GB пика на RTX 4090"
+    - "Ещё нужно: кэш латентов и текстовых embeddings (VAE, T5, CLIP не на GPU), 8-битный Adam, gradient checkpointing"
+    - "Цена: ~41 мин на 700 шагов в 512×768; медленнее bf16 из-за распаковки"
+gft-flux-memory.answer:
+  en: |
+    Yes, with QLoRA and the usual tricks. The arithmetic:
+
+    - **Full fine-tuning.** Mixed-precision Adam needs about 16 bytes per trained parameter: bf16 weight and gradient, an fp32 master copy, two fp32 Adam moments. 12B × 16 = **192 GB** before activations. That is multi-GPU territory with FSDP or ZeRO. (The Hugging Face blog estimates about 120 GB for a bf16 setup; either way, far above 24 GB.)
+    - **LoRA on a bf16 base.** The frozen weights alone are 12B × 2 bytes = **24 GB**. LoRA state is tiny, but activations come on top. The blog measured **26 GB** peak, so it just misses a 24 GB card.
+    - **QLoRA.** Store the frozen transformer in 4-bit NF4: 12B × 0.5 byte ≈ **6 GB**, plus small scale constants. LoRA rank 4 on the attention projections has 4,669,440 parameters; even at 16 bytes each that is about 75 MB. Activations with gradient checkpointing make up the rest. Measured peak: **about 9 GB** on an RTX 4090.
+
+    **What else makes it fit:** cache the VAE latents and the T5/CLIP text embeddings first, so those models never sit on the GPU during training. Use 8-bit AdamW and gradient checkpointing.
+
+    **The price:** dequantising each layer on the fly costs time. The blog's run took about 41 minutes for 700 steps at 512 × 768 with batch 1. On an H100, FP8 training was an alternative: 36.6 GB peak and about 20 minutes.
+  ru: |
+    Да, с QLoRA и обычными трюками. Арифметика:
+
+    - **Полный fine-tuning.** Adam в mixed precision требует около 16 байт на обучаемый параметр: вес и градиент в bf16, мастер-копия в fp32, два момента Adam в fp32. 12B × 16 = **192 GB** до активаций. Это уже несколько GPU с FSDP или ZeRO. (Блог Hugging Face оценивает около 120 GB для варианта в bf16; в любом случае гораздо больше 24 GB.)
+    - **LoRA на базе в bf16.** Одни замороженные веса — 12B × 2 байта = **24 GB**. Состояние LoRA крошечное, но сверху идут активации. В блоге измерили **26 GB** пика, то есть на карту 24 GB чуть не влезает.
+    - **QLoRA.** Храним замороженный трансформер в 4-битном NF4: 12B × 0,5 байта ≈ **6 GB** плюс небольшие константы масштаба. LoRA ранга 4 на проекциях attention — 4 669 440 параметров; даже по 16 байт на каждый это около 75 MB. Остальное — активации с gradient checkpointing. Измеренный пик: **около 9 GB** на RTX 4090.
+
+    **Что ещё помогает уместиться:** сначала закэшировать латенты VAE и текстовые embeddings T5/CLIP, чтобы эти модели не лежали на GPU во время обучения. 8-битный AdamW и gradient checkpointing.
+
+    **Цена:** распаковка каждого слоя на лету стоит времени. В блоге 700 шагов в 512 × 768 с batch 1 заняли около 41 минуты. На H100 альтернативой было обучение в FP8: 36,6 GB пика и около 20 минут.
+gft-flux-memory.follow_ups:
+  en: ["After QLoRA training, do you merge the LoRA into the 4-bit or the bf16 weights? Why does it matter?", "What breaks if you cache latents but still want random crops?"]
+  ru: ["После QLoRA вы вливаете LoRA в 4-битные или в bf16-веса? Почему это важно?", "Что ломается, если латенты закэшированы, а случайные кропы всё ещё нужны?"]
+
+gft-video.q: { en: "A client wants their mascot animated in short clips with a signature camera move. Design the fine-tuning approach.", ru: "Клиент хочет короткие ролики со своим маскотом и фирменным движением камеры. Спроектируйте подход к дообучению." }
+gft-video.key_points:
+  en:
+    - "Split appearance and motion: identity via an image LoRA (or an I2V model with a reference frame), motion via a motion LoRA"
+    - "AnimateDiff route: frozen T2I + its LoRAs + a pretrained motion module; MotionLoRA for the camera move (~50 videos, ~2,000 iters, ~30 MB)"
+    - "Video DiT route (CogVideoX / Wan / HunyuanVideo): LoRA on the DiT; ~25–100 clips; rank 16–64; lr 1e-4–1e-3; 40–80 GB GPUs"
+    - "Data: consistent clips, VLM captions, ID token; train short / low-res first; cache video latents"
+    - "Evaluate identity per frame, temporal consistency, motion match; human review"
+  ru:
+    - "Разделить внешность и движение: внешность — LoRA на картинках (или I2V-модель с опорным кадром), движение — LoRA движения"
+    - "Путь AnimateDiff: замороженная T2I + её LoRA + готовый модуль движения; MotionLoRA для движения камеры (~50 видео, ~2000 итераций, ~30 MB)"
+    - "Путь видео-DiT (CogVideoX / Wan / HunyuanVideo): LoRA на DiT; ~25–100 клипов; ранг 16–64; lr 1e-4–1e-3; GPU на 40–80 GB"
+    - "Данные: однородные клипы, подписи от VLM, ID-токен; сначала коротко и в низком разрешении; кэшировать видео-латенты"
+    - "Оценка: сходство по кадрам, временная согласованность, совпадение движения; просмотр людьми"
+gft-video.answer:
+  en: |
+    **Separate the two things to learn:** what the mascot looks like (appearance) and how the camera moves (motion). They need different data and can be trained separately.
+
+    **Route 1: an image model plus a motion module (AnimateDiff idea).**
+
+    - Train a DreamBooth-LoRA of the mascot on the image base model, from 10–30 varied images.
+    - Use a pretrained AnimateDiff motion module. It is a temporal attention module inserted into the frozen image model and trained on video. It plugs into personalised models of the same base without extra tuning.
+    - Train a **MotionLoRA** for the signature camera move. The paper needed as few as 50 reference videos, about 2,000 iterations, and about 30 MB.
+    - *Cheap and modular, but an older base: lower quality and shorter clips.*
+
+    **Route 2: LoRA on a modern video DiT** (CogVideoX, Wan, HunyuanVideo).
+
+    - Collect 25–100 short clips that show the mascot and the move. Caption them with a VLM, and use an ID token.
+    - LoRA rank 16–64, learning rate $10^{-4}$ to $10^{-3}$, about 1,500–4,000 steps (the CogVideoX notes).
+    - Budget 40–80 GB GPUs: LoRA on CogVideoX-2B used 47 GB at batch 1. Or quantise the frozen base.
+    - If the clips should start from a fixed mascot image, an image-to-video model with a reference frame plus a motion LoRA can replace the appearance LoRA.
+
+    **Make it cheaper:** iterate on few frames and low resolution first, cache the video latents, and only then train the full setting.
+
+    **Evaluate:** identity similarity per frame (DINO or CLIP-I against reference renders), temporal consistency (flicker, identity drift across frames), whether the camera move matches, and human review of a fixed prompt set.
+  ru: |
+    **Разделите две вещи, которые надо выучить:** как выглядит маскот (внешность) и как движется камера (движение). Им нужны разные данные, и их можно обучать отдельно.
+
+    **Путь 1: модель картинок плюс модуль движения (идея AnimateDiff).**
+
+    - Обучить DreamBooth-LoRA маскота на базовой модели картинок по 10–30 разным картинкам.
+    - Взять готовый модуль движения AnimateDiff. Это модуль временного attention: его вставляют в замороженную модель картинок и обучают на видео. Он подключается к персонализированным моделям той же базы без дообучения.
+    - Обучить **MotionLoRA** под фирменное движение камеры. В статье хватало всего 50 видео-образцов, около 2000 итераций и около 30 MB.
+    - *Дёшево и модульно, но база старее: качество ниже, ролики короче.*
+
+    **Путь 2: LoRA на современном видео-DiT** (CogVideoX, Wan, HunyuanVideo).
+
+    - Собрать 25–100 коротких клипов с маскотом и нужным движением. Подписать их через VLM и использовать ID-токен.
+    - LoRA ранга 16–64, learning rate от $10^{-4}$ до $10^{-3}$, примерно 1500–4000 шагов (по заметкам про CogVideoX).
+    - Заложить GPU на 40–80 GB: LoRA на CogVideoX-2B заняла 47 GB при batch 1. Или квантизовать замороженную базу.
+    - Если ролики должны начинаться с заданной картинки маскота, модель image-to-video с опорным кадром плюс LoRA движения может заменить LoRA внешности.
+
+    **Как удешевить:** сначала итерации на малом числе кадров и в низком разрешении, кэш видео-латентов, и только потом полное обучение.
+
+    **Оценка:** сходство внешности по кадрам (DINO или CLIP-I против эталонных рендеров), временная согласованность (мерцание, «уплывание» внешности между кадрами), совпадает ли движение камеры, и просмотр людьми на фиксированном наборе промптов.
+gft-video.follow_ups:
+  en: ["Why is AnimateDiff's motion module zero-initialised?", "The mascot's face changes halfway through the clip. What do you try?"]
+  ru: ["Почему модуль движения AnimateDiff инициализирован нулями?", "Лицо маскота меняется на середине ролика. Что попробуете?"]
+
+gft-pref.q: { en: "You have 100K user preference pairs for your image model. Diffusion-DPO, reward-gradient fine-tuning or SFT on the winners: which and why?", ru: "У вас 100K пар предпочтений пользователей для модели картинок. Diffusion-DPO, дообучение по градиенту награды или SFT на победителях: что и почему?" }
+gft-pref.key_points:
+  en:
+    - "SFT on winners: simple, but throws away the 'B was worse' signal"
+    - "Diffusion-DPO: uses pairs directly; loss on denoising errors vs a frozen reference; β limits drift; SDXL on Pick-a-Pic (851K) beat SDXL+refiner in human eval"
+    - "Reward gradients (DRaFT, ReFL): need a differentiable reward model; strong optimisation, high reward-hacking risk; DRaFT-K truncates backprop"
+    - "RL (DDPO): any reward, even non-differentiable; sample-inefficient"
+    - "Guard against reward hacking: reference/KL term, early stop, multiple rewards, human eval, diversity metric"
+  ru:
+    - "SFT на победителях: просто, но выбрасывает сигнал «B хуже»"
+    - "Diffusion-DPO: использует пары напрямую; loss на ошибках денойзинга против замороженного референса; β ограничивает уход; SDXL на Pick-a-Pic (851K) обошла SDXL+refiner в оценке людьми"
+    - "Градиент награды (DRaFT, ReFL): нужна дифференцируемая модель награды; сильная оптимизация, высокий риск взлома награды; DRaFT-K обрезает backprop"
+    - "RL (DDPO): любая награда, даже недифференцируемая; неэффективно по выборкам"
+    - "Защита от взлома награды: референс/KL, ранняя остановка, несколько наград, оценка людьми, метрика разнообразия"
+gft-pref.answer:
+  en: |
+    With real preference pairs, I would start with **Diffusion-DPO**, usually as a LoRA.
+
+    - **SFT on the winners** is the simplest. But it ignores the information that B was worse, and it pulls the model towards the average of the winners.
+    - **Diffusion-DPO** uses the pairs directly, with no separate reward model. A diffusion model has no exact likelihood, so the loss uses denoising errors: noise both images at the same step; the model should cut its error on the winner more than on the loser, measured against a frozen reference. $\beta$ controls how far it may drift. The paper tuned the SDXL-1.0 base on Pick-a-Pic (851K pairs) and beat the larger base + refiner pipeline in human evaluation. It is offline and stable, and the reference term limits reward hacking.
+    - **Reward-gradient methods** need a differentiable reward model, which I would first have to train on the 100K pairs. DRaFT backpropagates the reward through the sampling chain (DRaFT-K: only the last K steps, cheaper); ReFL tunes against ImageReward. They optimise very fast but **hack the reward easily**: oversaturated colours, one composition everywhere.
+    - **RL (DDPO)** handles non-differentiable rewards (a VLM judge, a detector). It needs many samples, so it is best when the reward cannot be differentiated.
+
+    **Whatever I pick:** keep a held-out human side-by-side evaluation, track diversity, early-stop on it, and compare against the base model on the same prompts and seeds.
+  ru: |
+    С настоящими парами предпочтений я бы начал с **Diffusion-DPO**, обычно в виде LoRA.
+
+    - **SFT на победителях** — самое простое. Но он игнорирует информацию, что B хуже, и тянет модель к «среднему» победителей.
+    - **Diffusion-DPO** использует пары напрямую, без отдельной модели награды. У диффузионной модели нет точного правдоподобия, поэтому loss использует ошибки денойзинга: зашумляем обе картинки на одном шаге; модель должна уменьшить ошибку на победителе сильнее, чем на проигравшем, по сравнению с замороженным референсом. $\beta$ задаёт, насколько далеко можно уйти. В статье дообучили базовую SDXL-1.0 на Pick-a-Pic (851K пар) и обошли более крупный конвейер base + refiner в оценке людьми. Метод офлайновый и стабильный, а референсный член ограничивает взлом награды.
+    - **Методам с градиентом награды** нужна дифференцируемая модель награды, её сначала пришлось бы обучить на этих 100K пар. DRaFT прогоняет градиент награды через цепочку генерации (DRaFT-K — только последние K шагов, дешевле); ReFL дообучает против ImageReward. Они оптимизируют очень быстро, но **легко взламывают награду**: перенасыщенные цвета, одна композиция везде.
+    - **RL (DDPO)** работает с недифференцируемыми наградами (судья-VLM, детектор). Ему нужно много генераций, поэтому он хорош, когда награду нельзя продифференцировать.
+
+    **Что бы ни выбрал:** держать отложенную попарную оценку людьми, следить за разнообразием, останавливаться по ней и сравнивать с базовой моделью на тех же промптах и seed.
+gft-pref.follow_ups:
+  en: ["Why can't you compute DPO's log-probability ratio exactly for a diffusion model?", "Your aesthetic score went up 20% but users complain. What happened?"]
+  ru: ["Почему для диффузионной модели нельзя точно посчитать отношение log-вероятностей из DPO?", "Оценка эстетики выросла на 20%, а пользователи жалуются. Что случилось?"]
+
+# ---------------- Lead ----------------
+gft-avatars.q: { en: "Design an 'AI avatars of yourself' feature for 1M users: from photo upload to serving.", ru: "Спроектируйте функцию «AI-аватары с вами» для 1M пользователей: от загрузки фото до сервинга." }
+gft-avatars.key_points:
+  en:
+    - "Two tiers: instant zero-shot (IP-Adapter / face-ID encoder) and trained per-user LoRA (premium, async)"
+    - "Pipeline: upload → checks (one face, quality, consent/liveness, minors, NSFW) → captions → buckets → train → auto-eval → publish → delete photos"
+    - "Storage: Flux rank-16 attention LoRA ≈ 37 MB → ~37 TB for 1M; full copies would be petabytes"
+    - "Serving: one base per GPU, LRU adapter cache (GPU → RAM → SSD → object store), hot-swap with torch.compile, batch by adapter"
+    - "Safety: consent, likeness abuse, watermark/C2PA, base licence (FLUX.1 dev is non-commercial)"
+  ru:
+    - "Два уровня: мгновенный zero-shot (IP-Adapter / энкодер лица) и обученная LoRA на пользователя (премиум, асинхронно)"
+    - "Конвейер: загрузка → проверки (одно лицо, качество, согласие/живость, дети, NSFW) → подписи → бакеты → обучение → автооценка → публикация → удаление фото"
+    - "Хранение: LoRA ранга 16 на attention Flux ≈ 37 MB → ~37 TB на 1M; полные копии — петабайты"
+    - "Сервинг: одна база на GPU, LRU-кэш адаптеров (GPU → RAM → SSD → объектное хранилище), hot-swap с torch.compile, batch по адаптеру"
+    - "Безопасность: согласие, злоупотребление внешностью, водяной знак/C2PA, лицензия базы (FLUX.1 dev некоммерческая)"
+gft-avatars.answer:
+  en: |
+    **Requirements first:** good likeness, results in minutes, a cost per user below what they pay, and no abuse of other people's faces.
+
+    **Two tiers.**
+
+    - *Instant tier:* a zero-shot identity adapter (IP-Adapter or a face-ID variant). No training, results in seconds, weaker likeness.
+    - *Trained tier:* a per-user DreamBooth-LoRA on a strong base, trained as an async job.
+
+    **Pipeline for the trained tier.**
+
+    1. Upload 10–20 photos.
+    2. Checks: exactly one consistent face, sharpness, no minors, no NSFW, and consent through a live-selfie match.
+    3. Auto-captions and aspect-ratio bucketing.
+    4. Train a LoRA from a tested preset (cached latents, fixed steps), with a few checkpoints.
+    5. Auto-evaluation: face-embedding similarity above a threshold, a drift check on the class prompt; pick the best checkpoint.
+    6. Publish the adapter; delete the raw photos per policy.
+
+    **Numbers.** A Flux LoRA, rank 16 on the attention projections: 1,167,360 × 16 ≈ 18.7M parameters ≈ 37 MB in bf16. For 1M users that is 37 TB, fine for object storage. Full fine-tune copies would be petabytes.
+
+    **Serving.**
+
+    - One base model per GPU, `torch.compile`d, with LoRA hot-swapping (all adapters target the same layers; set `target_rank` to the largest rank).
+    - An LRU cache of adapters: GPU → CPU RAM → local SSD → object storage.
+    - Batch requests by user; generation is usually 4–8 images per request anyway.
+    - A speed LoRA or a distilled base to cut the cost per image.
+
+    **Risks:** licence (FLUX.1 [dev] weights are non-commercial, so pick a base with a commercial licence or buy one), watermarking and C2PA on outputs, abuse reporting, and regional rules on biometric data.
+  ru: |
+    **Сначала требования:** хорошее сходство, результат за минуты, стоимость на пользователя ниже, чем он платит, и никаких злоупотреблений чужими лицами.
+
+    **Два уровня.**
+
+    - *Мгновенный уровень:* zero-shot адаптер внешности (IP-Adapter или вариант для лиц). Без обучения, результат за секунды, сходство слабее.
+    - *Обученный уровень:* DreamBooth-LoRA на пользователя на сильной базе, обучается асинхронной задачей.
+
+    **Конвейер для обученного уровня.**
+
+    1. Загрузка 10–20 фото.
+    2. Проверки: ровно одно и то же лицо, резкость, нет детей, нет NSFW, согласие через сверку с живым селфи.
+    3. Автоподписи и бакеты по соотношению сторон.
+    4. Обучение LoRA по проверенному пресету (закэшированные латенты, фиксированное число шагов) с несколькими чекпойнтами.
+    5. Автооценка: сходство embeddings лица выше порога, проверка дрейфа на промпте класса; выбор лучшего чекпойнта.
+    6. Публикация адаптера; удаление исходных фото по политике.
+
+    **Цифры.** LoRA для Flux, ранг 16 на проекциях attention: 1 167 360 × 16 ≈ 18,7M параметров ≈ 37 MB в bf16. Для 1M пользователей это 37 TB — нормально для объектного хранилища. Копии полного fine-tune заняли бы петабайты.
+
+    **Сервинг.**
+
+    - Одна базовая модель на GPU, скомпилированная через `torch.compile`, с hot-swap LoRA (все адаптеры затрагивают одни и те же слои; `target_rank` = наибольший ранг).
+    - LRU-кэш адаптеров: GPU → RAM → локальный SSD → объектное хранилище.
+    - Batch собирается по пользователю; запрос обычно и так просит 4–8 картинок.
+    - LoRA скорости или дистиллированная база, чтобы снизить стоимость картинки.
+
+    **Риски:** лицензия (веса FLUX.1 [dev] некоммерческие, значит, берём базу с коммерческой лицензией или покупаем её), водяные знаки и C2PA на результатах, жалобы на злоупотребления и местные правила о биометрических данных.
+gft-avatars.follow_ups:
+  en: ["Training queues spike 10× after a marketing push. What do you do?", "How do you stop someone uploading a celebrity's photos?"]
+  ru: ["После маркетинговой акции очередь на обучение выросла в 10 раз. Что делаете?", "Как не дать загрузить фото знаменитости?"]
+
+gft-eval.q: { en: "How do you evaluate a personalisation feature before launch, and what are the limits of DINO and CLIP scores?", ru: "Как оценить функцию персонализации до запуска и в чём ограничения метрик DINO и CLIP?" }
+gft-eval.key_points:
+  en:
+    - "Three axes: subject fidelity, prompt adherence, diversity / no drift"
+    - "Fidelity: DINO (preferred in DreamBooth) and CLIP-I; faces: face-recognition embeddings"
+    - "Adherence: CLIP-T; weak at counting, spatial relations, attribute binding"
+    - "DINO correlates with humans at only 0.32 (CLIP-I 0.27): proxies, not truth"
+    - "Fixed prompt set + seeds; class-prompt drift check; DINO vs CLIP-T over checkpoints; human side-by-side; online metrics"
+  ru:
+    - "Три оси: похожесть объекта, следование промпту, разнообразие / отсутствие дрейфа"
+    - "Похожесть: DINO (предпочтение в DreamBooth) и CLIP-I; для лиц — embeddings распознавания лиц"
+    - "Следование: CLIP-T; плох в счёте, расположении, привязке признаков"
+    - "DINO коррелирует с людьми всего на 0,32 (CLIP-I 0,27): это заменители, а не истина"
+    - "Фиксированные промпты + seed; проверка дрейфа на промпте класса; DINO против CLIP-T по чекпойнтам; попарное сравнение людьми; онлайн-метрики"
+gft-eval.answer:
+  en: |
+    **What to measure.** Three things that pull against each other: does it look like the subject, does it follow the prompt, and is it still varied without leaking into the class.
+
+    **Offline set.** 20–50 prompts with fixed seeds: contexts, styles, accessories, actions, and the plain class prompt. Run it for 20–50 test subjects that were never used for tuning the recipe.
+
+    - **Subject fidelity:** DINO (ViT-S/16) cosine between generated and real images. The DreamBooth paper prefers it to CLIP-I because CLIP is trained to ignore differences inside a class. For faces, use face-recognition embedding similarity.
+    - **Prompt adherence:** CLIP-T, the cosine between prompt and image.
+    - **Drift and diversity:** the plain class prompt must not produce the subject; the pairwise distance between samples of one prompt must not collapse.
+    - **Trade-off curve:** plot DINO against CLIP-T over checkpoints and recipes. Overfitting moves right on DINO and down on CLIP-T.
+
+    **Limits.** These are weak proxies. In the DreamBooth paper DINO correlated with human judgement at 0.32, and CLIP-I at 0.27. CLIP-T is bad at counting, spatial relations ("left of") and attribute binding ("red hat, blue shirt"), and it rewards prompt words pasted into the image. Preference models (PickScore, ImageReward, HPS) can be gamed, especially if you also trained on them.
+
+    **So the launch gate is human:** blind side-by-side comparisons against the current version, with raters who know the subject (or the users themselves). After launch, track regeneration rate, saves or downloads, and "doesn't look like me" reports.
+  ru: |
+    **Что мерить.** Три вещи, которые тянут в разные стороны: похоже ли на объект, следует ли промпту, и остаётся ли разнообразным, не протекая в класс.
+
+    **Офлайн-набор.** 20–50 промптов с фиксированными seed: контексты, стили, аксессуары, действия и простой промпт класса. Прогоняем на 20–50 тестовых объектах, которые не использовались для подбора рецепта.
+
+    - **Похожесть объекта:** косинус DINO (ViT-S/16) между сгенерированными и настоящими картинками. В статье DreamBooth его предпочитают CLIP-I, потому что CLIP обучен не замечать различий внутри класса. Для лиц — сходство embeddings распознавания лиц.
+    - **Следование промпту:** CLIP-T, косинус между промптом и картинкой.
+    - **Дрейф и разнообразие:** простой промпт класса не должен выдавать объект; попарное расстояние между генерациями одного промпта не должно схлопываться.
+    - **Кривая компромисса:** DINO против CLIP-T по чекпойнтам и рецептам. Переобучение сдвигает точку вправо по DINO и вниз по CLIP-T.
+
+    **Ограничения.** Это слабые заменители. В статье DreamBooth DINO коррелировал с оценками людей на 0,32, а CLIP-I — на 0,27. CLIP-T плохо считает, плохо понимает расположение («слева от») и привязку признаков («красная шапка, синяя рубашка») и поощряет слова промпта, вписанные прямо в картинку. Модели предпочтений (PickScore, ImageReward, HPS) можно обмануть, особенно если вы на них же обучали.
+
+    **Поэтому решение о запуске принимают люди:** слепое попарное сравнение с текущей версией, оценщики, которые знают объект (или сами пользователи). После запуска следим за долей перегенераций, сохранениями или скачиваниями и жалобами «не похоже на меня».
+gft-eval.follow_ups:
+  en: ["DINO went up and users are less happy. Name two possible reasons.", "How many human ratings do you need to detect a 5-point preference difference?"]
+  ru: ["DINO вырос, а пользователи довольны меньше. Назовите две возможные причины.", "Сколько оценок людей нужно, чтобы заметить разницу предпочтений в 5 пунктов?"]
+
+gft-cost.q: { en: "Estimate the monthly cost of per-user LoRA training and storage for 100K new users per month.", ru: "Оцените месячную стоимость обучения и хранения LoRA для 100K новых пользователей в месяц." }
+gft-cost.key_points:
+  en:
+    - "State assumptions: GPU-minutes per LoRA, GPU price, adapter size, retention"
+    - "Training: 100K × 0.5 GPU-h × \\$2/h = \\$100K/month (assumed numbers)"
+    - "Utilisation: real GPU-hours ≈ 50K / 0.7 ≈ 71K; 71K / 720 h ≈ 100 GPUs busy all month"
+    - "Storage: 37 MB × 100K = 3.7 TB/month, cheap compared with training"
+    - "Levers: fewer steps, smaller base or resolution, QLoRA on cheaper GPUs, zero-shot tier first, train only paying users"
+  ru:
+    - "Назвать допущения: GPU-минуты на LoRA, цена GPU, размер адаптера, срок хранения"
+    - "Обучение: 100K × 0,5 GPU-ч × \\$2/ч = \\$100K в месяц (допущения)"
+    - "Загрузка: реальные GPU-часы ≈ 50K / 0,7 ≈ 71K; 71K / 720 ч ≈ 100 GPU заняты весь месяц"
+    - "Хранение: 37 MB × 100K = 3,7 TB в месяц, дёшево по сравнению с обучением"
+    - "Рычаги: меньше шагов, меньшая база или разрешение, QLoRA на дешёвых GPU, сначала zero-shot уровень, обучать только платящих"
+gft-cost.answer:
+  en: |
+    **Assumptions** (say them out loud; replace them with real quotes):
+
+    - one LoRA takes 30 GPU-minutes on a 24–80 GB GPU (for scale: the Hugging Face Flux QLoRA run took about 41 minutes for 700 steps on an RTX 4090);
+    - a GPU costs \$2 per hour;
+    - an adapter is 37 MB (Flux, rank 16, attention only).
+
+    **Training.** 100,000 × 0.5 GPU-hours = 50,000 GPU-hours. × \$2 = **\$100,000 per month**, or \$1 per user. Queues are never full. At 70% utilisation you need 50,000 / 0.7 ≈ 71,000 GPU-hours. A month has 720 hours, so that is about 100 GPUs busy all month. Peaks after a launch need more.
+
+    **Storage.** 37 MB × 100,000 = 3.7 TB per month. At typical object-storage prices that is tens of dollars, negligible next to training. (Full DreamBooth copies of even SD 1.5 would be 170 TB per month.)
+
+    **Sanity check:** if a user pays \$5–10 for an avatar pack, \$1 of training plus inference leaves a margin. If the feature is free, it does not.
+
+    **Levers, biggest first:**
+
+    - offer the zero-shot tier to everyone, and train only for paying users;
+    - cut steps with a tested preset and an early auto-stop;
+    - use a smaller or distilled base, or a lower resolution;
+    - use QLoRA so cheaper 24 GB GPUs or spot instances can do the job;
+    - pack several users' training jobs onto one large GPU.
+  ru: |
+    **Допущения** (проговорите их вслух; замените реальными ценами):
+
+    - одна LoRA занимает 30 GPU-минут на GPU с 24–80 GB (для масштаба: в блоге Hugging Face QLoRA для Flux заняла около 41 минуты на 700 шагов на RTX 4090);
+    - GPU стоит \$2 в час;
+    - адаптер весит 37 MB (Flux, ранг 16, только attention).
+
+    **Обучение.** 100 000 × 0,5 GPU-часа = 50 000 GPU-часов. × \$2 = **\$100 000 в месяц**, или \$1 на пользователя. Очереди никогда не заполнены целиком. При загрузке 70% нужно 50 000 / 0,7 ≈ 71 000 GPU-часов. В месяце 720 часов, значит, около 100 GPU заняты весь месяц. Пикам после запуска нужно больше.
+
+    **Хранение.** 37 MB × 100 000 = 3,7 TB в месяц. По типичным ценам объектного хранилища это десятки долларов, ничто по сравнению с обучением. (Полные копии DreamBooth даже для SD 1.5 заняли бы 170 TB в месяц.)
+
+    **Проверка на здравый смысл:** если пользователь платит \$5–10 за пакет аватаров, \$1 на обучение плюс инференс оставляет маржу. Если функция бесплатная — нет.
+
+    **Рычаги, от самых сильных:**
+
+    - zero-shot уровень всем, а обучение — только платящим;
+    - меньше шагов за счёт проверенного пресета и ранней автоостановки;
+    - меньшая или дистиллированная база или меньшее разрешение;
+    - QLoRA, чтобы работа шла на более дешёвых GPU с 24 GB или spot-инстансах;
+    - несколько задач обучения разных пользователей на одной большой GPU.
+gft-cost.follow_ups:
+  en: ["What does inference cost per avatar pack add to this?", "When would renting a hosted fine-tuning API be cheaper?"]
+  ru: ["Сколько к этому добавит инференс на один пакет аватаров?", "Когда аренда hosted API для fine-tuning выйдет дешевле?"]
+
+gft-build-buy.q: { en: "Should a startup build its own fine-tuning stack on open weights, or use a hosted image-generation API with fine-tuning?", ru: "Стартапу строить свой стек дообучения на открытых весах или взять hosted API генерации картинок с fine-tuning?" }
+gft-build-buy.key_points:
+  en:
+    - "Axes: volume and unit cost, time to market, control and quality ceiling, data privacy, licences, team"
+    - "API: fast start, no GPUs/MLOps; per-call pricing; limited models and knobs; faces leave your cloud"
+    - "Build: cheapest at scale, any base/method, custom serving (hot-swap); needs GPU + MLOps team"
+    - "Licences: FLUX.1 [dev] non-commercial weights; SD 3.5 community licence < \\$1M revenue; check before building"
+    - "Plan: start on API with your own data pipeline + eval set; move hot paths in-house when volume justifies"
+  ru:
+    - "Оси: объём и стоимость единицы, скорость выхода, контроль и потолок качества, приватность данных, лицензии, команда"
+    - "API: быстрый старт, без GPU/MLOps; оплата за вызов; ограниченные модели и настройки; лица уходят из вашего облака"
+    - "Своё: дешевле всего в масштабе, любая база/метод, свой сервинг (hot-swap); нужна команда GPU + MLOps"
+    - "Лицензии: веса FLUX.1 [dev] некоммерческие; SD 3.5 — community licence при выручке < \\$1M; проверить до старта"
+    - "План: начать на API со своим конвейером данных и набором для оценки; переносить горячие пути к себе, когда объём оправдывает"
+gft-build-buy.answer:
+  en: |
+    **It depends on volume, control and data.** Here is how I would decide.
+
+    **Hosted API** (several providers train a LoRA on a modern base from a handful of images, for a few dollars per run):
+
+    - *Pros:* live in days; no GPU fleet, no on-call; the provider handles base-model upgrades.
+    - *Cons:* per-call price that does not fall much with scale; only the models and knobs they expose; customer face photos leave your cloud (privacy and contracts); lock-in.
+
+    **Own stack on open weights:**
+
+    - *Pros:* the lowest unit cost at high volume; any base model and method (DreamBooth-LoRA, ControlNet, DPO); custom serving such as hot-swapping thousands of adapters; data stays inside.
+    - *Cons:* you need GPU capacity and people who can run training and serving. Licences become your problem: FLUX.1 [dev] weights are non-commercial; SD 3.5's community licence is free only under \$1M annual revenue; SD 1.5 and SDXL use OpenRAIL licences with use restrictions.
+
+    **My plan for a startup:**
+
+    1. Launch on an API to learn what users want.
+    2. From day one, own the parts that carry over: the data pipeline (consent, checks, captions) and the evaluation set with human ratings.
+    3. When monthly API spend is above the cost of a few GPUs plus an engineer, or a privacy contract demands it, move training (the biggest, most predictable cost) in-house first, then serving.
+    4. Use the evaluation set to prove the in-house model is at least as good before switching.
+  ru: |
+    **Зависит от объёма, контроля и данных.** Вот как я бы решал.
+
+    **Hosted API** (несколько провайдеров обучают LoRA на современной базе по горстке картинок за несколько долларов за запуск):
+
+    - *Плюсы:* запуск за дни; ни парка GPU, ни дежурств; обновления базовой модели — на провайдере.
+    - *Минусы:* цена за вызов почти не падает с масштабом; только те модели и настройки, что они дают; фото лиц клиентов уходят из вашего облака (приватность и договоры); привязка к поставщику.
+
+    **Свой стек на открытых весах:**
+
+    - *Плюсы:* самая низкая стоимость единицы при большом объёме; любая базовая модель и метод (DreamBooth-LoRA, ControlNet, DPO); свой сервинг, например смена тысяч адаптеров на лету; данные остаются внутри.
+    - *Минусы:* нужны мощности GPU и люди, которые умеют вести обучение и сервинг. Лицензии становятся вашей проблемой: веса FLUX.1 [dev] некоммерческие; community licence SD 3.5 бесплатна только при годовой выручке меньше \$1M; у SD 1.5 и SDXL лицензии OpenRAIL с ограничениями по применению.
+
+    **Мой план для стартапа:**
+
+    1. Запуститься на API, чтобы понять, что нужно пользователям.
+    2. С первого дня держать у себя то, что переносится: конвейер данных (согласие, проверки, подписи) и набор для оценки с оценками людей.
+    3. Когда месячные траты на API превысят стоимость нескольких GPU плюс инженера или этого потребует договор о приватности, сначала перенести к себе обучение (самая большая и предсказуемая статья), потом сервинг.
+    4. Перед переключением доказать на наборе для оценки, что своя модель не хуже.
+gft-build-buy.follow_ups:
+  en: ["A big client demands that no photo leaves their region. What changes?", "The API provider changes its base model and your users' style shifts. How do you protect against this?"]
+  ru: ["Крупный клиент требует, чтобы фото не покидали его регион. Что меняется?", "Провайдер API сменил базовую модель, и стиль у пользователей поплыл. Как от этого защититься?"]
