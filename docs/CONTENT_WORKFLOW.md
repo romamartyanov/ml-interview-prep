@@ -46,7 +46,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 
 | # | slug | track/order | q prefix | drill | status |
 |---|---|---|---|---|---|
-| 1 | optimizers | core/30 | opt- | optimizers-numpy | writing |
+| 1 | optimizers | core/30 | opt- | optimizers-numpy | merged, fact-check running |
 | 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | queued |
 | 3 | object-detection | cv/25 | det- | anchors-numpy | queued |
 | 4 | distributed-training | llm/70 | dist- | (optional) | queued |
