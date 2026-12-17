@@ -42,6 +42,20 @@ This is the required process for every new topic (concept page, system-design ca
 
 Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to keep adding interview-useful topics of my choice, **one agent at a time**, each through this workflow (fact-check before publishing). Keep the crash course in mind: new topics may get a crash-course entry (`src/i18n/crash.yaml` + `ORDER` in `src/pages/[lang]/crash.astro`).
 
+**Batch 4 queue (my choice, owner approved "topics useful in interviews"), one agent at a time, fact-check in pairs, publish after each fact-check:**
+
+| # | slug | track/order | q prefix | drill | status |
+|---|---|---|---|---|---|
+| 1 | optimizers | core/30 | opt- | optimizers-numpy | writing |
+| 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | queued |
+| 3 | object-detection | cv/25 | det- | anchors-numpy | queued |
+| 4 | distributed-training | llm/70 | dist- | (optional) | queued |
+| 5 | moe | llm/55 | moe- | moe-router-numpy | queued |
+| 6 | vector-search | llm/80 | vs- | ann-numpy | queued |
+| 7 | metrics | core/40 | met- | metrics-numpy | queued |
+| 8 | segmentation | cv/35 | seg- | (optional) | queued |
+| 9 | tokenization | llm/5 | tok- | bpe-numpy | queued |
+
 **For the fact-check: writers' "unsure" lists**
 - quantization: Blackwell FP6 at the FP8 rate; MI300 E4M3FNUZ max 240 (derived); H100 ~1,000/2,000 TFLOPS (datasheet 989/1,979); L40S 733 TFLOPS FP8 dense; NVFP4 10 PF (B200 SKUs ~9 PF) / Ultra 15 PF; B200 ~180 GB usable; LLM.int8 threshold 6 and "above ~6B"; vLLM `quantization="fp8"`, `kv_cache_dtype="fp8"`; Marlin, QuaRot/SpinQuant, QuIP#, llm-compressor, imatrix named from memory; "weight-only INT4 often 2–3×", "4 bits hurts 1–3B models more"; Hopper has no INT4 tensor cores; RTX 40 FP8.
 - transformer: Llama 2 7B ~184k A100 GPU-hours and ~40% MFU; H100 ~1,000 TFLOPS BF16, "typical" MFU 30–50%; PI "32k with ~1,000 steps", YaRN/NTK claims; Llama 3 RoPE base 500,000; tuned post-norm slightly better, DeepNorm; PaLM no biases for stability, z-loss, skipping batches at spikes; QK-norm in ViT-22B; ALiBi in BLOOM/MPT, Jamba hybrid, SSMs weaker at copying; Mixtral 46.7B/12.9B, DeepSeek-V3 671B/37B; Gemma 3 5 local (1,024) per global, Mistral 7B window 4,096; Chinchilla ~20 tokens/param, Llama 3 8B >15T tokens; "3B-class" shape and phone ~50 GB/s; early vs late layers claim; PyTorch `nn.TransformerEncoderLayer` defaults; "over 80%" attention share at 128k (calc gives 84%).
