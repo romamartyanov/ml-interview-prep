@@ -574,7 +574,7 @@ tuning.body:
     - Wilson et al. (2017) found that adaptive methods (Adam, RMSProp) reached lower training loss but sometimes **generalised worse** than well-tuned SGD on image classification.
     - Part of that gap was the L2-vs-decay problem. AdamW with tuned weight decay closes much of it.
     - **In practice:** SGD with momentum 0.9 and a step or cosine schedule is still a standard, strong recipe for ResNet-style CNN classification. Modern vision transformers and even ConvNeXt are trained with AdamW.
-    - **Transformers need Adam-style optimizers.** SGD trains them much worse. One explanation (Zhang et al., 2020): their gradient noise is heavy-tailed, and different blocks (embeddings, attention, MLP) have very different gradient scales. A per-weight step size handles both.
+    - **Transformers need Adam-style optimizers.** SGD trains them much worse. Two explanations: their gradient noise is heavy-tailed (Zhang et al., 2020), and different blocks (embeddings, attention, MLP) have very different curvature and gradient scales, so one global LR cannot suit all of them (Zhang et al., 2024, "Why Transformers Need Adam"). A per-weight step size handles both.
 
     **Mixed precision and the optimizer.** In a bf16 or fp16 run:
 
@@ -599,7 +599,7 @@ tuning.body:
     - Wilson et al. (2017) обнаружили, что адаптивные методы (Adam, RMSProp) достигали меньшего лосса на обучении, но иногда **обобщали хуже**, чем хорошо настроенный SGD, на классификации картинок.
     - Часть этого разрыва объяснялась проблемой L2 vs decay. AdamW с настроенным weight decay закрывает его в значительной мере.
     - **На практике:** SGD с momentum 0.9 и ступенчатым или косинусным расписанием — по-прежнему стандартный сильный рецепт для классификации CNN в стиле ResNet. Современные визуальные трансформеры и даже ConvNeXt обучают с AdamW.
-    - **Трансформерам нужны оптимизаторы в стиле Adam.** SGD обучает их намного хуже. Одно из объяснений (Zhang et al., 2020): у них шум градиента с тяжёлыми хвостами (heavy-tailed), а у разных блоков (embedding, attention, MLP) очень разный масштаб градиентов. Свой шаг для каждого веса справляется и с тем, и с другим.
+    - **Трансформерам нужны оптимизаторы в стиле Adam.** SGD обучает их намного хуже. Два объяснения: у них шум градиента с тяжёлыми хвостами (heavy-tailed; Zhang et al., 2020), а у разных блоков (embedding, attention, MLP) очень разные кривизна и масштаб градиентов, и один общий LR не подходит им всем (Zhang et al., 2024, «Why Transformers Need Adam»). Свой шаг для каждого веса справляется и с тем, и с другим.
 
     **Mixed precision и оптимизатор.** В запуске с bf16 или fp16:
 
@@ -690,7 +690,7 @@ plan.body:
     - **The idea in plain words:** change how the initialisation and the per-layer LRs scale with width. Then each layer's update changes its activations by about the same amount, whatever the width. For Adam, roughly: the LR of hidden weight matrices shrinks like $1/\text{width}$, and the output layer is scaled down as width grows.
     - **The payoff:** the best LR, init scale and similar hyperparameters stay about the same as width grows. You tune a small proxy model and copy the values (*μTransfer*). The paper tuned a 40M model and transferred it to a 6.7B GPT-3-style model. It beat the published 6.7B GPT-3 numbers, with tuning cost about 7% of one pretraining run.
     - **Caveats:**
-      - It transfers across **width**. Depth, batch size, training length and regularisation need their own rules or checks.
+      - The theory covers **width**. The paper also saw transfer across depth, batch size, training length and sequence length, but only empirically, on transformers, so check these. Regularisation (dropout, weight decay) does not transfer: tune it at the target scale.
       - It is easy to implement wrongly. Verify it with a "coordinate check": activation sizes after a few steps should not change with width.
   ru: |
     Почему это важно: на уровне Lead вопрос не «что такое Adam», а «что бы вы запустили, как подобрать числа, не спалив бюджет, и что меняется, когда меняется кластер».
@@ -722,7 +722,7 @@ plan.body:
     - **Идея простыми словами:** изменить то, как инициализация и LR каждого слоя масштабируются с шириной. Тогда шаг каждого слоя меняет его активации примерно на одну и ту же величину при любой ширине. Для Adam примерно так: LR скрытых матриц уменьшается как $1/\text{width}$, а выходной слой с ростом ширины масштабируется вниз.
     - **Выигрыш:** лучший LR, масштаб инициализации и похожие гиперпараметры почти не меняются с ростом ширины. Вы настраиваете маленькую модель-заместителя (proxy) и копируете значения (*μTransfer*). В статье настроили модель на 40M и перенесли на модель в стиле GPT-3 размером 6.7B. Она превзошла опубликованные результаты GPT-3 6.7B, а настройка стоила около 7% от одной претренировки.
     - **Оговорки:**
-      - Перенос работает по **ширине**. Для глубины, размера батча, длины обучения и регуляризации нужны свои правила или проверки.
+      - Теория покрывает **ширину**. В статье перенос сработал и по глубине, размеру батча, длине обучения и длине последовательности, но только эмпирически, на трансформерах, так что это стоит проверять. Регуляризация (dropout, weight decay) не переносится: её настраивают на целевом масштабе.
       - Его легко реализовать неправильно. Проверяйте «coordinate check»: размеры активаций после нескольких шагов не должны меняться с шириной.
 
 h.monitor: { en: "Monitoring and recovering a long run", ru: "Мониторинг и восстановление долгого обучения" }
