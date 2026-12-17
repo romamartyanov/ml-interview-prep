@@ -83,7 +83,7 @@ formats.body:
     Points to remember:
 
     - **BF16 vs FP16.** BF16 keeps FP32's 8 exponent bits, so it has the same range and gradients do not overflow. It has fewer mantissa bits than FP16, so it is *less* precise. That is why BF16 replaced FP16 for training: range matters more than precision there.
-    - **The two FP8 formats.** E4M3 has more precision and a max of 448. E5M2 has more range (max 57,344). E4M3 in the OCP and NVIDIA version has no infinity. It uses the all-ones exponent for numbers and keeps only one NaN code, which is how it reaches 448.
+    - **The two FP8 formats.** E4M3 has more precision and a max of 448. E5M2 has more range (max 57,344). E4M3 in the OCP and NVIDIA version has no infinity. It uses the all-ones exponent for numbers and keeps only the all-ones mantissa (S.1111.111) as NaN, which is how it reaches 448.
     - **FP4 has only 8 magnitudes:** 0, 0.5, 1, 1.5, 2, 3, 4, 6. On its own it is useless. It works only with a scale shared by a small block of values (see the GPU section).
     - **Floats have relative error, integers have absolute error.** A float's step grows with the number, so small and large values both get about the same *relative* precision. An integer grid has the same step everywhere, so small values lose the most.
   ru: |
@@ -126,7 +126,7 @@ formats.body:
     Что запомнить:
 
     - **BF16 против FP16.** BF16 сохраняет 8 бит экспоненты от FP32, поэтому диапазон тот же, и градиенты не переполняются. Бит мантиссы у него меньше, чем у FP16, значит, он *менее* точный. Поэтому для обучения BF16 вытеснил FP16: там диапазон важнее точности.
-    - **Два формата FP8.** У E4M3 больше точность и максимум 448. У E5M2 больше диапазон (максимум 57 344). В версии OCP и NVIDIA у E4M3 нет бесконечности. Экспонента из одних единиц тоже хранит числа, а под NaN оставлен один код. Так и получается максимум 448.
+    - **Два формата FP8.** У E4M3 больше точность и максимум 448. У E5M2 больше диапазон (максимум 57 344). В версии OCP и NVIDIA у E4M3 нет бесконечности. Экспонента из одних единиц тоже хранит числа, а под NaN оставлена только мантисса из одних единиц (S.1111.111). Так и получается максимум 448.
     - **У FP4 всего 8 значений по модулю:** 0; 0,5; 1; 1,5; 2; 3; 4; 6. Сам по себе он бесполезен. Работает только с масштабом, общим для небольшого блока значений (см. раздел про GPU).
     - **У float ошибка относительная, у целых — абсолютная.** Шаг float растёт вместе с числом, поэтому маленькие и большие значения получают примерно одинаковую *относительную* точность. У целочисленной сетки шаг везде одинаковый, поэтому больше всего теряют маленькие значения.
 
@@ -184,7 +184,7 @@ quant.body:
 
     In words: divide by the scale, round to the nearest integer, shift by the zero point, and cut off anything outside the integer range. That gives the stored integer $q$. To use the weight, multiply back: $\hat{x}$ is the *dequantized* value. The difference $x - \hat{x}$ is the quantization error. Inside the range it is at most $s/2$, half a grid step.
 
-    **Symmetric** ($z = 0$). The grid is centred on 0. Set $s = \max|x| / q_\text{max}$, where $q_\text{max} = 127$ for INT8 and $7$ for INT4. Most libraries use −7 … 7 for INT4 and leave −8 unused, so that +x and −x get the same treatment. Weights are roughly centred on 0, so symmetric is the usual choice for weights. It is also cheaper inside the matmul, because there is no zero point to subtract.
+    **Symmetric** ($z = 0$). The grid is centred on 0. Set $s = \max|x| / q_\text{max}$, where $q_\text{max} = 127$ for INT8 and $7$ for INT4. Many implementations use −7 … 7 for INT4 and leave −8 unused, so that +x and −x get the same treatment. Others use all 16 codes −8 … 7 (llama.cpp's Q4_0, for example), or store asymmetric codes 0 … 15 with a zero point, as most GPTQ and AWQ checkpoints do. Weights are roughly centred on 0, so symmetric is the usual choice for weights. It is also cheaper inside the matmul, because there is no zero point to subtract.
 
     **Asymmetric** (with $z$). The grid covers $[\min x, \max x]$ exactly: $s = (\max x - \min x)/(2^b - 1)$ and $z = \operatorname{round}(-\min x / s)$. This uses all $2^b$ levels (0 … 15 for 4 bits) even when the data is not centred. It suits activations after ReLU or GELU, which are mostly positive. The zero point is chosen so that the real 0 lands exactly on a grid point.
 
@@ -206,7 +206,7 @@ quant.body:
 
     Словами: делим на масштаб, округляем до целого, сдвигаем на нулевую точку и обрезаем всё, что выходит за целочисленный диапазон. Получаем хранимое целое $q$. Чтобы использовать вес, умножаем обратно: $\hat{x}$ — это *деквантизованное (dequantized)* значение. Разница $x - \hat{x}$ — ошибка квантизации. Внутри диапазона она не больше $s/2$, половины шага сетки.
 
-    **Симметричная схема** ($z = 0$). Сетка центрирована на нуле. Берём $s = \max|x| / q_\text{max}$, где $q_\text{max} = 127$ для INT8 и $7$ для INT4. Большинство библиотек для INT4 используют −7 … 7 и не используют −8, чтобы +x и −x обрабатывались одинаково. Веса примерно центрированы около нуля, поэтому для весов обычно берут симметричную схему. Она ещё и дешевле внутри умножения матриц: не нужно вычитать нулевую точку.
+    **Симметричная схема** ($z = 0$). Сетка центрирована на нуле. Берём $s = \max|x| / q_\text{max}$, где $q_\text{max} = 127$ для INT8 и $7$ для INT4. Многие реализации для INT4 используют −7 … 7 и не используют −8, чтобы +x и −x обрабатывались одинаково. Другие используют все 16 кодов −8 … 7 (например, Q4_0 в llama.cpp) или хранят асимметричные коды 0 … 15 с нулевой точкой, как большинство чекпоинтов GPTQ и AWQ. Веса примерно центрированы около нуля, поэтому для весов обычно берут симметричную схему. Она ещё и дешевле внутри умножения матриц: не нужно вычитать нулевую точку.
 
     **Асимметричная схема** (с $z$). Сетка ровно покрывает $[\min x, \max x]$: $s = (\max x - \min x)/(2^b - 1)$ и $z = \operatorname{round}(-\min x / s)$. Так используются все $2^b$ уровней (0 … 15 для 4 бит), даже если данные не центрированы. Подходит для активаций после ReLU или GELU, которые почти все положительные. Нулевую точку выбирают так, чтобы настоящий 0 попадал точно на узел сетки.
 
@@ -299,7 +299,7 @@ speed.body:
     - INT8: 7 GB → ≈ 2.1 ms → at most about **480 tokens/s**.
     - INT4 with scales: 3.6 GB → ≈ 1.1 ms → at most about **930 tokens/s**.
 
-    These are upper bounds. The step also reads the KV cache, and the kernels spend time unpacking 4-bit values. Real weight-only INT4 speed-ups at small batch are often 2–3×, not 4×. The GPTQ paper reported about 3.25× over FP16 on an A100.
+    These are upper bounds. The step also reads the KV cache, and the kernels spend time unpacking 4-bit values. Real weight-only INT4 speed-ups at small batch are often 2–3×, not 4×. The often-quoted 3.25× from the GPTQ paper is for a 3-bit OPT-175B on one A100 against FP16 spread over 5 A100s, not a clean INT4-vs-BF16 number on one GPU.
 
     **2. Faster maths (needs hardware support).** *Prefill* (reading the prompt) and large-batch serving are *compute-bound*: the GPU is busy multiplying. Here fewer bytes do not help. What helps is doing the multiplication itself in fewer bits. On an H100, FP8 tensor cores do about 2× the FLOPs of BF16. But only W8A8 or W4A4 schemes use them. A W4A16 model still multiplies in BF16, so its prefill is not faster, and at large batch the unpacking cost can even make it slower than plain BF16.
 
@@ -315,7 +315,7 @@ speed.body:
     - INT8: 7 GB → ≈ 2,1 мс → максимум около **480 токенов/с**.
     - INT4 с масштабами: 3,6 GB → ≈ 1,1 мс → максимум около **930 токенов/с**.
 
-    Это верхние оценки. Шаг ещё читает KV cache, а ядра тратят время на распаковку 4-битных значений. Реальное ускорение weight-only INT4 при маленьком batch часто 2–3×, а не 4×. В статье GPTQ сообщали примерно о 3,25× относительно FP16 на A100.
+    Это верхние оценки. Шаг ещё читает KV cache, а ядра тратят время на распаковку 4-битных значений. Реальное ускорение weight-only INT4 при маленьком batch часто 2–3×, а не 4×. Часто цитируемые 3,25× из статьи GPTQ получены для 3-битной OPT-175B на одной A100 против FP16 на 5 A100, это не чистое сравнение INT4 и BF16 на одной GPU.
 
     **2. Быстрее сама математика (нужна поддержка в железе).** *Prefill* (чтение промпта) и сервинг с большим batch *упираются в вычисления (compute-bound)*: GPU занята умножением. Здесь меньше байт не помогает. Помогает делать само умножение в меньшем числе бит. На H100 тензорные ядра FP8 дают примерно 2× FLOPs по сравнению с BF16. Но их используют только схемы W8A8 или W4A4. Модель W4A16 всё равно умножает в BF16, поэтому её prefill не быстрее, а при большом batch расходы на распаковку могут сделать её даже медленнее обычного BF16.
 
@@ -493,7 +493,7 @@ methods.body:
 
     **QLoRA's NF4** is a storage format for fine-tuning: 16 levels placed to suit normally distributed weights, a scale per block of 64, and the scales themselves quantized again ("double quantization"). The maths still runs in BF16. The details and the memory maths are on the [LoRA page](../lora/).
 
-    **Below 4 bits.** At 2–3 bits, scalar rounding breaks down (see the 2-bit setting in the demo above). Methods such as AQLM and QuIP# quantize *groups* of weights together with learned codebooks (vector quantization). They are slower to produce and need special kernels.
+    **Below 4 bits.** At 2–3 bits, scalar rounding breaks down (see the 2-bit setting in the demo above). Methods such as AQLM and QuIP# quantize *groups* of weights together with codebooks (vector quantization): learned codebooks in AQLM, a fixed E8 lattice codebook in QuIP#. They are slower to produce and need special kernels.
   ru: |
     Оба метода стремятся к одному: чтобы **выход** слоя остался близок к исходному, $\|WX - \hat{W}X\|^2$ на реальных входах $X$. Ошибка в самих весах важна меньше.
 
@@ -537,7 +537,7 @@ methods.body:
 
     **NF4 из QLoRA** — формат хранения для fine-tuning: 16 уровней, расставленных под нормально распределённые веса, масштаб на блок из 64, и сами масштабы ещё раз квантизованы («двойная квантизация», double quantization). Математика всё равно идёт в BF16. Подробности и расчёт памяти — на [странице про LoRA](../lora/).
 
-    **Меньше 4 бит.** На 2–3 битах поэлементное округление перестаёт работать (см. режим 2 бита в демо выше). Методы вроде AQLM и QuIP# квантизуют *группы* весов вместе, по обученным словарям (codebooks) — это векторная квантизация (vector quantization). Их дольше готовить, и им нужны специальные ядра.
+    **Меньше 4 бит.** На 2–3 битах поэлементное округление перестаёт работать (см. режим 2 бита в демо выше). Методы вроде AQLM и QuIP# квантизуют *группы* весов вместе, по словарям (codebooks) — это векторная квантизация (vector quantization): в AQLM словари обучаются, в QuIP# это фиксированная решётка E8. Их дольше готовить, и им нужны специальные ядра.
 
 # ---------------------------------------------------------------- fp8 (senior)
 h.fp8: { en: "FP8 inference and training", ru: "FP8 для инференса и обучения" }
@@ -670,8 +670,8 @@ gpu.body:
     | Turing (2018) | T4, RTX 20 | INT8, INT4 | T4: 65 TFLOPS FP16, 130 TOPS INT8, 260 TOPS INT4 |
     | Ampere (2020) | A100, A10, RTX 30 | TF32, BF16; 2:4 structured sparsity | A100: 312 TFLOPS FP16/BF16, 624 TOPS INT8, 1,248 TOPS INT4 |
     | Ada Lovelace (2022) | L4, L40S, RTX 40 | FP8 (E4M3, E5M2) | L40S: 733 TFLOPS FP8 |
-    | Hopper (2022) | H100, H200 | FP8 with the Transformer Engine; INT4 is no longer in the list | H100 SXM: about 1,000 TFLOPS BF16, about 2,000 FP8 |
-    | Blackwell (2024–25) | B200, GB200, B300, RTX 50 | FP6, FP4; block-scaled MXFP8, MXFP6, MXFP4 and NVFP4 | NVFP4: Blackwell 10 PFLOPS, Blackwell Ultra 15 PFLOPS |
+    | Hopper (2022) | H100, H200 | FP8 with the Transformer Engine; INT4 is no longer in the list | H100 SXM: 989 TFLOPS BF16, 1,979 FP8 (≈ 1,000 / 2,000) |
+    | Blackwell (2024–25) | B200, GB200, B300, RTX 50 | FP6, FP4; block-scaled MXFP8, MXFP6, MXFP4 and NVFP4 | NVFP4 per GPU: B200 9 PFLOPS (10 in GB200), B300 13.5 PFLOPS (15 in GB300). Blackwell Ultra (B300) cuts INT8 and FP64 sharply |
 
     </div>
 
@@ -694,8 +694,8 @@ gpu.body:
     | Turing (2018) | T4, RTX 20 | INT8, INT4 | T4: 65 TFLOPS FP16, 130 TOPS INT8, 260 TOPS INT4 |
     | Ampere (2020) | A100, A10, RTX 30 | TF32, BF16; структурная разреженность 2:4 | A100: 312 TFLOPS FP16/BF16, 624 TOPS INT8, 1 248 TOPS INT4 |
     | Ada Lovelace (2022) | L4, L40S, RTX 40 | FP8 (E4M3, E5M2) | L40S: 733 TFLOPS FP8 |
-    | Hopper (2022) | H100, H200 | FP8 с Transformer Engine; INT4 из списка исчез | H100 SXM: около 1 000 TFLOPS BF16, около 2 000 FP8 |
-    | Blackwell (2024–25) | B200, GB200, B300, RTX 50 | FP6, FP4; форматы с масштабом на блок MXFP8, MXFP6, MXFP4 и NVFP4 | NVFP4: Blackwell 10 PFLOPS, Blackwell Ultra 15 PFLOPS |
+    | Hopper (2022) | H100, H200 | FP8 с Transformer Engine; INT4 из списка исчез | H100 SXM: 989 TFLOPS BF16, 1 979 FP8 (≈ 1 000 / 2 000) |
+    | Blackwell (2024–25) | B200, GB200, B300, RTX 50 | FP6, FP4; форматы с масштабом на блок MXFP8, MXFP6, MXFP4 и NVFP4 | NVFP4 на одну GPU: B200 9 PFLOPS (10 в GB200), B300 13,5 PFLOPS (15 в GB300). В Blackwell Ultra (B300) INT8 и FP64 сильно урезаны |
 
     </div>
 
