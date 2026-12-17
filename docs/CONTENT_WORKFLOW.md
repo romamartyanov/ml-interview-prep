@@ -37,6 +37,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-10 | self-attention, kv-cache, backprop, iou-nms, rag-assistant case | done: 2 errors + 8 imprecisions fixed |
 | 2026-12-10/11 | normalization, decoding, lora, convolution, vit-patching | done: 3 errors + 24 imprecisions fixed |
 | 2026-12-15/17 | transformer, quantization, inference-optimization, fine-tuning, diffusion, dit-flow-matching, gen-fine-tuning, attention intro rework, crash course | done: 1 misleading number + ~13 imprecisions fixed |
+| 2026-12-17 | optimizers | done: 1 caption contradicting its chart + 2 imprecisions (attribution, μP scope) fixed |
 
 ## Resume here
 
@@ -46,7 +47,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 
 | # | slug | track/order | q prefix | drill | status |
 |---|---|---|---|---|---|
-| 1 | optimizers | core/30 | opt- | optimizers-numpy | merged, fact-check running |
+| 1 | optimizers | core/30 | opt- | optimizers-numpy | done (fact-checked 2026-12-17) |
 | 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | queued |
 | 3 | object-detection | cv/25 | det- | anchors-numpy | queued |
 | 4 | distributed-training | llm/70 | dist- | (optional) | queued |
