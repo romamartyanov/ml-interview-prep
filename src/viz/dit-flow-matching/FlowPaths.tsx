@@ -98,7 +98,7 @@ export default function FlowPaths({ t }: { t: Record<string, string> }) {
 
   const change = (f: () => void) => { setAnim(!reduce); f(); };
   const errTxt = (e: number) => (e < 0.0005 ? "0" : e.toFixed(e < 0.1 ? 3 : 2));
-  const say = n === 1 ? t["say.one"] : n <= 4 ? t["say.few"] : n <= 12 ? t["say.mid"] : t["say.many"];
+  const say = n === 1 ? t["say.one"] : n === 2 ? t["say.two"] : n <= 4 ? t["say.few"] : n <= 12 ? t["say.mid"] : t["say.many"];
 
   return (
     <div className="viz card">
