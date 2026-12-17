@@ -1,0 +1,807 @@
+# Text of the optimizers concept page (SGD, momentum, Adam, AdamW, LR schedules). Page structure: src/content/concepts/core/optimizers.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Optimizers and learning-rate schedules", ru: "Оптимизаторы и расписания learning rate" }
+summary:
+  en: "Backprop gives the gradient; the optimizer decides how far to move each weight. This page covers SGD, momentum, Adam and AdamW, how the learning rate should change during training (warmup, cosine, WSD), and what to do when a large run blows up."
+  ru: "Backprop даёт градиент, а оптимизатор решает, насколько сдвинуть каждый вес. На этой странице: SGD, momentum, Adam и AdamW, как learning rate должен меняться во время обучения (warmup, косинус, WSD) и что делать, когда большой запуск «взрывается»."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Training means walking downhill on the loss surface. [Backprop](../backprop/) tells you the slope at your current point: the gradient. The **optimizer** decides what step to take with it.
+
+    The simplest rule is **gradient descent**: move each weight a little against its gradient. "A little" is the **learning rate** (LR). It is the single most important number in training.
+
+    - Too small, and training crawls.
+    - Too large, and each step jumps over the valley floor. The loss bounces or explodes.
+
+    Everyday example: you walk down a dark, steep, narrow gully, feeling the slope with your feet. If you take tiny steps, you never get home. If you take huge steps, you jump from one wall of the gully to the other. Good walkers do two things. They **keep their momentum** along the gully, so the side-to-side wobble cancels out. And they **take smaller steps where the ground is steep** and larger ones where it is flat.
+
+    These two ideas are the two halves of **Adam**, the default optimizer for transformers:
+
+    - **momentum**: average the recent gradients, so noise cancels and steady directions add up;
+    - **per-weight step size**: divide each weight's step by the typical size of its gradient.
+
+    **AdamW** is Adam with weight decay done correctly. The learning rate also changes during training: it grows from near zero (**warmup**), then falls (**decay**, often a cosine curve).
+  ru: |
+    Обучение — это спуск по поверхности лосса. [Backprop](../backprop/) говорит, какой наклон в текущей точке, то есть даёт градиент. **Оптимизатор** решает, какой шаг сделать с этим градиентом.
+
+    Самое простое правило — **градиентный спуск (gradient descent)**: сдвинуть каждый вес немного против его градиента. «Немного» — это **learning rate** (LR, скорость обучения). Это самое важное число в обучении.
+
+    - Слишком маленький — обучение ползёт.
+    - Слишком большой — каждый шаг перепрыгивает дно долины. Лосс скачет или взрывается.
+
+    Пример из жизни: вы спускаетесь в темноте по крутому узкому оврагу и нащупываете наклон ногами. Если шагать крошечными шагами, домой не дойти. Если огромными — будете прыгать от одной стенки оврага к другой. Хороший ходок делает две вещи. Он **сохраняет инерцию** вдоль оврага, и шатание из стороны в сторону гасится. И он **шагает мельче там, где круто**, и шире там, где полого.
+
+    Эти две идеи — две половины **Adam**, оптимизатора по умолчанию для трансформеров:
+
+    - **momentum (инерция)**: усредняем последние градиенты, шум гасится, а устойчивые направления складываются;
+    - **свой размер шага для каждого веса**: делим шаг каждого веса на типичный размер его градиента.
+
+    **AdamW** — это Adam с правильно сделанным weight decay. Сам learning rate тоже меняется во время обучения: сначала растёт почти от нуля (**warmup, разогрев**), потом падает (**decay, спад**, часто по косинусу).
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "The math", ru: "Математика" }
+math.body:
+  en: |
+    Notation: $w$ is a weight (or the vector of all weights), $g = \nabla_w L$ its gradient at the current step, $\eta$ the learning rate, $t$ the step number.
+
+    **1. Gradient descent and SGD.**
+
+    $$
+    w \leftarrow w - \eta\, g
+    $$
+
+    In words: step against the gradient, with step size $\eta$ times the slope. With the full dataset this is gradient descent. In practice $g$ comes from a **mini-batch** of, say, 256 examples. That is **SGD** (stochastic gradient descent). The mini-batch gradient is a noisy estimate of the true gradient. Its noise shrinks like $1/\sqrt{B}$ with batch size $B$. A little noise is fine, even helpful: it shakes the weights out of sharp, narrow minima.
+
+    **How large can $\eta$ be?** Near a minimum, the loss along one direction looks like a parabola $\tfrac{h}{2}w^2$, where $h$ is the **curvature** (how sharply the slope changes). Gradient descent is stable only if
+
+    $$
+    \eta < \frac{2}{h}
+    $$
+
+    A network has millions of directions. The **steepest** one sets the maximum LR. The **flattest** one sets how many steps you need. Their ratio is the **condition number**. When it is large, plain SGD is slow (see the "narrow valley" above).
+
+    **2. Momentum (heavy ball).**
+
+    $$
+    v \leftarrow \mu\, v + g, \qquad w \leftarrow w - \eta\, v
+    $$
+
+    In words: $v$ is a running sum of past gradients, each older one multiplied by $\mu$ once more (usually $\mu = 0.9$). This is PyTorch's form. Some textbooks write $v \leftarrow \mu v + (1-\mu) g$, which is the same up to a rescaled $\eta$.
+
+    - If the gradient keeps the same direction, $v$ grows to $g / (1 - \mu) = 10\,g$. You move up to 10 times faster along steady directions.
+    - If the gradient flips sign every step (zigzag across a narrow valley), the terms cancel and $v$ stays small.
+
+    **Nesterov momentum** in one line: take the gradient at the point where momentum is about to carry you ($w - \eta\mu v$), not where you are now. It corrects overshoot a step earlier. In PyTorch it is `SGD(..., momentum=0.9, nesterov=True)`.
+
+    **3. A step size per weight: AdaGrad → RMSProp → Adam.** Different weights have gradients of very different sizes. For example, an embedding row of a rare token gets a gradient only now and then. One global $\eta$ is too big for some weights and too small for others. The fix: divide each weight's step by the typical size of its own gradient.
+
+    - **AdaGrad** (2011): $G \leftarrow G + g^2$, $\;w \leftarrow w - \eta\, g / (\sqrt{G} + \varepsilon)$. Here $g^2$ is element-wise. $G$ only grows, so the step keeps shrinking and long runs stop learning.
+    - **RMSProp** (Hinton's lecture notes): use a running average instead of the sum, $v \leftarrow \alpha v + (1-\alpha) g^2$, and divide by $\sqrt{v}$. Old gradients are forgotten. PyTorch's default is $\alpha = 0.99$.
+    - **Adam** (Kingma & Ba, 2014) = momentum + RMSProp + a fix for the start:
+
+    $$
+    \begin{aligned}
+    m &\leftarrow \beta_1 m + (1-\beta_1)\, g && \text{first moment: average direction} \\
+    v &\leftarrow \beta_2 v + (1-\beta_2)\, g^2 && \text{second moment: average squared size} \\
+    \hat m &= \frac{m}{1-\beta_1^{\,t}}, \quad \hat v = \frac{v}{1-\beta_2^{\,t}} && \text{bias correction} \\
+    w &\leftarrow w - \eta\, \frac{\hat m}{\sqrt{\hat v} + \varepsilon}
+    \end{aligned}
+    $$
+
+    What each term does:
+
+    - $m$ averages roughly the last $1/(1-\beta_1) = 10$ gradients (for $\beta_1 = 0.9$). This is the momentum part.
+    - $v$ averages the squared gradients over roughly the last $1/(1-\beta_2) = 1000$ steps (for $\beta_2 = 0.999$). $\sqrt{v}$ is the typical gradient size of this weight.
+    - $\hat m / \sqrt{\hat v}$ is close to $\pm 1$ when the gradient is steady, and close to 0 when it is mostly noise. So **$\eta$ is roughly the largest step any weight takes**, in the weight's own units, no matter how large its gradient is.
+    - $\varepsilon$ only prevents division by zero. It sets a floor for the denominator.
+    - **Bias correction.** $m$ and $v$ start at 0, so the first averages are too small. After step 1, $m = 0.1\,g$ and $v = 0.001\,g^2$. Dividing by $1 - 0.9 = 0.1$ and $1 - 0.999 = 0.001$ fixes this exactly. The correction for $v$ stays noticeable for thousands of steps: $0.999^{1000} \approx 0.37$, so at step 1000 you still divide by $0.63$.
+
+    **Defaults** (Adam paper and PyTorch): $\eta = 10^{-3}$, $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\varepsilon = 10^{-8}$. PyTorch's `Adam` has `weight_decay=0`; `AdamW` has `weight_decay=0.01`. Large LLM runs usually change $\beta_2$ to 0.95 (see the Senior block).
+
+    <div class="table-wrap">
+
+    | Optimizer | State per weight | Extra memory (fp32 state) | Main idea |
+    |---|---|---|---|
+    | SGD | none | 0 bytes | step against the gradient |
+    | SGD + momentum | $v$ | 4 bytes | average the direction |
+    | RMSProp | $v$ | 4 bytes | divide by the typical gradient size |
+    | Adam / AdamW | $m$, $v$ | 8 bytes | both |
+
+    </div>
+  ru: |
+    Обозначения: $w$ — вес (или вектор всех весов), $g = \nabla_w L$ — его градиент на текущем шаге, $\eta$ — learning rate, $t$ — номер шага.
+
+    **1. Градиентный спуск и SGD.**
+
+    $$
+    w \leftarrow w - \eta\, g
+    $$
+
+    Словами: шагаем против градиента, размер шага — $\eta$, умноженное на наклон. Если считать градиент по всему датасету, это градиентный спуск. На практике $g$ считают по **мини-батчу (mini-batch)**, скажем, из 256 примеров. Это **SGD** (стохастический градиентный спуск). Градиент по мини-батчу — шумная оценка настоящего градиента. Его шум уменьшается как $1/\sqrt{B}$ с размером батча $B$. Немного шума — нормально и даже полезно: он вытряхивает веса из острых узких минимумов.
+
+    **Насколько большим может быть $\eta$?** Возле минимума лосс вдоль одного направления похож на параболу $\tfrac{h}{2}w^2$, где $h$ — **кривизна (curvature)**: насколько резко меняется наклон. Градиентный спуск устойчив, только если
+
+    $$
+    \eta < \frac{2}{h}
+    $$
+
+    У сети миллионы направлений. **Самое крутое** задаёт максимальный LR. **Самое пологое** задаёт, сколько нужно шагов. Их отношение — **число обусловленности (condition number)**. Когда оно большое, обычный SGD медленный (см. «узкую долину» выше).
+
+    **2. Momentum («тяжёлый шарик», heavy ball).**
+
+    $$
+    v \leftarrow \mu\, v + g, \qquad w \leftarrow w - \eta\, v
+    $$
+
+    Словами: $v$ — накопленная сумма прошлых градиентов, где каждый более старый ещё раз умножен на $\mu$ (обычно $\mu = 0.9$). Это форма PyTorch. В некоторых учебниках пишут $v \leftarrow \mu v + (1-\mu) g$ — это то же самое с другим масштабом $\eta$.
+
+    - Если градиент сохраняет направление, $v$ растёт до $g / (1 - \mu) = 10\,g$. Вдоль устойчивых направлений вы движетесь до 10 раз быстрее.
+    - Если градиент меняет знак каждый шаг (зигзаг поперёк узкой долины), слагаемые гасят друг друга, и $v$ остаётся маленьким.
+
+    **Nesterov momentum** в одну строку: берём градиент в точке, куда нас сейчас унесёт инерция ($w - \eta\mu v$), а не там, где мы стоим. Так перелёт исправляется на шаг раньше. В PyTorch: `SGD(..., momentum=0.9, nesterov=True)`.
+
+    **3. Свой шаг для каждого веса: AdaGrad → RMSProp → Adam.** У разных весов градиенты очень разного размера. Например, строка embedding редкого токена получает градиент лишь изредка. Один общий $\eta$ для одних весов слишком велик, для других слишком мал. Решение: делить шаг каждого веса на типичный размер его собственного градиента.
+
+    - **AdaGrad** (2011): $G \leftarrow G + g^2$, $\;w \leftarrow w - \eta\, g / (\sqrt{G} + \varepsilon)$. Здесь $g^2$ — поэлементно. $G$ только растёт, поэтому шаг всё время уменьшается, и в длинном обучении модель перестаёт учиться.
+    - **RMSProp** (из лекций Хинтона): вместо суммы — скользящее среднее, $v \leftarrow \alpha v + (1-\alpha) g^2$, и делим на $\sqrt{v}$. Старые градиенты забываются. В PyTorch по умолчанию $\alpha = 0.99$.
+    - **Adam** (Kingma & Ba, 2014) = momentum + RMSProp + поправка для начала обучения:
+
+    $$
+    \begin{aligned}
+    m &\leftarrow \beta_1 m + (1-\beta_1)\, g && \text{first moment: average direction} \\
+    v &\leftarrow \beta_2 v + (1-\beta_2)\, g^2 && \text{second moment: average squared size} \\
+    \hat m &= \frac{m}{1-\beta_1^{\,t}}, \quad \hat v = \frac{v}{1-\beta_2^{\,t}} && \text{bias correction} \\
+    w &\leftarrow w - \eta\, \frac{\hat m}{\sqrt{\hat v} + \varepsilon}
+    \end{aligned}
+    $$
+
+    Что делает каждая часть:
+
+    - $m$ усредняет примерно последние $1/(1-\beta_1) = 10$ градиентов (при $\beta_1 = 0.9$). Это часть с momentum. Его называют первым моментом (first moment).
+    - $v$ усредняет квадраты градиентов примерно за последние $1/(1-\beta_2) = 1000$ шагов (при $\beta_2 = 0.999$). Это второй момент (second moment). $\sqrt{v}$ — типичный размер градиента этого веса.
+    - $\hat m / \sqrt{\hat v}$ близко к $\pm 1$, когда градиент устойчивый, и близко к 0, когда это в основном шум. Поэтому **$\eta$ — это примерно самый большой шаг, который делает любой вес**, в единицах самого веса, независимо от размера его градиента.
+    - $\varepsilon$ только защищает от деления на ноль. Он задаёт нижнюю границу знаменателя.
+    - **Коррекция смещения (bias correction).** $m$ и $v$ стартуют с 0, поэтому первые средние слишком малы. После шага 1 $m = 0.1\,g$ и $v = 0.001\,g^2$. Деление на $1 - 0.9 = 0.1$ и $1 - 0.999 = 0.001$ исправляет это точно. Поправка для $v$ заметна тысячи шагов: $0.999^{1000} \approx 0.37$, то есть на шаге 1000 вы всё ещё делите на $0.63$.
+
+    **Значения по умолчанию** (статья Adam и PyTorch): $\eta = 10^{-3}$, $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\varepsilon = 10^{-8}$. У `Adam` в PyTorch `weight_decay=0`, у `AdamW` — `weight_decay=0.01`. В больших запусках LLM $\beta_2$ обычно меняют на 0.95 (см. блок Senior).
+
+    <div class="table-wrap">
+
+    | Оптимизатор | Состояние на вес | Доп. память (состояние в fp32) | Главная идея |
+    |---|---|---|---|
+    | SGD | нет | 0 байт | шаг против градиента |
+    | SGD + momentum | $v$ | 4 байта | усреднить направление |
+    | RMSProp | $v$ | 4 байта | делить на типичный размер градиента |
+    | Adam / AdamW | $m$, $v$ | 8 байт | и то и другое |
+
+    </div>
+
+h.example: { en: "A worked example you can do by hand", ru: "Пример, который можно посчитать вручную" }
+example.body:
+  en: |
+    **Learning rate on a parabola.** Take $L(w) = w^2$, start at $w = 1$. The gradient is $2w$, so one step gives
+
+    $$
+    w \leftarrow w - \eta \cdot 2w = (1 - 2\eta)\, w
+    $$
+
+    Each step multiplies $w$ by $(1 - 2\eta)$. The curvature is $h = 2$, so the limit is $\eta < 2/h = 1$.
+
+    <div class="table-wrap">
+
+    | $\eta$ | factor $1 - 2\eta$ | $w$ after steps 1, 2, 3 | What happens |
+    |---|---|---|---|
+    | 0.01 | 0.98 | 0.98, 0.96, 0.94 | too slow: after 10 steps still 0.82 |
+    | 0.1 | 0.8 | 0.8, 0.64, 0.51 | good: after 10 steps 0.11 |
+    | 0.5 | 0 | 0, 0, 0 | one step: $\eta = 1/h$ is ideal for a pure parabola |
+    | 0.9 | −0.8 | −0.8, 0.64, −0.51 | converges, but zigzags across the minimum |
+    | 1.1 | −1.2 | −1.2, 1.44, −1.73 | diverges: each jump overshoots more |
+
+    </div>
+
+    A real network has many directions with different curvatures. The steepest direction decides where the "diverges" row starts. The flattest decides how slow the "good" row is.
+
+    **Momentum with a steady gradient.** $\mu = 0.9$, gradient always $g = 1$, $\eta = 0.1$. The buffer goes $v = 1, 1.9, 2.71, 3.44, \dots \to 10$. After 3 steps you have moved $0.1 \cdot (1 + 1.9 + 2.71) = 0.56$. Plain SGD would have moved $0.3$.
+
+    **Adam's first step.** $\eta = 0.1$, $g = 0.5$, defaults otherwise.
+
+    - $m = 0.1 \cdot 0.5 = 0.05$, $\;v = 0.001 \cdot 0.25 = 0.00025$.
+    - Bias correction: $\hat m = 0.05 / 0.1 = 0.5$, $\;\hat v = 0.00025 / 0.001 = 0.25$.
+    - Step: $0.1 \cdot 0.5 / \sqrt{0.25} = 0.1 \cdot 0.5 / 0.5 = 0.1$.
+
+    With $g = 50$ the step is still $0.1$: on step 1 Adam moves every weight by $\eta \cdot \text{sign}(g)$. Without bias correction the step would be $0.1 \cdot 0.05 / \sqrt{0.00025} = 0.1 \cdot 0.05 / 0.0158 \approx 0.32$, more than 3 times too large.
+  ru: |
+    **Learning rate на параболе.** Возьмём $L(w) = w^2$, старт в $w = 1$. Градиент равен $2w$, поэтому один шаг даёт
+
+    $$
+    w \leftarrow w - \eta \cdot 2w = (1 - 2\eta)\, w
+    $$
+
+    Каждый шаг умножает $w$ на $(1 - 2\eta)$. Кривизна $h = 2$, поэтому предел — $\eta < 2/h = 1$.
+
+    <div class="table-wrap">
+
+    | $\eta$ | множитель $1 - 2\eta$ | $w$ после шагов 1, 2, 3 | Что происходит |
+    |---|---|---|---|
+    | 0.01 | 0.98 | 0.98, 0.96, 0.94 | слишком медленно: после 10 шагов ещё 0.82 |
+    | 0.1 | 0.8 | 0.8, 0.64, 0.51 | хорошо: после 10 шагов 0.11 |
+    | 0.5 | 0 | 0, 0, 0 | один шаг: для чистой параболы $\eta = 1/h$ идеален |
+    | 0.9 | −0.8 | −0.8, 0.64, −0.51 | сходится, но зигзагом через минимум |
+    | 1.1 | −1.2 | −1.2, 1.44, −1.73 | расходится: каждый прыжок перелетает всё дальше |
+
+    </div>
+
+    У настоящей сети много направлений с разной кривизной. Самое крутое решает, где начинается строка «расходится». Самое пологое решает, насколько медленна строка «хорошо».
+
+    **Momentum при постоянном градиенте.** $\mu = 0.9$, градиент всегда $g = 1$, $\eta = 0.1$. Буфер растёт так: $v = 1, 1.9, 2.71, 3.44, \dots \to 10$. За 3 шага вы сдвинулись на $0.1 \cdot (1 + 1.9 + 2.71) = 0.56$. Обычный SGD сдвинулся бы на $0.3$.
+
+    **Первый шаг Adam.** $\eta = 0.1$, $g = 0.5$, остальное по умолчанию.
+
+    - $m = 0.1 \cdot 0.5 = 0.05$, $\;v = 0.001 \cdot 0.25 = 0.00025$.
+    - Коррекция смещения: $\hat m = 0.05 / 0.1 = 0.5$, $\;\hat v = 0.00025 / 0.001 = 0.25$.
+    - Шаг: $0.1 \cdot 0.5 / \sqrt{0.25} = 0.1 \cdot 0.5 / 0.5 = 0.1$.
+
+    При $g = 50$ шаг всё равно $0.1$: на шаге 1 Adam сдвигает каждый вес на $\eta \cdot \text{sign}(g)$. Без коррекции смещения шаг был бы $0.1 \cdot 0.05 / \sqrt{0.00025} = 0.1 \cdot 0.05 / 0.0158 \approx 0.32$ — больше чем в 3 раза больше нужного.
+
+h.adamw: { en: "AdamW: weight decay done right, and what the state costs", ru: "AdamW: правильный weight decay и сколько стоит состояние" }
+adamw.body:
+  en: |
+    **Weight decay** pulls every weight a little toward zero at each step. It is a regularizer: it keeps weights small and helps generalisation.
+
+    **With SGD, L2 and weight decay are the same thing.** Add the L2 penalty $\tfrac{\lambda}{2}\lVert w \rVert^2$ to the loss. Its gradient is $\lambda w$:
+
+    $$
+    w \leftarrow w - \eta (g + \lambda w) = (1 - \eta\lambda)\, w - \eta\, g
+    $$
+
+    The weight shrinks by the factor $(1 - \eta\lambda)$, then takes the usual step.
+
+    **With Adam they are not the same.** If you add $\lambda w$ to the gradient (this is what `torch.optim.Adam(weight_decay=...)` does), the decay term goes into $m$ and $v$ and gets divided by $\sqrt{\hat v}$:
+
+    - Weights with large gradients have a large $\sqrt{\hat v}$, so they get **almost no decay**.
+    - Weights with small gradients get **strong decay**.
+    - The decay strength also gets tangled with the learning rate, so tuning one shifts the best value of the other.
+
+    **AdamW** (Loshchilov & Hutter, "Decoupled Weight Decay Regularization", 2017) applies the decay directly to the weight, outside the adaptive scaling:
+
+    $$
+    w \leftarrow w - \eta \left( \frac{\hat m}{\sqrt{\hat v} + \varepsilon} + \lambda w \right)
+    $$
+
+    Every weight now shrinks by the same factor $(1 - \eta\lambda)$, whatever its gradient. The paper showed better generalisation than Adam + L2, and a best $\lambda$ that depends much less on $\eta$. AdamW is the standard for transformers. Common values: $\lambda = 0.1$ in LLM pretraining (GPT-3, Llama 2), $0.05$ for ViTs (DeiT). Note that PyTorch multiplies $\lambda$ by the current LR: with $\eta = 3 \cdot 10^{-4}$ and $\lambda = 0.1$, each weight shrinks by $3 \cdot 10^{-5}$ of itself per step.
+
+    A quick check of the difference: take $g = 0$ and $w = 100$, $\eta = 0.1$, $\lambda = 0.1$. AdamW gives $100 \cdot (1 - 0.01) = 99$. Adam + L2 sees the gradient $\lambda w = 10$, normalises it to about 1, and moves $w$ by only $\eta = 0.1$, to $99.9$.
+
+    **Memory cost of the optimizer state.** Adam keeps $m$ and $v$ for every trained weight, usually in fp32: $2 \times 4 = 8$ bytes per parameter. For a 7B model that is $7 \cdot 10^9 \times 8 = 56$ GB, just for the optimizer, more than the 14 GB of bf16 weights. With fp32 master weights and bf16 gradients the total is about 16 bytes per parameter; the full breakdown and how ZeRO, LoRA and 8-bit optimizers cut it are in [fine-tuning](../../llm/fine-tuning/). SGD with momentum needs 4 bytes per parameter, plain SGD none.
+  ru: |
+    **Weight decay** на каждом шаге немного тянет каждый вес к нулю. Это регуляризация: веса остаются маленькими, модель лучше обобщает.
+
+    **Для SGD L2 и weight decay — одно и то же.** Добавим к лоссу L2-штраф $\tfrac{\lambda}{2}\lVert w \rVert^2$. Его градиент равен $\lambda w$:
+
+    $$
+    w \leftarrow w - \eta (g + \lambda w) = (1 - \eta\lambda)\, w - \eta\, g
+    $$
+
+    Вес уменьшается в $(1 - \eta\lambda)$ раз, а потом делает обычный шаг.
+
+    **Для Adam это не одно и то же.** Если прибавить $\lambda w$ к градиенту (так делает `torch.optim.Adam(weight_decay=...)`), то decay попадает в $m$ и $v$ и делится на $\sqrt{\hat v}$:
+
+    - Веса с большими градиентами имеют большой $\sqrt{\hat v}$, поэтому decay у них **почти нет**.
+    - Веса с маленькими градиентами получают **сильный decay**.
+    - Сила decay ещё и переплетается с learning rate: меняете одно — сдвигается лучшее значение другого.
+
+    **AdamW** (Loshchilov & Hutter, «Decoupled Weight Decay Regularization», 2017) применяет decay прямо к весу, в обход адаптивного масштаба:
+
+    $$
+    w \leftarrow w - \eta \left( \frac{\hat m}{\sqrt{\hat v} + \varepsilon} + \lambda w \right)
+    $$
+
+    Теперь каждый вес уменьшается в одно и то же число раз $(1 - \eta\lambda)$, каким бы ни был его градиент. В статье это дало лучшее обобщение, чем Adam + L2, а лучшее $\lambda$ стало гораздо меньше зависеть от $\eta$. AdamW — стандарт для трансформеров. Частые значения: $\lambda = 0.1$ в претренировке LLM (GPT-3, Llama 2), $0.05$ для ViT (DeiT). Учтите, что PyTorch умножает $\lambda$ на текущий LR: при $\eta = 3 \cdot 10^{-4}$ и $\lambda = 0.1$ каждый вес за шаг уменьшается на $3 \cdot 10^{-5}$ от себя.
+
+    Быстрая проверка разницы: $g = 0$, $w = 100$, $\eta = 0.1$, $\lambda = 0.1$. AdamW даёт $100 \cdot (1 - 0.01) = 99$. Adam + L2 видит градиент $\lambda w = 10$, нормализует его примерно до 1 и сдвигает $w$ всего на $\eta = 0.1$, до $99.9$.
+
+    **Сколько памяти стоит состояние оптимизатора.** Adam хранит $m$ и $v$ для каждого обучаемого веса, обычно в fp32: $2 \times 4 = 8$ байт на параметр. Для модели 7B это $7 \cdot 10^9 \times 8 = 56$ ГБ только на оптимизатор — больше, чем 14 ГБ весов в bf16. Вместе с fp32 master-весами и bf16-градиентами выходит около 16 байт на параметр; полная раскладка и то, как ZeRO, LoRA и 8-битные оптимизаторы её сокращают, — на странице [fine-tuning](../../llm/fine-tuning/). SGD с momentum нужно 4 байта на параметр, обычному SGD — ноль.
+
+h.sched: { en: "Learning-rate schedules, batch size and clipping", ru: "Расписания learning rate, размер батча и клиппинг" }
+sched.body:
+  en: |
+    A fixed learning rate is rarely best. Early in training you want large steps to make fast progress. Late in training, large steps just bounce around the minimum, so you lower the LR to settle in. A **schedule** says what the LR is at each step.
+
+    - **Step decay:** multiply by 0.1 a few times, for example at epochs 30 and 60 of a 90-epoch ImageNet run. The classic ResNet recipe with SGD.
+    - **Cosine decay:** $\eta_t = \eta_{\min} + \tfrac{1}{2}(\eta_{\max} - \eta_{\min})\,(1 + \cos(\pi p))$, where $p$ goes from 0 to 1 over the decay phase. In words: it falls slowly at first, fastest in the middle, and slowly at the end. GPT-3 and Llama 2 decay with a cosine to 10% of the peak.
+    - **Linear decay:** straight down to the final value. BERT used it, and it is the Hugging Face `Trainer` default, so it is common in fine-tuning.
+    - **Linear warmup:** for the first $N_w$ steps, raise the LR linearly from about 0 to the peak. Llama 2 used 2000 warmup steps; BERT used 10,000.
+    - **WSD (warmup–stable–decay):** warmup, then a long flat phase at the peak, then a quick decay over the last part of training (often around 10–20% of the steps). Popularised by MiniCPM (2024). You can start a decay from any checkpoint of the flat phase, so you do not have to fix the total length in advance, and you can keep training later.
+
+    **Why warmup helps.** There are several reasons, and they add up:
+
+    - **Adam's second moment is noisy at the start.** After a few steps, $\hat v$ is an average of just a few squared gradients. For some weights it is far too small, so their step $\hat m / \sqrt{\hat v}$ is far too big. The RAdam paper (Liu et al., 2019) measured this and proposed a fix built into the optimizer. Warmup keeps $\eta$ small until $\hat v$ is reliable.
+    - **The loss surface is sharpest at the start.** Right after initialisation the curvature is often high, so the stable LR limit $2/h$ is low. Small early steps move the weights to a flatter region where a large LR is safe (Gilmer et al., 2021, measured this). The schedule explorer below shows this on a toy.
+    - **Large models and large batches.** Post-LN transformers often do not train at all without warmup (see the [transformer](../../llm/transformer/) page). Large-batch SGD needed a gradual warmup too (Goyal et al., 2017).
+
+    **Batch size and learning rate.** A bigger batch gives a less noisy gradient, so you can take bigger steps. Two rough rules:
+
+    - **Linear scaling rule (SGD):** multiply the batch by $k$, multiply the LR by $k$. Goyal et al. (2017) trained ResNet-50 with batch 8192 this way (with warmup), matching batch 256. Intuition: $k$ small steps with nearly the same gradient add up to one step with $k$ times the gradient.
+    - **Square-root rule (Adam):** multiply the LR by about $\sqrt{k}$ (Malladi et al., 2022 give a theory for it). Example: batch 256 → 1024 is $k = 4$. SGD: LR 0.1 → 0.4. Adam: LR $3 \cdot 10^{-4}$ → $6 \cdot 10^{-4}$.
+    - Both rules break down above a **critical batch size**. Beyond it, doubling the batch hardly reduces the number of steps you need (McCandlish et al., 2018). Treat both as starting points for a short sweep, not as laws.
+
+    **Gradient clipping by global norm.** Compute one norm over all gradients of the model, $\lVert g \rVert = \sqrt{\sum_i g_i^2}$. If it is above a threshold $c$, scale every gradient by $c / \lVert g \rVert$:
+
+    $$
+    g \leftarrow g \cdot \min\!\left(1, \frac{c}{\lVert g \rVert}\right)
+    $$
+
+    In words: the direction stays the same; only the length is capped. One bad batch then cannot throw the weights far away. $c = 1.0$ is the usual value for LLMs (GPT-3, Llama 2). **Clipping by value** (cap each element separately) changes the direction, so global-norm clipping is the default. Log $\lVert g \rVert$ before clipping: it is one of the best health signals you have.
+  ru: |
+    Постоянный learning rate редко бывает лучшим. В начале обучения нужны большие шаги, чтобы быстро продвинуться. В конце большие шаги просто скачут вокруг минимума, поэтому LR снижают, чтобы «осесть» в нём. **Расписание (schedule)** говорит, какой LR на каждом шаге.
+
+    - **Ступенчатый спад (step decay):** несколько раз умножить на 0.1, например на эпохах 30 и 60 из 90 при обучении на ImageNet. Классический рецепт ResNet с SGD.
+    - **Косинусный спад (cosine decay):** $\eta_t = \eta_{\min} + \tfrac{1}{2}(\eta_{\max} - \eta_{\min})\,(1 + \cos(\pi p))$, где $p$ идёт от 0 до 1 за фазу спада. Словами: сначала падает медленно, быстрее всего в середине и снова медленно в конце. GPT-3 и Llama 2 снижают LR по косинусу до 10% от пика.
+    - **Линейный спад:** прямо вниз до финального значения. Его использовал BERT, и это значение по умолчанию в `Trainer` от Hugging Face, поэтому оно частое в fine-tuning.
+    - **Линейный warmup:** первые $N_w$ шагов LR линейно растёт примерно от 0 до пика. У Llama 2 было 2000 шагов warmup, у BERT — 10 000.
+    - **WSD (warmup–stable–decay):** warmup, потом длинная ровная фаза на пике, потом быстрый спад в конце обучения (часто примерно за последние 10–20% шагов). Его популяризировала MiniCPM (2024). Спад можно запустить от любого чекпоинта ровной фазы, поэтому длину обучения не нужно фиксировать заранее, и обучение можно потом продолжить.
+
+    **Почему warmup помогает.** Причин несколько, и они складываются:
+
+    - **Второй момент Adam в начале шумный.** После нескольких шагов $\hat v$ — среднее всего нескольких квадратов градиента. Для некоторых весов оно сильно занижено, и их шаг $\hat m / \sqrt{\hat v}$ сильно завышен. Это измерили в статье про RAdam (Liu et al., 2019) и предложили поправку внутри оптимизатора. Warmup держит $\eta$ маленьким, пока $\hat v$ не станет надёжным.
+    - **В начале поверхность лосса самая крутая.** Сразу после инициализации кривизна часто высокая, поэтому предел устойчивости $2/h$ низкий. Маленькие ранние шаги уводят веса в более пологую область, где большой LR уже безопасен (это измеряли Gilmer et al., 2021). Конструктор расписаний ниже показывает это на игрушке.
+    - **Большие модели и большие батчи.** Трансформеры с Post-LN часто вообще не учатся без warmup (см. страницу про [трансформер](../../llm/transformer/)). SGD с большим батчем тоже требовал постепенного warmup (Goyal et al., 2017).
+
+    **Размер батча и learning rate.** Больший батч даёт менее шумный градиент, поэтому можно шагать шире. Два грубых правила:
+
+    - **Правило линейного масштабирования (linear scaling rule, SGD):** увеличили батч в $k$ раз — увеличьте LR в $k$ раз. Goyal et al. (2017) так обучили ResNet-50 с батчем 8192 (с warmup) с тем же качеством, что и при батче 256. Интуиция: $k$ маленьких шагов почти с одним и тем же градиентом складываются в один шаг с градиентом в $k$ раз больше.
+    - **Правило квадратного корня (Adam):** умножить LR примерно на $\sqrt{k}$ (теорию для этого дают Malladi et al., 2022). Пример: батч 256 → 1024, то есть $k = 4$. SGD: LR 0.1 → 0.4. Adam: LR $3 \cdot 10^{-4}$ → $6 \cdot 10^{-4}$.
+    - Оба правила ломаются выше **критического размера батча (critical batch size)**. Дальше удвоение батча почти не уменьшает нужное число шагов (McCandlish et al., 2018). Считайте оба правила стартовой точкой для короткого перебора, а не законом.
+
+    **Клиппинг градиента по общей норме (gradient clipping by global norm).** Посчитайте одну норму по всем градиентам модели: $\lVert g \rVert = \sqrt{\sum_i g_i^2}$. Если она больше порога $c$, умножьте каждый градиент на $c / \lVert g \rVert$:
+
+    $$
+    g \leftarrow g \cdot \min\!\left(1, \frac{c}{\lVert g \rVert}\right)
+    $$
+
+    Словами: направление то же, ограничивается только длина. Тогда один плохой батч не может далеко отбросить веса. $c = 1.0$ — обычное значение для LLM (GPT-3, Llama 2). **Клиппинг по значению (clipping by value)** ограничивает каждый элемент отдельно и меняет направление, поэтому по умолчанию используют клиппинг по общей норме. Логируйте $\lVert g \rVert$ до клиппинга: это один из лучших сигналов о здоровье обучения.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    From scratch in numpy, with PyTorch's conventions:
+
+    ```python
+    import numpy as np
+
+    class AdamW:
+        def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01):
+            self.params, self.lr, self.eps, self.wd = params, lr, eps, weight_decay
+            self.b1, self.b2 = betas
+            self.m = [np.zeros_like(p) for p in params]   # first moment: average gradient
+            self.v = [np.zeros_like(p) for p in params]   # second moment: average squared gradient
+            self.t = 0
+
+        def step(self, grads):
+            self.t += 1
+            for p, g, m, v in zip(self.params, grads, self.m, self.v):
+                p *= 1 - self.lr * self.wd                 # decoupled weight decay (AdamW)
+                m[:] = self.b1 * m + (1 - self.b1) * g
+                v[:] = self.b2 * v + (1 - self.b2) * g * g
+                m_hat = m / (1 - self.b1 ** self.t)        # bias correction
+                v_hat = v / (1 - self.b2 ** self.t)
+                p -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
+
+    def clip_by_global_norm(grads, max_norm):
+        total = np.sqrt(sum((g ** 2).sum() for g in grads))
+        scale = min(1.0, max_norm / (total + 1e-6))
+        return [g * scale for g in grads], total
+
+    def cosine_with_warmup(step, warmup, total, peak, min_lr=0.0):
+        if step < warmup:
+            return peak * step / warmup
+        p = min(1.0, (step - warmup) / max(1, total - warmup))
+        return min_lr + (peak - min_lr) * 0.5 * (1 + np.cos(np.pi * p))
+    ```
+
+    A typical LLM training loop in PyTorch. Note the two parameter groups (no weight decay on biases and norm weights), the order of the calls, and that clipping returns the norm for logging:
+
+    ```python
+    import torch
+
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():
+        if p.requires_grad:
+            (decay if p.ndim >= 2 else no_decay).append(p)   # matrices decay; biases and norm gains don't
+
+    opt = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": 0.1}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=3e-4, betas=(0.9, 0.95), eps=1e-8, fused=True,
+    )
+    warmup, total = 2000, 100_000
+    sched = torch.optim.lr_scheduler.LambdaLR(            # LambdaLR multiplies the base lr by this factor
+        opt, lambda s: cosine_with_warmup(s, warmup, total, peak=1.0, min_lr=0.1))
+
+    for step, batch in enumerate(loader):
+        with torch.autocast("cuda", dtype=torch.bfloat16):  # bf16 compute, fp32 weights and optimizer state
+            loss = model(batch)
+        loss.backward()
+        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)  # norm BEFORE clipping
+        opt.step()
+        sched.step()
+        opt.zero_grad(set_to_none=True)
+        log(loss=loss.item(), grad_norm=gnorm.item(), lr=sched.get_last_lr()[0])
+    ```
+
+    With fp16 instead of bf16 you also need a `GradScaler`, and you must call `scaler.unscale_(opt)` before clipping, or you clip the scaled gradients (see [backprop](../backprop/) on loss scaling).
+  ru: |
+    С нуля на numpy, в соглашениях PyTorch:
+
+    ```python
+    import numpy as np
+
+    class AdamW:
+        def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01):
+            self.params, self.lr, self.eps, self.wd = params, lr, eps, weight_decay
+            self.b1, self.b2 = betas
+            self.m = [np.zeros_like(p) for p in params]   # first moment: average gradient
+            self.v = [np.zeros_like(p) for p in params]   # second moment: average squared gradient
+            self.t = 0
+
+        def step(self, grads):
+            self.t += 1
+            for p, g, m, v in zip(self.params, grads, self.m, self.v):
+                p *= 1 - self.lr * self.wd                 # decoupled weight decay (AdamW)
+                m[:] = self.b1 * m + (1 - self.b1) * g
+                v[:] = self.b2 * v + (1 - self.b2) * g * g
+                m_hat = m / (1 - self.b1 ** self.t)        # bias correction
+                v_hat = v / (1 - self.b2 ** self.t)
+                p -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
+
+    def clip_by_global_norm(grads, max_norm):
+        total = np.sqrt(sum((g ** 2).sum() for g in grads))
+        scale = min(1.0, max_norm / (total + 1e-6))
+        return [g * scale for g in grads], total
+
+    def cosine_with_warmup(step, warmup, total, peak, min_lr=0.0):
+        if step < warmup:
+            return peak * step / warmup
+        p = min(1.0, (step - warmup) / max(1, total - warmup))
+        return min_lr + (peak - min_lr) * 0.5 * (1 + np.cos(np.pi * p))
+    ```
+
+    Типичный цикл обучения LLM в PyTorch. Обратите внимание на две группы параметров (без weight decay для bias и весов нормализации), на порядок вызовов и на то, что клиппинг возвращает норму для логов:
+
+    ```python
+    import torch
+
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():
+        if p.requires_grad:
+            (decay if p.ndim >= 2 else no_decay).append(p)   # matrices decay; biases and norm gains don't
+
+    opt = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": 0.1}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=3e-4, betas=(0.9, 0.95), eps=1e-8, fused=True,
+    )
+    warmup, total = 2000, 100_000
+    sched = torch.optim.lr_scheduler.LambdaLR(            # LambdaLR multiplies the base lr by this factor
+        opt, lambda s: cosine_with_warmup(s, warmup, total, peak=1.0, min_lr=0.1))
+
+    for step, batch in enumerate(loader):
+        with torch.autocast("cuda", dtype=torch.bfloat16):  # bf16 compute, fp32 weights and optimizer state
+            loss = model(batch)
+        loss.backward()
+        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)  # norm BEFORE clipping
+        opt.step()
+        sched.step()
+        opt.zero_grad(set_to_none=True)
+        log(loss=loss.item(), grad_norm=gnorm.item(), lr=sched.get_last_lr()[0])
+    ```
+
+    Если вместо bf16 используется fp16, нужен ещё `GradScaler`, и перед клиппингом обязательно вызвать `scaler.unscale_(opt)`, иначе вы клиппите масштабированные градиенты (про loss scaling см. [backprop](../backprop/)).
+
+h.stability: { en: "Loss spikes, divergence and precision", ru: "Всплески лосса, расхождение и точность" }
+stability.intro:
+  en: "Large runs rarely fail on day one. They fail at step 40,000, after a lot of compute is spent. Most failures show up first in the gradient norm."
+  ru: "Большие запуски редко падают в первый день. Они падают на шаге 40 000, когда уже потрачено много вычислений. Большинство поломок сначала видно по норме градиента."
+stability.teaser: { en: "what a loss spike looks like, the usual fixes, β2 = 0.95, ε in low precision, which weights to decay", ru: "как выглядит всплеск лосса, обычные способы лечения, β2 = 0.95, ε в низкой точности, к каким весам применять decay" }
+stability.body:
+  en: |
+    Why it matters: a diverged run wastes days of GPU time. The interviewer wants to hear what you would look at and in which order you would try fixes.
+
+    **What it looks like.** The loss is going down smoothly, then jumps up within a few steps (say from 2.1 to 4). Sometimes it recovers in a few hundred steps, often to a slightly worse level. Sometimes it climbs to NaN. Just before the jump, the gradient norm spikes, often by 10× or more. Large activations or attention logits often grow for a while before that.
+
+    **A mechanism specific to Adam.** Some weights get tiny gradients for a long time, so their $\hat v$ becomes tiny. When a large gradient suddenly arrives, $\hat m$ reacts within about 10 steps, but $\hat v$ needs about $1/(1-\beta_2)$ steps to catch up: 1000 steps for $\beta_2 = 0.999$. Meanwhile $\hat m / \sqrt{\hat v}$ is huge, and so is the update. That is why large LLM runs use **$\beta_2 = 0.95$**: $v$ then averages over about 20 steps and catches up quickly. GPT-3 and Llama 2 used AdamW with $\beta_1 = 0.9$, $\beta_2 = 0.95$, weight decay 0.1 and clipping at 1.0.
+
+    **Fixes, roughly in the order to try them:**
+
+    - **Look at the data** around the spike. A batch of garbage or repeated text can cause it. Skipping it is cheap.
+    - **Rewind and skip.** Restart from a checkpoint before the spike and skip the batches around it. PaLM did this: restart about 100 steps earlier and skip roughly 200–500 batches.
+    - **Lower the peak LR**, or decay earlier.
+    - **Longer warmup.**
+    - **Gradient clipping** at 1.0, if it was off or set too high.
+    - **$\beta_2 = 0.95$** instead of 0.999.
+    - **Architecture fixes** for logit growth: QK-norm, z-loss, bf16 instead of fp16 (see [transformer](../../llm/transformer/)).
+
+    **$\varepsilon$ and low precision.** $\varepsilon$ is the floor of the denominator. If $\sqrt{\hat v}$ is much smaller than $\varepsilon$, the update becomes $\eta\,\hat m / \varepsilon$: a small, SGD-like step. So a bigger $\varepsilon$ damps updates of weights with tiny gradients. Llama 2 used $\varepsilon = 10^{-5}$ instead of the default $10^{-8}$. Precision matters too:
+
+    - In **fp16**, $10^{-8}$ is not representable: the smallest positive fp16 number is about $6 \cdot 10^{-8}$, so $10^{-8}$ rounds to 0 and you divide by almost zero. This is one reason the optimizer runs in fp32.
+    - In **bf16**, the range is fine (same exponent as fp32), but there are only 8 bits of precision. The next bf16 number after 1.0 is $1 + 2^{-7} \approx 1.0078$. So adding an update of $10^{-4}$ to a weight of 1.0 in bf16 changes nothing: the update is rounded away. That is why training keeps **fp32 master weights**: compute in bf16, but apply the update to an fp32 copy.
+    - **Loss scaling** is needed with fp16 (small gradients underflow), not with bf16. Details: [backprop](../backprop/) and [quantization](../../llm/quantization/).
+
+    **Which weights get weight decay.** Decay the weight matrices of linear and conv layers. Do **not** decay biases or the gain $\gamma$ of LayerNorm or RMSNorm. Decaying a norm gain pulls the layer's output scale toward zero; it does not regularize anything useful. Embeddings vary: some codebases decay them, some do not. The simple rule in the code above (`p.ndim >= 2` decays) is what nanoGPT does.
+  ru: |
+    Почему это важно: разошедшийся запуск сжигает дни работы GPU. Интервьюер хочет услышать, на что вы посмотрите и в каком порядке будете пробовать исправления.
+
+    **Как это выглядит.** Лосс плавно падает, а потом за несколько шагов подскакивает (например, с 2.1 до 4). Иногда он восстанавливается за несколько сотен шагов, часто до чуть худшего уровня. Иногда уходит в NaN. Прямо перед скачком подскакивает норма градиента, часто в 10 раз и больше. Перед этим часто какое-то время растут большие активации или логиты attention.
+
+    **Механизм, характерный для Adam.** Некоторые веса долго получают крошечные градиенты, и их $\hat v$ становится крошечным. Когда вдруг приходит большой градиент, $\hat m$ реагирует примерно за 10 шагов, а $\hat v$ нужно около $1/(1-\beta_2)$ шагов, чтобы догнать: 1000 шагов при $\beta_2 = 0.999$. Всё это время $\hat m / \sqrt{\hat v}$ огромное, и шаг тоже. Поэтому в больших запусках LLM берут **$\beta_2 = 0.95$**: тогда $v$ усредняет примерно 20 шагов и быстро догоняет. GPT-3 и Llama 2 обучались с AdamW, $\beta_1 = 0.9$, $\beta_2 = 0.95$, weight decay 0.1 и клиппингом на 1.0.
+
+    **Способы лечения, примерно в том порядке, в котором их стоит пробовать:**
+
+    - **Посмотреть на данные** вокруг всплеска. Причиной может быть батч с мусором или повторяющимся текстом. Пропустить его дёшево.
+    - **Откатиться и пропустить.** Перезапуститься с чекпоинта до всплеска и пропустить батчи вокруг него. Так делали в PaLM: перезапуск примерно на 100 шагов раньше и пропуск примерно 200–500 батчей.
+    - **Снизить пиковый LR** или начать спад раньше.
+    - **Удлинить warmup.**
+    - **Клиппинг градиента** на 1.0, если он был выключен или стоял слишком высоко.
+    - **$\beta_2 = 0.95$** вместо 0.999.
+    - **Исправления в архитектуре** против роста логитов: QK-norm, z-loss, bf16 вместо fp16 (см. [трансформер](../../llm/transformer/)).
+
+    **$\varepsilon$ и низкая точность.** $\varepsilon$ — нижняя граница знаменателя. Если $\sqrt{\hat v}$ намного меньше $\varepsilon$, шаг становится $\eta\,\hat m / \varepsilon$: маленьким, как у SGD. То есть больший $\varepsilon$ гасит шаги весов с крошечными градиентами. В Llama 2 брали $\varepsilon = 10^{-5}$ вместо $10^{-8}$ по умолчанию. Важна и точность:
+
+    - В **fp16** число $10^{-8}$ непредставимо: самое маленькое положительное число fp16 — около $6 \cdot 10^{-8}$, поэтому $10^{-8}$ округляется до 0, и вы делите почти на ноль. Это одна из причин, почему оптимизатор работает в fp32.
+    - В **bf16** с диапазоном всё в порядке (порядок как у fp32), но точности всего 8 бит. Следующее после 1.0 число bf16 — $1 + 2^{-7} \approx 1.0078$. Поэтому прибавка $10^{-4}$ к весу 1.0 в bf16 ничего не меняет: шаг округляется до нуля. Вот зачем при обучении хранят **fp32 master-веса (master weights)**: считаем в bf16, а шаг применяем к fp32-копии.
+    - **Loss scaling** нужен с fp16 (маленькие градиенты уходят в ноль), но не с bf16. Подробности: [backprop](../backprop/) и [квантизация](../../llm/quantization/).
+
+    **К каким весам применять weight decay.** К матрицам весов линейных и свёрточных слоёв. **Не** применять к bias и к масштабу $\gamma$ у LayerNorm или RMSNorm. Decay масштаба нормализации тянет масштаб выхода слоя к нулю и ничего полезного не регуляризует. С embedding по-разному: в одних кодовых базах их decay-ят, в других нет. Простое правило из кода выше (`p.ndim >= 2` — применять decay) — так делает nanoGPT.
+
+h.tuning: { en: "Tuning: LR finder, per-layer LR, SGD vs Adam", ru: "Настройка: LR finder, LR по слоям, SGD vs Adam" }
+tuning.teaser: { en: "how to find a learning rate fast, layer-wise LR decay for fine-tuning, and the SGD vs Adam debate", ru: "как быстро найти learning rate, layer-wise LR decay для fine-tuning и спор SGD vs Adam" }
+tuning.body:
+  en: |
+    Why it matters: the LR is the hyperparameter with the biggest effect. Knowing cheap ways to set it, and when the "obvious" optimizer is wrong, saves whole sweeps.
+
+    **LR finder** (Leslie Smith, 2015; `lr_find` in fastai). Run a few hundred steps while raising the LR exponentially, for example from $10^{-7}$ to 10. Plot loss against LR. The loss first stays flat, then falls, then explodes. Pick an LR somewhat below the point where the loss falls fastest, often about 10 times smaller than where it starts to explode. It takes minutes. It is a heuristic for small and medium runs; large LLM runs instead use sweeps on small models plus scaling rules (see the Lead block).
+
+    **Per-layer learning rates for fine-tuning.** Lower layers of a pretrained model hold general features (edges, syntax). Upper layers are more task-specific. So change the lower layers less:
+
+    - **Layer-wise LR decay (LLRD):** $\eta_l = \eta_{\text{top}} \cdot \xi^{\,L - l}$ for layer $l$ of $L$, with $\xi$ below 1 (values from about 0.65 to 0.9 are common). For example, with $\xi = 0.8$ and 12 layers, the bottom layer gets $0.8^{11} \approx 0.09$ of the top LR. It is common when fine-tuning BERT-like models and ViTs (ELECTRA and BEiT used it). ULMFiT called it "discriminative fine-tuning".
+    - **A new head with a higher LR:** a freshly initialised classifier or detection head often gets about 10 times the backbone's LR.
+    - LR ranges for LLM fine-tuning (full, LoRA, DPO) are on the [fine-tuning](../../llm/fine-tuning/) page.
+
+    **SGD vs Adam: the generalisation debate.** State it carefully:
+
+    - Wilson et al. (2017) found that adaptive methods (Adam, RMSProp) reached lower training loss but sometimes **generalised worse** than well-tuned SGD on image classification.
+    - Part of that gap was the L2-vs-decay problem. AdamW with tuned weight decay closes much of it.
+    - **In practice:** SGD with momentum 0.9 and a step or cosine schedule is still a standard, strong recipe for ResNet-style CNN classification. Modern vision transformers and even ConvNeXt are trained with AdamW.
+    - **Transformers need Adam-style optimizers.** SGD trains them much worse. One explanation (Zhang et al., 2020): their gradient noise is heavy-tailed, and different blocks (embeddings, attention, MLP) have very different gradient scales. A per-weight step size handles both.
+
+    **Mixed precision and the optimizer.** In a bf16 or fp16 run:
+
+    1. Forward and backward run in low precision. Gradients arrive in bf16/fp16 (or fp32, depending on the setup).
+    2. The optimizer holds **fp32 master weights** and fp32 $m$, $v$. It does the update in fp32.
+    3. The updated weights are copied back to bf16 for the next forward pass.
+
+    With fp16, add **loss scaling** (multiply the loss by a big factor before backward, unscale before the optimizer step; skip the step if any gradient is inf). With bf16 it is not needed: bf16 has the same range as fp32.
+  ru: |
+    Почему это важно: LR — гиперпараметр с самым большим влиянием. Если знать дешёвые способы его выбрать и понимать, когда «очевидный» оптимизатор не подходит, можно сэкономить целые серии экспериментов.
+
+    **LR finder** (Leslie Smith, 2015; `lr_find` в fastai). Запустите несколько сотен шагов, экспоненциально увеличивая LR, например от $10^{-7}$ до 10. Постройте лосс в зависимости от LR. Сначала лосс стоит на месте, потом падает, потом взрывается. Возьмите LR немного ниже точки, где лосс падает быстрее всего, — часто примерно в 10 раз меньше, чем там, где он начинает взрываться. Это занимает минуты. Это эвристика для небольших и средних задач; в больших запусках LLM вместо неё перебирают LR на маленьких моделях и применяют правила масштабирования (см. блок Lead).
+
+    **Свой learning rate для слоёв при fine-tuning.** Нижние слои предобученной модели хранят общие признаки (края, синтаксис). Верхние слои ближе к конкретной задаче. Поэтому нижние слои стоит менять меньше:
+
+    - **Layer-wise LR decay (LLRD):** $\eta_l = \eta_{\text{top}} \cdot \xi^{\,L - l}$ для слоя $l$ из $L$, где $\xi$ меньше 1 (частые значения — примерно от 0.65 до 0.9). Например, при $\xi = 0.8$ и 12 слоях нижний слой получает $0.8^{11} \approx 0.09$ от верхнего LR. Это частый приём при fine-tuning моделей вроде BERT и ViT (его использовали ELECTRA и BEiT). В ULMFiT это называли «discriminative fine-tuning».
+    - **Новая голова с большим LR:** свежеинициализированный классификатор или голова детектора часто получает LR примерно в 10 раз больше, чем бэкбон.
+    - Диапазоны LR для fine-tuning LLM (полный, LoRA, DPO) — на странице [fine-tuning](../../llm/fine-tuning/).
+
+    **SGD vs Adam: спор об обобщении.** Формулируйте осторожно:
+
+    - Wilson et al. (2017) обнаружили, что адаптивные методы (Adam, RMSProp) достигали меньшего лосса на обучении, но иногда **обобщали хуже**, чем хорошо настроенный SGD, на классификации картинок.
+    - Часть этого разрыва объяснялась проблемой L2 vs decay. AdamW с настроенным weight decay закрывает его в значительной мере.
+    - **На практике:** SGD с momentum 0.9 и ступенчатым или косинусным расписанием — по-прежнему стандартный сильный рецепт для классификации CNN в стиле ResNet. Современные визуальные трансформеры и даже ConvNeXt обучают с AdamW.
+    - **Трансформерам нужны оптимизаторы в стиле Adam.** SGD обучает их намного хуже. Одно из объяснений (Zhang et al., 2020): у них шум градиента с тяжёлыми хвостами (heavy-tailed), а у разных блоков (embedding, attention, MLP) очень разный масштаб градиентов. Свой шаг для каждого веса справляется и с тем, и с другим.
+
+    **Mixed precision и оптимизатор.** В запуске с bf16 или fp16:
+
+    1. Прямой и обратный проход идут в низкой точности. Градиенты приходят в bf16/fp16 (или в fp32, зависит от настройки).
+    2. Оптимизатор хранит **fp32 master-веса** и $m$, $v$ в fp32. Шаг он делает в fp32.
+    3. Обновлённые веса копируются обратно в bf16 для следующего прямого прохода.
+
+    С fp16 добавьте **loss scaling** (умножить лосс на большой множитель перед backward, разделить обратно перед шагом оптимизатора; пропустить шаг, если какой-то градиент равен inf). С bf16 это не нужно: у bf16 такой же диапазон, как у fp32.
+
+h.memopt: { en: "Memory-saving and newer optimizers", ru: "Экономные по памяти и новые оптимизаторы" }
+memopt.teaser: { en: "8-bit Adam, Adafactor, Lion, Muon, Shampoo and SOAP: what each stores and when to use it", ru: "8-битный Adam, Adafactor, Lion, Muon, Shampoo и SOAP: что каждый хранит и когда его брать" }
+memopt.body:
+  en: |
+    Why it matters: Adam's 8 bytes per parameter is often the biggest single item in training memory. And "should we switch to Muon?" is a question teams now ask.
+
+    <div class="table-wrap">
+
+    | Optimizer | What it stores per weight matrix | Memory vs AdamW (8 B/param) | One-line idea |
+    |---|---|---|---|
+    | **8-bit Adam** | $m$, $v$ in 8 bits | ≈ 2 B/param (4× less) | quantize the state block by block |
+    | **Adafactor** | row and column averages of $g^2$; often no $m$ | ≈ 0 for matrices | factor the second moment |
+    | **Lion** | $m$ only | 4 B/param (2× less) | step = sign of a momentum mix |
+    | **Muon** | momentum only | 4 B/param for matrices | orthogonalise the momentum matrix |
+    | **Shampoo / SOAP** | two preconditioner matrices per layer, plus more | more than AdamW | use correlations between rows and columns |
+
+    </div>
+
+    - **8-bit Adam** (Dettmers et al., 2021; `bitsandbytes`). It stores $m$ and $v$ in 8 bits. It splits each tensor into small blocks (2048 values in the paper), each with its own scale, so one outlier spoils only its block. Each step dequantizes, updates in fp32 and quantizes back. The paper matched 32-bit Adam on its benchmarks. A 7B model's state drops from 56 GB to about 14 GB. It is a common default for fine-tuning on one GPU.
+    - **Adafactor** (Shazeer & Stern, 2018). For an $n \times m$ matrix it keeps the running average of $g^2$ summed over each row ($n$ numbers) and over each column ($m$ numbers). It rebuilds the full $v$ approximately as their outer product. For a $4096 \times 4096$ matrix that is $8192$ numbers instead of about 16.8 million. It often drops the first moment too. T5 was trained with it. It needs care: update clipping and relative step sizes are part of the recipe.
+    - **Lion** (Chen et al., 2023, found by automated program search at Google). Update: $w \leftarrow w - \eta\,(\text{sign}(\beta_1 m + (1-\beta_1) g) + \lambda w)$, then $m \leftarrow \beta_2 m + (1-\beta_2) g$, with $\beta_1 = 0.9$, $\beta_2 = 0.99$. Every weight moves by exactly $\pm\eta$, so the update is larger than Adam's. The authors recommend an LR 3–10 times smaller than AdamW's and a weight decay 3–10 times larger. Reported gains vary by task.
+    - **Muon** (Keller Jordan and others, 2024). Only for 2D weight matrices of hidden layers. Take the momentum matrix and replace it by the nearest **orthogonal** matrix ($U V^\top$ from its SVD $U \Sigma V^\top$), computed approximately with 5 Newton–Schulz iterations. In words: all directions of the update get the same size, so a few dominant directions cannot drown out the rest. Embeddings, the output head, biases and norm gains still use AdamW. It set training-speed records on the NanoGPT speedrun (about 1.35× faster than the previous record), and Moonshot AI used a variant (MuonClip) for its large Kimi K2 model.
+    - **Shampoo** (Gupta et al., 2018). A per-layer preconditioner built from two matrices, $L = \sum G G^\top$ and $R = \sum G^\top G$. The update is $L^{-1/4}\, G\, R^{-1/4}$. It uses correlations that a per-element optimizer ignores, but the inverse roots are expensive, so they are recomputed only every few steps. **SOAP** (Vyas et al., 2024) runs Adam in Shampoo's eigenbasis: it rotates the gradient, applies Adam there and rotates back. It is simpler to tune and more stable than Shampoo.
+
+    **A careful conclusion for interviews.** One 2025 comparison of 10 optimizers on 0.1B–1.2B models (Wen et al., "Fantastic Pretraining Optimizers and Where to Find Them") found Muon and SOAP fastest. But their speed-up over a **well-tuned** AdamW shrank from about 1.4× on the small models to about 1.1× on the larger ones. Many earlier claims compared against a poorly tuned AdamW baseline. Treat new optimizers as promising but not a free win.
+  ru: |
+    Почему это важно: 8 байт на параметр у Adam — часто самая большая отдельная статья памяти при обучении. А вопрос «не перейти ли нам на Muon?» команды задают уже сейчас.
+
+    <div class="table-wrap">
+
+    | Оптимизатор | Что хранит для матрицы весов | Память по сравнению с AdamW (8 Б/параметр) | Идея в одну строку |
+    |---|---|---|---|
+    | **8-битный Adam** | $m$, $v$ в 8 битах | ≈ 2 Б/параметр (в 4 раза меньше) | квантовать состояние поблочно |
+    | **Adafactor** | средние $g^2$ по строкам и столбцам; часто без $m$ | ≈ 0 для матриц | факторизовать второй момент |
+    | **Lion** | только $m$ | 4 Б/параметр (в 2 раза меньше) | шаг = знак смеси momentum |
+    | **Muon** | только momentum | 4 Б/параметр для матриц | ортогонализовать матрицу momentum |
+    | **Shampoo / SOAP** | две матрицы-предобуславливателя (preconditioner) на слой и ещё кое-что | больше, чем AdamW | учитывать корреляции между строками и столбцами |
+
+    </div>
+
+    - **8-битный Adam** (Dettmers et al., 2021; `bitsandbytes`). Хранит $m$ и $v$ в 8 битах. Делит каждый тензор на маленькие блоки (в статье по 2048 значений), у каждого свой масштаб, поэтому один выброс портит только свой блок. На каждом шаге состояние деквантуется, шаг считается в fp32, и результат квантуется обратно. В статье качество совпало с 32-битным Adam на их бенчмарках. Состояние модели 7B падает с 56 ГБ примерно до 14 ГБ. Частый выбор по умолчанию для fine-tuning на одной GPU.
+    - **Adafactor** (Shazeer & Stern, 2018). Для матрицы $n \times m$ хранит скользящее среднее $g^2$, просуммированное по каждой строке ($n$ чисел) и по каждому столбцу ($m$ чисел). Полный $v$ он приблизительно восстанавливает как их внешнее произведение. Для матрицы $4096 \times 4096$ это $8192$ числа вместо примерно 16.8 миллиона. Часто он отказывается и от первого момента. На нём обучали T5. Требует аккуратности: клиппинг шага (update clipping) и относительный размер шага — часть рецепта.
+    - **Lion** (Chen et al., 2023; найден автоматическим поиском программ в Google). Шаг: $w \leftarrow w - \eta\,(\text{sign}(\beta_1 m + (1-\beta_1) g) + \lambda w)$, затем $m \leftarrow \beta_2 m + (1-\beta_2) g$, где $\beta_1 = 0.9$, $\beta_2 = 0.99$. Каждый вес сдвигается ровно на $\pm\eta$, поэтому шаг больше, чем у Adam. Авторы советуют LR в 3–10 раз меньше, чем у AdamW, и weight decay в 3–10 раз больше. Выигрыш, о котором сообщают, зависит от задачи.
+    - **Muon** (Keller Jordan и соавторы, 2024). Только для 2D-матриц весов скрытых слоёв. Берём матрицу momentum и заменяем её ближайшей **ортогональной** матрицей ($U V^\top$ из её SVD $U \Sigma V^\top$), которую приближённо считают 5 итерациями Ньютона–Шульца (Newton–Schulz). Словами: все направления шага получают одинаковый размер, и несколько доминирующих направлений не заглушают остальные. Embedding, выходная голова, bias и масштабы нормализаций по-прежнему идут через AdamW. Muon поставил рекорды скорости обучения в NanoGPT speedrun (примерно в 1.35 раза быстрее прошлого рекорда), а Moonshot AI использовала его вариант (MuonClip) для своей большой модели Kimi K2.
+    - **Shampoo** (Gupta et al., 2018). Предобуславливатель для каждого слоя из двух матриц: $L = \sum G G^\top$ и $R = \sum G^\top G$. Шаг равен $L^{-1/4}\, G\, R^{-1/4}$. Он учитывает корреляции, которые поэлементный оптимизатор игнорирует, но обратные корни дорогие, поэтому их пересчитывают только раз в несколько шагов. **SOAP** (Vyas et al., 2024) запускает Adam в собственном базисе (eigenbasis) Shampoo: поворачивает градиент, применяет там Adam и поворачивает обратно. Его проще настраивать, и он стабильнее Shampoo.
+
+    **Аккуратный вывод для интервью.** Одно сравнение 10 оптимизаторов 2025 года на моделях 0.1B–1.2B (Wen et al., «Fantastic Pretraining Optimizers and Where to Find Them») показало, что Muon и SOAP самые быстрые. Но их ускорение относительно **хорошо настроенного** AdamW упало примерно с 1.4× на маленьких моделях примерно до 1.1× на больших. Многие более ранние заявления сравнивали с плохо настроенным AdamW. Считайте новые оптимизаторы многообещающими, но не бесплатным выигрышем.
+
+h.plan: { en: "Planning a large training run", ru: "Планирование большого обучения" }
+plan.teaser: { en: "choosing optimizer and schedule, rescaling LR and batch for more GPUs, μP for hyperparameter transfer", ru: "выбор оптимизатора и расписания, пересчёт LR и батча при смене числа GPU, μP для переноса гиперпараметров" }
+plan.body:
+  en: |
+    Why it matters: at the Lead level the question is not "what is Adam" but "what would you run, how would you pick the numbers without burning the budget, and what changes when the cluster changes".
+
+    **A safe default for a new large transformer run.**
+
+    - AdamW, $\beta_1 = 0.9$, $\beta_2 = 0.95$, $\varepsilon = 10^{-8}$, weight decay 0.1 on matrices only, global-norm clipping at 1.0.
+    - Linear warmup over a few thousand steps (Llama 2 used 2000), then cosine decay to about 10% of the peak, or WSD if you want to extend the run or branch decays later.
+    - bf16 compute with fp32 master weights and fp32 optimizer state.
+    - **Peak LR from a sweep on small models**, not a guess. Larger models need smaller LRs: in the GPT-3 paper the peak LR went from $6 \cdot 10^{-4}$ for the 125M model to $0.6 \cdot 10^{-4}$ for 175B.
+    - **Count the schedule in tokens, not steps.** Then changing the batch size does not silently stretch or squeeze warmup and decay.
+
+    **When to try a newer optimizer** (Muon, SOAP, Lion): only after a fair comparison at two or three model sizes, with a separate LR sweep for each optimizer. Hyperparameters do not transfer between optimizers. Also check the systems cost: Muon's Newton–Schulz step needs whole weight matrices, which interacts with sharded setups like ZeRO/FSDP.
+
+    **Changing the number of GPUs.** The global batch is per-GPU batch × number of GPUs × gradient-accumulation steps.
+
+    - **Keep the global batch fixed** (for example, 64 → 256 GPUs and accumulation 4 → 1). Then nothing else changes. The run should match the old one up to noise. This is the safest option.
+    - **If the global batch grows by $k$**, re-tune instead of trusting a formula:
+      - **LR:** start from $\sqrt{k}$ times for Adam ($k$ times for SGD), then do a short sweep. Above the critical batch size, more batch buys little.
+      - **Warmup:** keep it fixed in tokens. In steps that means $k$ times fewer.
+      - **Total steps:** for a fixed token budget, $k$ times fewer.
+      - **Weight decay:** PyTorch multiplies $\lambda$ by the LR, so a new LR changes the effective decay too.
+      - **$\beta_2$:** its memory is about $1/(1-\beta_2)$ steps (20 steps for 0.95). With fewer, bigger steps, that is a longer stretch of data.
+      - **BatchNorm** statistics depend on the per-GPU batch (CV models).
+
+    **μP (maximal update parametrisation).** Yang et al., "Tensor Programs V" (2022).
+
+    - **The problem:** with the standard setup, the best LR shifts as you make the model wider. An LR tuned on a small model is wrong for the big one. Tuning the big one directly is too expensive.
+    - **The idea in plain words:** change how the initialisation and the per-layer LRs scale with width. Then each layer's update changes its activations by about the same amount, whatever the width. For Adam, roughly: the LR of hidden weight matrices shrinks like $1/\text{width}$, and the output layer is scaled down as width grows.
+    - **The payoff:** the best LR, init scale and similar hyperparameters stay about the same as width grows. You tune a small proxy model and copy the values (*μTransfer*). The paper tuned a 40M model and transferred it to a 6.7B GPT-3-style model. It beat the published 6.7B GPT-3 numbers, with tuning cost about 7% of one pretraining run.
+    - **Caveats:**
+      - It transfers across **width**. Depth, batch size, training length and regularisation need their own rules or checks.
+      - It is easy to implement wrongly. Verify it with a "coordinate check": activation sizes after a few steps should not change with width.
+  ru: |
+    Почему это важно: на уровне Lead вопрос не «что такое Adam», а «что бы вы запустили, как подобрать числа, не спалив бюджет, и что меняется, когда меняется кластер».
+
+    **Безопасный выбор по умолчанию для нового большого обучения трансформера.**
+
+    - AdamW, $\beta_1 = 0.9$, $\beta_2 = 0.95$, $\varepsilon = 10^{-8}$, weight decay 0.1 только для матриц, клиппинг по общей норме на 1.0.
+    - Линейный warmup на несколько тысяч шагов (у Llama 2 — 2000), потом косинусный спад примерно до 10% от пика, или WSD, если хотите потом продлить обучение или запускать спады от разных чекпоинтов.
+    - Вычисления в bf16, master-веса и состояние оптимизатора в fp32.
+    - **Пиковый LR — из перебора на маленьких моделях**, а не наугад. Большим моделям нужен меньший LR: в статье про GPT-3 пиковый LR шёл от $6 \cdot 10^{-4}$ для модели 125M до $0.6 \cdot 10^{-4}$ для 175B.
+    - **Считайте расписание в токенах, а не в шагах.** Тогда смена размера батча не растянет и не сожмёт warmup и спад незаметно для вас.
+
+    **Когда пробовать новый оптимизатор** (Muon, SOAP, Lion): только после честного сравнения на двух-трёх размерах модели, с отдельным перебором LR для каждого оптимизатора. Гиперпараметры между оптимизаторами не переносятся. Проверьте и системную цену: шагу Ньютона–Шульца в Muon нужны целые матрицы весов, а это плохо сочетается с шардированием вроде ZeRO/FSDP.
+
+    **Смена числа GPU.** Глобальный батч = батч на GPU × число GPU × шаги накопления градиента (gradient accumulation).
+
+    - **Оставьте глобальный батч прежним** (например, 64 → 256 GPU и накопление 4 → 1). Тогда больше ничего не меняется. Запуск должен совпасть со старым с точностью до шума. Это самый безопасный вариант.
+    - **Если глобальный батч вырос в $k$ раз**, перенастройте, а не доверяйте формуле:
+      - **LR:** начните с умножения на $\sqrt{k}$ для Adam (на $k$ для SGD), потом сделайте короткий перебор. Выше критического батча больший батч почти ничего не даёт.
+      - **Warmup:** держите его постоянным в токенах. В шагах это значит в $k$ раз меньше.
+      - **Всего шагов:** при фиксированном бюджете токенов — в $k$ раз меньше.
+      - **Weight decay:** PyTorch умножает $\lambda$ на LR, поэтому новый LR меняет и эффективный decay.
+      - **$\beta_2$:** его память — около $1/(1-\beta_2)$ шагов (20 шагов при 0.95). При меньшем числе более крупных шагов это более длинный отрезок данных.
+      - **Статистика BatchNorm** зависит от батча на GPU (модели CV).
+
+    **μP (maximal update parametrisation).** Yang et al., «Tensor Programs V» (2022).
+
+    - **Проблема:** при стандартной настройке лучший LR сдвигается, когда модель становится шире. LR, подобранный на маленькой модели, не подходит большой. А подбирать на большой слишком дорого.
+    - **Идея простыми словами:** изменить то, как инициализация и LR каждого слоя масштабируются с шириной. Тогда шаг каждого слоя меняет его активации примерно на одну и ту же величину при любой ширине. Для Adam примерно так: LR скрытых матриц уменьшается как $1/\text{width}$, а выходной слой с ростом ширины масштабируется вниз.
+    - **Выигрыш:** лучший LR, масштаб инициализации и похожие гиперпараметры почти не меняются с ростом ширины. Вы настраиваете маленькую модель-заместителя (proxy) и копируете значения (*μTransfer*). В статье настроили модель на 40M и перенесли на модель в стиле GPT-3 размером 6.7B. Она превзошла опубликованные результаты GPT-3 6.7B, а настройка стоила около 7% от одной претренировки.
+    - **Оговорки:**
+      - Перенос работает по **ширине**. Для глубины, размера батча, длины обучения и регуляризации нужны свои правила или проверки.
+      - Его легко реализовать неправильно. Проверяйте «coordinate check»: размеры активаций после нескольких шагов не должны меняться с шириной.
+
+h.monitor: { en: "Monitoring and recovering a long run", ru: "Мониторинг и восстановление долгого обучения" }
+monitor.teaser: { en: "what to log, what a failed run costs, checkpoint interval and rollback policy", ru: "что логировать, сколько стоит упавший запуск, интервал чекпоинтов и политика отката" }
+monitor.body:
+  en: |
+    Why it matters: on a large cluster, an unnoticed divergence or a lost day of progress costs real money. A Lead is expected to design the safety net before the run starts.
+
+    **What to log every step (or every few steps):**
+
+    - **Loss:** training loss, raw and smoothed, plus validation loss on a fixed set at regular intervals.
+    - **Gradient norm before clipping**, globally and per layer group, and the **fraction of steps that were clipped**. A rising clip rate is an early warning.
+    - **The LR actually applied**, read from the optimizer. A scheduler bug, such as a schedule counted in steps when the batch changed, is a classic silent failure.
+    - **Update-to-weight ratio** per layer, $\lVert \Delta w \rVert / \lVert w \rVert$. A classic rule of thumb from Stanford's CS231n course is around $10^{-3}$. Watch for layers far above or below the rest, or sudden jumps, more than for the exact value.
+    - **Activation and logit scale:** RMS of activations per layer, the largest attention logit, the output logit norm.
+    - **System signals:** fp16 loss scale (if used), NaN/inf counters, tokens per second.
+    - **Alert** when the gradient norm goes above, for example, 5× its running median.
+
+    **What a failure costs.** Say 1000 GPUs at \$2 per GPU-hour: \$2,000 per hour, \$48,000 per day. A divergence noticed 12 hours late, rolled back to a checkpoint from a day before it, wastes about 1.5 days: about \$72,000, plus the calendar time.
+
+    **How often to checkpoint.** A classic approximation (Young's formula) for the best interval is
+
+    $$
+    \tau \approx \sqrt{2\,\delta\,M}
+    $$
+
+    where $\delta$ is the time to write a checkpoint and $M$ the mean time between failures. Example: $\delta = 2$ min, $M = 8$ hours $= 480$ min. Then $\tau \approx \sqrt{2 \cdot 2 \cdot 480} = \sqrt{1920} \approx 44$ minutes. Asynchronous, sharded checkpoints make $\delta$ small, so you can save more often.
+
+    **Rollback policy:**
+
+    - **Save everything needed to resume exactly:** weights, optimizer state ($m$, $v$), scheduler step, RNG states, and the data-loader position. Without the data position you cannot skip or replay the exact batches around a spike.
+    - **Keep several recent checkpoints plus some older ones.** A slow drift can start long before the visible spike.
+    - **Automate the common case.** On a detected spike, rewind to the last good checkpoint, skip the next few hundred batches, and resume. If it repeats, lower the LR or the clipping threshold and alert a human.
+    - **Keep a run logbook:** every restart, its cause and the change made. Meta published such a logbook for OPT-175B; it shows how many manual restarts a large run can need.
+  ru: |
+    Почему это важно: на большом кластере незамеченное расхождение или потерянный день прогресса стоят реальных денег. От Lead ждут, что он спроектирует страховку до старта обучения.
+
+    **Что логировать на каждом шаге (или раз в несколько шагов):**
+
+    - **Лосс:** на обучении, сырой и сглаженный, плюс лосс на фиксированной валидации через равные интервалы.
+    - **Норма градиента до клиппинга**, общая и по группам слоёв, и **доля шагов, где сработал клиппинг**. Рост этой доли — ранний сигнал тревоги.
+    - **LR, который реально применён**, — прочитанный из оптимизатора. Баг в планировщике, например расписание в шагах после смены батча, — классическая тихая поломка.
+    - **Отношение шага к весу (update-to-weight ratio)** для каждого слоя, $\lVert \Delta w \rVert / \lVert w \rVert$. Классическое эмпирическое правило из курса CS231n (Стэнфорд) — около $10^{-3}$. Важнее точного значения следить за слоями, которые сильно выше или ниже остальных, и за резкими скачками.
+    - **Масштаб активаций и логитов:** RMS активаций по слоям, самый большой логит attention, норма выходных логитов.
+    - **Системные сигналы:** масштаб loss scaling для fp16 (если используется), счётчики NaN/inf, токенов в секунду.
+    - **Алерт**, когда норма градиента превышает, например, 5× своей скользящей медианы.
+
+    **Сколько стоит поломка.** Пусть 1000 GPU по \$2 за GPU-час: \$2 000 в час, \$48 000 в день. Расхождение, замеченное на 12 часов позже, с откатом на чекпоинт за сутки до него, сжигает около 1.5 дня: примерно \$72 000 плюс календарное время.
+
+    **Как часто сохранять чекпоинты.** Классическое приближение (формула Янга, Young's formula) для лучшего интервала:
+
+    $$
+    \tau \approx \sqrt{2\,\delta\,M}
+    $$
+
+    где $\delta$ — время записи чекпоинта, а $M$ — среднее время между сбоями. Пример: $\delta = 2$ мин, $M = 8$ часов $= 480$ мин. Тогда $\tau \approx \sqrt{2 \cdot 2 \cdot 480} = \sqrt{1920} \approx 44$ минуты. Асинхронные шардированные чекпоинты делают $\delta$ маленьким, и сохранять можно чаще.
+
+    **Политика отката:**
+
+    - **Сохраняйте всё, что нужно для точного продолжения:** веса, состояние оптимизатора ($m$, $v$), шаг планировщика, состояния RNG и позицию в загрузчике данных. Без позиции в данных нельзя пропустить или повторить именно те батчи, что были вокруг всплеска.
+    - **Храните несколько последних чекпоинтов и несколько старых.** Медленный дрейф может начаться задолго до видимого всплеска.
+    - **Автоматизируйте типичный случай.** При обнаруженном всплеске откатиться на последний хороший чекпоинт, пропустить следующие несколько сотен батчей и продолжить. Если повторяется — снизить LR или порог клиппинга и позвать человека.
+    - **Ведите журнал запуска:** каждый перезапуск, его причина и что изменили. Meta опубликовала такой журнал для OPT-175B; по нему видно, сколько ручных перезапусков может понадобиться большому обучению.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Adam with `weight_decay` is AdamW." In `torch.optim.Adam` the decay is L2 added to the gradient, and it gets divided by $\sqrt{\hat v}$. AdamW shrinks every weight directly by $(1 - \eta\lambda)$.
+    - "Bias correction is a minor detail." Without it, Adam's first steps are wrong by a large factor (more than 3× in the worked example), and the correction for $v$ stays noticeable for thousands of steps.
+    - "Adam doesn't need learning-rate tuning." $\eta$ is still the most important hyperparameter: it is roughly the largest step per weight. Defaults are a starting point.
+    - "Clipping by value is the same as clipping by norm." Value clipping caps each element and changes the direction; global-norm clipping keeps the direction and only shortens the step.
+    - "Double the batch, double the LR, always." The linear rule is an SGD heuristic that needs warmup and breaks at large batches; for Adam the square-root rule is a better start, and both need a check.
+    - "Warmup is only for transformers." It also helped large-batch SGD on ResNets, and it protects Adam while its second-moment estimate is still noisy.
+    - "Weight decay should apply to all parameters." Decaying biases and norm gains has no regularizing benefit and can hurt; decay the weight matrices.
+  ru: |
+    - «Adam с `weight_decay` — это AdamW». В `torch.optim.Adam` decay — это L2, прибавленная к градиенту, и она делится на $\sqrt{\hat v}$. AdamW уменьшает каждый вес напрямую в $(1 - \eta\lambda)$ раз.
+    - «Коррекция смещения — мелкая деталь». Без неё первые шаги Adam ошибаются в разы (больше чем в 3 раза в примере выше), а поправка для $v$ заметна тысячи шагов.
+    - «Adam не нужно подбирать learning rate». $\eta$ — по-прежнему самый важный гиперпараметр: это примерно самый большой шаг для веса. Значения по умолчанию — лишь стартовая точка.
+    - «Клиппинг по значению — то же, что клиппинг по норме». Клиппинг по значению обрезает каждый элемент и меняет направление; клиппинг по общей норме сохраняет направление и только укорачивает шаг.
+    - «Удвоили батч — удвойте LR, всегда». Линейное правило — эвристика для SGD, ему нужен warmup, и оно ломается на больших батчах; для Adam лучше начинать с правила квадратного корня, и оба нужно проверять.
+    - «Warmup нужен только трансформерам». Он помогал и SGD с большим батчем на ResNet, и он защищает Adam, пока оценка второго момента ещё шумная.
+    - «Weight decay нужно применять ко всем параметрам». Decay для bias и масштабов нормализации не даёт пользы как регуляризация и может навредить; применяйте его к матрицам весов.

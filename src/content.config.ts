@@ -41,6 +41,8 @@ export const VIZ = [
   "TokenCalc",
   "WhatGetsTrained",
   "LoraMix",
+  "OptimizerRace",
+  "LrSchedule",
 ] as const;
 
 export type Block =
