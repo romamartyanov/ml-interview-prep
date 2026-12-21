@@ -5,6 +5,8 @@ This is the required process for every new topic (concept page, system-design ca
 ## 1. Plan
 - Pick the slug, track, order, title, related topics, question id prefix and drill slug.
 - Write a short topic outline for Mid → Senior → Lead, the visualisation ideas and the drill spec.
+- Set the topic's **level** (Mid, Senior or Lead). A topic does not have to start at Mid: hard topics that matter only for Senior or Lead roles are written in full and clearly marked with their level. Such a page may skip the basics and link to the pages that cover them; its questions start at its level.
+  - Concept pages have no page-level `level` field yet (only Senior/Lead depth-gated blocks and per-question levels). Before the first Senior- or Lead-only page, add one to the concept schema in `src/content.config.ts` and show it as a badge on the page and in the menu; until then, state the level in the page's opening text.
 - Ask the owner only when a choice is really theirs (for example, which topics come next).
 
 ## 2. Write (one agent per topic, in parallel)
@@ -42,6 +44,8 @@ This is the required process for every new topic (concept page, system-design ca
 ## Resume here
 
 Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to keep adding interview-useful topics of my choice, **one agent at a time**, each through this workflow (fact-check before publishing). Keep the crash course in mind: new topics may get a crash-course entry (`src/i18n/crash.yaml` + `ORDER` in `src/pages/[lang]/crash.astro`).
+
+**Full topic map:** `docs/TOPIC_MAP.md` lists every topic worth covering (110 rows) with its level, status and a suggested order for Batches 5–10. Pick the next topics from it after Batch 4, with the owner's go-ahead for "New idea" rows, and update its Status column when a topic is queued or published.
 
 **Batch 4 queue (my choice, owner approved "topics useful in interviews"), one agent at a time, fact-check in pairs, publish after each fact-check:**
 
