@@ -174,7 +174,7 @@ nopt-muon-cost.answer:
 
     **Why a naive data-parallel run is slow.** Forward and backward are split across 512 ranks: each GPU does $1{,}135 / 512 \approx 2.2$ TFLOP for this matrix. If every rank gathers the full gradient and runs NS itself, each GPU does the full 4.4 TFLOP: the optimizer costs **about 200%** of that matrix's compute, plus the gather. With ZeRO/FSDP the gradient is sharded elementwise, so the gather is unavoidable.
 
-    **Fixes.** Give each rank a subset of whole matrices: it runs NS on those and the orthogonalised updates are all-gathered (Keller Jordan's implementation does this). Moonshot's Distributed Muon on ZeRO-1 gathers the gradient of each matrix within the data-parallel group, runs NS, and keeps the local shard; they report the optimizer at roughly 1–3% of forward/backward time. Balance the load (MLP matrices are about 2.7× larger than $d \times d$ ones), overlap with communication, and remember tensor-parallel shards need a gather inside the TP group.
+    **Fixes.** Give each rank a subset of whole matrices: it runs NS on those and updates them, and the updated matrices are all-gathered (Keller Jordan's implementation does this, on top of plain data parallel where the gradients are already all-reduced). Moonshot's Distributed Muon on ZeRO-1 gathers the gradient of each matrix within the data-parallel group, runs NS, and keeps the local shard; they report the optimizer at roughly 1–3% of forward/backward time. Balance the load (MLP matrices are about 2.7× larger than $d \times d$ ones), overlap with communication, and remember tensor-parallel shards need a gather inside the TP group.
   ru: |
     **Стоимость итерации.** Для матрицы $n \times m$ с $m \le n$: $XX^\top$ стоит $2nm^2$, её квадрат $2m^3$, умножение обратно $2nm^2$, итого около $2(2nm^2 + m^3)$ FLOPs. Прямой и обратный проход через матрицу стоят $6nmB$ для $B$ токенов.
 
@@ -192,7 +192,7 @@ nopt-muon-cost.answer:
 
     **Почему наивный data parallel медленный.** Прямой и обратный проход делятся между 512 рангами: каждая GPU делает $1{,}135 / 512 \approx 2.2$ TFLOP для этой матрицы. Если каждый ранг собирает полный градиент и сам запускает NS, каждая GPU делает все 4.4 TFLOP: оптимизатор стоит **около 200%** вычислений этой матрицы, плюс сбор. С ZeRO/FSDP градиент шардирован поэлементно, так что без сбора не обойтись.
 
-    **Решения.** Дать каждому рангу подмножество целых матриц: он запускает NS для них, а ортогонализованные шаги собираются через all-gather (так сделана реализация Келлера Джордана). Distributed Muon от Moonshot поверх ZeRO-1 собирает градиент каждой матрицы внутри группы data parallel, запускает NS и оставляет свой шард; они сообщают, что оптимизатор занимает примерно 1–3% времени прямого и обратного прохода. Балансируйте нагрузку (матрицы MLP примерно в 2.7 раза больше матриц $d \times d$), перекрывайте с коммуникациями и помните, что шарды tensor parallel требуют сбора внутри группы TP.
+    **Решения.** Дать каждому рангу подмножество целых матриц: он запускает NS для них и обновляет их, а обновлённые матрицы собираются через all-gather (так сделана реализация Келлера Джордана, поверх обычного data parallel, где градиенты уже прошли all-reduce). Distributed Muon от Moonshot поверх ZeRO-1 собирает градиент каждой матрицы внутри группы data parallel, запускает NS и оставляет свой шард; они сообщают, что оптимизатор занимает примерно 1–3% времени прямого и обратного прохода. Балансируйте нагрузку (матрицы MLP примерно в 2.7 раза больше матриц $d \times d$), перекрывайте с коммуникациями и помните, что шарды tensor parallel требуют сбора внутри группы TP.
 nopt-muon-cost.follow_ups:
   en: ["How does the overhead change if you halve the batch size?", "How would you split NS work for a model with 32 layers and 7 matrices per layer across 64 ranks?"]
   ru: ["Как изменятся накладные расходы, если уменьшить батч вдвое?", "Как распределить работу NS для модели из 32 слоёв по 7 матриц между 64 рангами?"]
@@ -202,13 +202,13 @@ nopt-state-memory.key_points:
   en:
     - "4096² = 16.8M params; FP32 = 4 B per number"
     - "AdamW m, v: 134 MB; Lion and Muon one momentum: 67 MB"
-    - "Shampoo: L, R + inverse roots (2 + 2 numbers/param with square blocks) + grafting/momentum → roughly 400+ MB"
+    - "Shampoo: L, R + inverse roots (2 + 2 numbers/param with square blocks) + grafting/momentum → roughly 340–400+ MB"
     - "SOAP: L, R + eigenvectors + Adam m, v → roughly 400 MB (~3× AdamW)"
     - "7B: AdamW ≈ 54 GB; Muon ≈ 28 GB (AdamW on ~0.26B embeddings/head); SOAP roughly 150+ GB before sharding"
   ru:
     - "4096² = 16.8M параметров; FP32 = 4 Б на число"
     - "AdamW m, v: 134 МБ; Lion и Muon — один momentum: 67 МБ"
-    - "Shampoo: L, R + обратные корни (2 + 2 числа на параметр при квадратных блоках) + grafting/momentum → примерно 400+ МБ"
+    - "Shampoo: L, R + обратные корни (2 + 2 числа на параметр при квадратных блоках) + grafting/momentum → примерно 340–400+ МБ"
     - "SOAP: L, R + собственные векторы + m, v от Adam → примерно 400 МБ (~3× AdamW)"
     - "7B: AdamW ≈ 54 ГБ; Muon ≈ 28 ГБ (AdamW на ~0.26B embedding/голову); SOAP примерно 150+ ГБ до шардирования"
 nopt-state-memory.answer:
@@ -220,7 +220,7 @@ nopt-state-memory.answer:
     | AdamW | $m$, $v$ | $2 \times 67 = 134$ MB |
     | Lion | momentum | 67 MB |
     | Muon | momentum | 67 MB (Newton–Schulz needs only temporary buffers) |
-    | Shampoo | $L$, $R$ ($4096^2$ each), their inverse roots, plus grafting and momentum | roughly $134 + 134 + 67\text{–}134 \approx 400$ MB or more |
+    | Shampoo | $L$, $R$ ($4096^2$ each), their inverse roots, plus grafting and momentum | roughly $134 + 134 + 67\text{–}134 \approx 340\text{–}400$ MB or more |
     | SOAP | $L$, $R$, their eigenvectors, Adam's $m$, $v$ | roughly $134 + 134 + 134 \approx 400$ MB |
 
     **A useful rule** for Shampoo and SOAP: with square $b \times b$ blocks, $L$ and $R$ cost $2b^2$ per block of $b^2$ parameters, i.e. **2 numbers per parameter** for any $b$, and roots or eigenvectors cost 2 more. Without blocking, a very rectangular matrix costs more: $4096 \times 11008$ needs $4096^2 + 11008^2 \approx 138$M numbers for $L$ and $R$, about 3 per parameter.
@@ -240,7 +240,7 @@ nopt-state-memory.answer:
     | AdamW | $m$, $v$ | $2 \times 67 = 134$ МБ |
     | Lion | momentum | 67 МБ |
     | Muon | momentum | 67 МБ (Ньютону–Шульцу нужны только временные буферы) |
-    | Shampoo | $L$, $R$ (по $4096^2$), их обратные корни, плюс grafting и momentum | примерно $134 + 134 + 67\text{–}134 \approx 400$ МБ или больше |
+    | Shampoo | $L$, $R$ (по $4096^2$), их обратные корни, плюс grafting и momentum | примерно $134 + 134 + 67\text{–}134 \approx 340\text{–}400$ МБ или больше |
     | SOAP | $L$, $R$, их собственные векторы, $m$ и $v$ от Adam | примерно $134 + 134 + 134 \approx 400$ МБ |
 
     **Полезное правило** для Shampoo и SOAP: при квадратных блоках $b \times b$ матрицы $L$ и $R$ стоят $2b^2$ на блок из $b^2$ параметров, то есть **2 числа на параметр** при любом $b$, а корни или собственные векторы — ещё 2. Без блоков сильно прямоугольная матрица обходится дороже: для $4096 \times 11008$ нужно $4096^2 + 11008^2 \approx 138$M чисел на $L$ и $R$, около 3 на параметр.
@@ -284,7 +284,7 @@ nopt-fp8-speed.answer:
 
     That matches what you see. For reference, Fishman et al. report up to about 34% higher throughput than BF16 for FP8 training on Gaudi2.
 
-    **Memory is the same because the big items did not change.** AdamW in mixed precision: BF16 weight 2 B, FP32 master 4 B, $m$ and $v$ 8 B, gradient 2 B: about 16 B per parameter. FP8 GEMMs touch none of them; cached FP8 weight copies can even add about 1 B per parameter.
+    **Memory is the same because the big items did not change.** AdamW in mixed precision: BF16 weight 2 B, FP32 master 4 B, $m$ and $v$ 8 B, gradient 2 B: about 16 B per parameter. FP8 GEMMs touch none of them; cached FP8 weight copies can even add about 1–2 B per parameter (an FP8 copy, and on Hopper often its transpose too).
 
     **What I would try next:**
 
@@ -307,7 +307,7 @@ nopt-fp8-speed.answer:
 
     Это совпадает с тем, что вы видите. Для ориентира: Fishman et al. сообщают до примерно 34% большей пропускной способности, чем в BF16, для FP8-обучения на Gaudi2.
 
-    **Память та же, потому что большие статьи не изменились.** AdamW со смешанной точностью: вес BF16 — 2 Б, мастер FP32 — 4 Б, $m$ и $v$ — 8 Б, градиент — 2 Б: около 16 Б на параметр. GEMM в FP8 не трогают ничего из этого; закэшированные FP8-копии весов могут даже добавить около 1 Б на параметр.
+    **Память та же, потому что большие статьи не изменились.** AdamW со смешанной точностью: вес BF16 — 2 Б, мастер FP32 — 4 Б, $m$ и $v$ — 8 Б, градиент — 2 Б: около 16 Б на параметр. GEMM в FP8 не трогают ничего из этого; закэшированные FP8-копии весов могут даже добавить около 1–2 Б на параметр (FP8-копия, а на Hopper часто ещё и её транспонированная версия).
 
     **Что попробую дальше:**
 
@@ -451,7 +451,7 @@ nopt-fp4.answer:
     - attention, embeddings, head, norms in BF16; master weights, weight gradients and optimizer state in FP32;
     - optionally BF16 for the final part of the decay, which closes most of the remaining gap.
 
-    **Risks.** One published large-scale recipe, on one architecture; a loss gap that is small but not zero; less tooling and fewer people who have debugged it; the real speed-up is smaller than the 2× peak over FP8 once you count the BF16 layers and the transforms.
+    **Risks.** One published large-scale recipe, on one architecture; a loss gap that is small but not zero; less tooling and fewer people who have debugged it; the real speed-up is smaller than the 2× peak over FP8 (on B200) once you count the BF16 layers and the transforms.
 
     **My plan:** an NVFP4 pilot next to an MXFP8 baseline at a proxy scale, long enough for late problems; a loss-gap threshold agreed in advance; then a decision. The flagship uses MXFP8 unless the pilot clears the bar.
   ru: |
@@ -470,7 +470,7 @@ nopt-fp4.answer:
     - внимание, embedding, голова, нормализации в BF16; мастер-веса, градиенты весов и состояние оптимизатора в FP32;
     - по желанию BF16 на последнюю часть спада — это закрывает большую часть оставшегося разрыва.
 
-    **Риски.** Один опубликованный рецепт большого масштаба, на одной архитектуре; разрыв по лоссу маленький, но не нулевой; меньше инструментов и меньше людей, которые это отлаживали; реальное ускорение меньше пиковых 2× над FP8, если учесть слои в BF16 и преобразования.
+    **Риски.** Один опубликованный рецепт большого масштаба, на одной архитектуре; разрыв по лоссу маленький, но не нулевой; меньше инструментов и меньше людей, которые это отлаживали; реальное ускорение меньше пиковых 2× над FP8 (на B200), если учесть слои в BF16 и преобразования.
 
     **Мой план:** пилот в NVFP4 рядом с базовой линией MXFP8 на масштабе-заместителе, достаточно долгий для поздних проблем; порог разрыва по лоссу, согласованный заранее; потом решение. Флагман идёт в MXFP8, если пилот не пройдёт планку.
 nopt-fp4.follow_ups:
