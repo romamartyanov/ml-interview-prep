@@ -41,10 +41,11 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-15/17 | transformer, quantization, inference-optimization, fine-tuning, diffusion, dit-flow-matching, gen-fine-tuning, attention intro rework, crash course | done: 1 misleading number + ~13 imprecisions fixed |
 | 2026-12-17 | optimizers | done: 1 caption contradicting its chart + 2 imprecisions (attribution, μP scope) fixed |
 | 2026-12-26 | new-optimizers-fp8 | done: 2 errors (Newton–Schulz baseline slope, page + caption) + 6 imprecisions fixed |
+| 2026-12-26 | metrics | done: 2 errors (VOC AP dates, many-slices odds) + 7 imprecisions (sample sizes give ~50% power, McNemar continuity, reliability-diagram wording, fairness "unless perfect") fixed |
 
 ## Resume here
 
-`new-optimizers-fp8` (core/35, Lead, q prefix `nopt-`, drill `muon-fp8-numpy`) is fact-checked and published (2026-12-26). Next: the Batch 4 queue below (contrastive-clip).
+`new-optimizers-fp8` (core/35, Lead, q prefix `nopt-`, drill `muon-fp8-numpy`) and `metrics` (core/40, Mid, q prefix `met-`, drill `metrics-numpy`, owner asked for wider coverage: 18 questions, 3 labs) are fact-checked and published (2026-12-26). Next: the Batch 4 queue below (contrastive-clip).
 
 Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to keep adding interview-useful topics of my choice, **one agent at a time**, each through this workflow (fact-check before publishing). Keep the crash course in mind: new topics may get a crash-course entry (`src/i18n/crash.yaml` + `ORDER` in `src/pages/[lang]/crash.astro`).
 
@@ -60,7 +61,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 | 4 | distributed-training | llm/70 | dist- | (optional) | queued |
 | 5 | moe | llm/55 | moe- | moe-router-numpy | queued |
 | 6 | vector-search | llm/80 | vs- | ann-numpy | queued |
-| 7 | metrics | core/40 | met- | metrics-numpy | queued |
+| 7 | metrics | core/40 | met- | metrics-numpy | done (fact-checked 2026-12-26) |
 | 8 | segmentation | cv/35 | seg- | (optional) | queued |
 | 9 | tokenization | llm/5 | tok- | bpe-numpy | queued |
 
