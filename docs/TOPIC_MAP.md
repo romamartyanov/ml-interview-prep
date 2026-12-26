@@ -39,7 +39,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | New idea |
 | Scaling laws | Kaplan vs Chinchilla, compute-optimal size vs data, when to stop scaling | Lead | Part of a page |
 | Training stability at scale | Loss spikes in large runs, QK-norm, z-loss, logit soft-capping, μP and hyperparameter transfer, rollback and restart policy | Lead | Part of a page |
-| New optimizers and low-precision training | Shampoo/SOAP, Muon, Lion vs AdamW; FP8 and MXFP4 training, what breaks and how it is checked | Lead | Queued (writing, `new-optimizers-fp8`) |
+| New optimizers and low-precision training | Shampoo/SOAP, Muon, Lion vs AdamW; FP8 and MXFP4 training, what breaks and how it is checked | Lead | Published (`new-optimizers-fp8`, 2026-12-26) |
 
 Scaling laws, mixed precision and parts of training stability are already explained inside the transformer, optimizers, quantization and fine-tuning pages.
 
