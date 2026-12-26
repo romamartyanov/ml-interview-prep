@@ -43,6 +43,8 @@ export const VIZ = [
   "LoraMix",
   "OptimizerRace",
   "LrSchedule",
+  "MuonOrthogonalize",
+  "Fp8ScalingLab",
 ] as const;
 
 export type Block =
@@ -65,6 +67,7 @@ const concepts = defineCollection({
   schema: z.object({
     track: z.enum(["core", "llm", "cv", "gen"]),
     order: z.number().default(100),
+    level: level.default("mid"), // the lowest level the page is written for; non-mid pages get a badge
     status: z.enum(["draft", "ready"]).default("draft"),
     prereqs: z.array(z.string()).default([]),
     related: z.array(z.string()).default([]),

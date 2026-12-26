@@ -1,0 +1,75 @@
+# Text of the muon-fp8-numpy drill. Code and tests: src/content/drills/muon-fp8-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Muon, Lion and FP8 rounding in numpy", ru: "Muon, Lion и округление в FP8 на numpy" }
+body:
+  en: |
+    Write the core of two new optimizers and of FP8 training with **numpy only**: Muon's Newton–Schulz orthogonalisation, one Muon step, one Lion step, rounding to FP8 E4M3 and block scaling. Interviewers ask for this to see whether you understand what these methods do to the numbers, not just their names.
+
+    Work in float64. Return **new** arrays; do not change the inputs in place.
+
+    1. `newton_schulz(G, steps=5, eps=1e-7)` → an array with the shape of `G`.
+       - $X = G / (\lVert G \rVert_F + \varepsilon)$, so every singular value is at most 1.
+       - If $X$ has more rows than columns, work on $X^\top$ (then $X X^\top$ is the small matrix) and transpose back at the end.
+       - Repeat `steps` times: $S = X X^\top$, $\;X \leftarrow aX + (bS + cS^2)X$ with $(a, b, c) = (3.4445, -4.7750, 2.0315)$.
+       - Each step maps every singular value $\sigma$ to $\varphi(\sigma) = a\sigma + b\sigma^3 + c\sigma^5$ and keeps the singular vectors.
+    2. `muon_step(W, G, M, lr, beta=0.95, wd=0.0)` → `(W_new, M_new)`.
+       - $M_{\text{new}} = \beta M + (1-\beta) G$; Nesterov: $U = (1-\beta) G + \beta M_{\text{new}}$.
+       - $W_{\text{new}} = W (1 - \text{lr} \cdot \text{wd}) - \text{lr} \cdot \sqrt{\max(1, \text{rows}/\text{cols})} \cdot \text{NS}(U)$.
+    3. `lion_step(W, G, M, lr, beta1=0.9, beta2=0.99, wd=0.0)` → `(W_new, M_new)`.
+       - $c = \beta_1 M + (1-\beta_1) G$, $\;W_{\text{new}} = W - \text{lr} \cdot (\operatorname{sign}(c) + \text{wd} \cdot W)$.
+       - $M_{\text{new}} = \beta_2 M + (1-\beta_2) G$. The sign uses $\beta_1$, the stored momentum uses $\beta_2$.
+    4. `quantize_e4m3(x)` → the nearest FP8 E4M3 value for every element, sign kept.
+       - E4M3 has 3 mantissa bits. In the binade $[2^e, 2^{e+1})$ the step is $2^{e-3}$; the smallest normal exponent is $-6$, and below $2^{-6}$ the step stays $2^{-9}$ (subnormals).
+       - Round to nearest, **ties to even** (`np.round` does this). Values above 448 **saturate** to 448, as FP8 training kernels do.
+       - Hint: `np.frexp` gives $|x| = m \cdot 2^{k}$ with $m \in [0.5, 1)$, so $\lfloor \log_2 |x| \rfloor = k - 1$.
+    5. `quantize_blockwise(x, block=32, fmt="e4m3")` → `(deq, scales)`.
+       - `x` is 1-D, its length a multiple of `block`. `fmt` is `"e4m3"` (max 448) or `"e2m1"` (FP4, max 6; values 0, 0.5, 1, 1.5, 2, 3, 4, 6).
+       - For each block: `scale` = the smallest power of two with $\max|x_{\text{block}}| / \text{scale} \le \text{max}$; an all-zero block gets scale 1.
+       - $\text{deq} = \text{quantize}(x_{\text{block}} / \text{scale}) \cdot \text{scale}$. This is the idea behind MX formats: a shared power-of-two scale per 32 values.
+
+    **Check by hand:** E4M3 of 0.1. It lies in $[2^{-4}, 2^{-3})$, where the step is $2^{-7}$. $0.1 \cdot 128 = 12.8$, rounds to 13, so the result is $13/128 = 0.1015625$. And 464 lies exactly between 448 and 480 (step 32): the tie goes to the even mantissa, which is 448 (480 does not exist anyway: that code is NaN).
+
+    **Stretch (Lead):** how many extra bits per value do the block scales cost for blocks of 32 with an 8-bit scale? And why does a per-tensor scale that comes from the previous step's amax (delayed scaling) fail when a new outlier arrives?
+  ru: |
+    Напишите ядро двух новых оптимизаторов и FP8-обучения **только на numpy**: ортогонализацию Ньютона–Шульца из Muon, один шаг Muon, один шаг Lion, округление в FP8 E4M3 и блочное масштабирование. Это спрашивают, чтобы проверить, понимаете ли вы, что эти методы делают с числами, а не только их названия.
+
+    Считайте во float64. Возвращайте **новые** массивы; не меняйте входы на месте.
+
+    1. `newton_schulz(G, steps=5, eps=1e-7)` → массив той же формы, что `G`.
+       - $X = G / (\lVert G \rVert_F + \varepsilon)$, поэтому каждое сингулярное число не больше 1.
+       - Если у $X$ строк больше, чем столбцов, работайте с $X^\top$ (тогда $X X^\top$ — маленькая матрица) и в конце транспонируйте обратно.
+       - Повторите `steps` раз: $S = X X^\top$, $\;X \leftarrow aX + (bS + cS^2)X$, где $(a, b, c) = (3.4445, -4.7750, 2.0315)$.
+       - Каждый шаг переводит каждое сингулярное число $\sigma$ в $\varphi(\sigma) = a\sigma + b\sigma^3 + c\sigma^5$ и не меняет сингулярные векторы.
+    2. `muon_step(W, G, M, lr, beta=0.95, wd=0.0)` → `(W_new, M_new)`.
+       - $M_{\text{new}} = \beta M + (1-\beta) G$; Nesterov: $U = (1-\beta) G + \beta M_{\text{new}}$.
+       - $W_{\text{new}} = W (1 - \text{lr} \cdot \text{wd}) - \text{lr} \cdot \sqrt{\max(1, \text{rows}/\text{cols})} \cdot \text{NS}(U)$.
+    3. `lion_step(W, G, M, lr, beta1=0.9, beta2=0.99, wd=0.0)` → `(W_new, M_new)`.
+       - $c = \beta_1 M + (1-\beta_1) G$, $\;W_{\text{new}} = W - \text{lr} \cdot (\operatorname{sign}(c) + \text{wd} \cdot W)$.
+       - $M_{\text{new}} = \beta_2 M + (1-\beta_2) G$. Знак считается с $\beta_1$, а сохранённый momentum — с $\beta_2$.
+    4. `quantize_e4m3(x)` → ближайшее значение FP8 E4M3 для каждого элемента, знак сохраняется.
+       - У E4M3 3 бита мантиссы. В двоичном порядке $[2^e, 2^{e+1})$ шаг равен $2^{e-3}$; наименьший нормальный порядок $-6$, а ниже $2^{-6}$ шаг остаётся $2^{-9}$ (субнормальные числа).
+       - Округление к ближайшему, **при равенстве — к чётному** (так делает `np.round`). Значения больше 448 **насыщаются** до 448, как в ядрах FP8-обучения.
+       - Подсказка: `np.frexp` даёт $|x| = m \cdot 2^{k}$ с $m \in [0.5, 1)$, значит $\lfloor \log_2 |x| \rfloor = k - 1$.
+    5. `quantize_blockwise(x, block=32, fmt="e4m3")` → `(deq, scales)`.
+       - `x` одномерный, его длина кратна `block`. `fmt` — `"e4m3"` (максимум 448) или `"e2m1"` (FP4, максимум 6; значения 0, 0.5, 1, 1.5, 2, 3, 4, 6).
+       - Для каждого блока: `scale` — наименьшая степень двойки, при которой $\max|x_{\text{block}}| / \text{scale} \le \text{max}$; у блока из одних нулей масштаб 1.
+       - $\text{deq} = \text{quantize}(x_{\text{block}} / \text{scale}) \cdot \text{scale}$. Это идея форматов MX: общий масштаб-степень двойки на каждые 32 значения.
+
+    **Проверка вручную:** E4M3 от 0.1. Число лежит в $[2^{-4}, 2^{-3})$, где шаг $2^{-7}$. $0.1 \cdot 128 = 12.8$, округляется до 13, результат $13/128 = 0.1015625$. А 464 лежит ровно посередине между 448 и 480 (шаг 32): при равенстве выбирается чётная мантисса, то есть 448 (480 и так нет: этот код — NaN).
+
+    **Со звёздочкой (Lead):** сколько лишних бит на значение стоят масштабы блоков при блоках по 32 и 8-битном масштабе? И почему масштаб на тензор, взятый из amax прошлого шага (delayed scaling), ломается, когда приходит новый выброс?
+
+test.test_ns_band: { en: "Newton–Schulz, 5 steps: all singular values of a random 64×32 and 32×64 matrix land in [0.6, 1.25]", ru: "Ньютон–Шульц, 5 шагов: все сингулярные числа случайных матриц 64×32 и 32×64 попадают в [0.6, 1.25]" }
+test.test_ns_matches_svd: { en: "Newton–Schulz = φ applied to each singular value (checked against an SVD), for 1 and 5 steps", ru: "Ньютон–Шульц = φ, применённая к каждому сингулярному числу (проверка через SVD), для 1 и 5 шагов" }
+test.test_ns_by_hand: { en: "one step on diag(0.6, 0.8) (Frobenius norm 1) gives diag(φ(0.6), φ(0.8)) ≈ diag(1.1933, 0.9765)", ru: "один шаг на diag(0.6, 0.8) (норма Фробениуса 1) даёт diag(φ(0.6), φ(0.8)) ≈ diag(1.1933, 0.9765)" }
+test.test_ns_orthogonalises: { en: "all directions get a similar size: condition number 300 → under 2, and the scale of G does not matter", ru: "все направления становятся примерно одного размера: число обусловленности 300 → меньше 2, и масштаб G не важен" }
+test.test_muon_step: { en: "Muon step: momentum, Nesterov, NS and the √max(1, rows/cols) factor match a reference (tall and wide W)", ru: "Шаг Muon: momentum, Nesterov, NS и множитель √max(1, rows/cols) совпадают с эталоном (высокая и широкая W)" }
+test.test_lion_step: { en: "Lion: every weight moves by exactly lr (wd = 0); the sign comes from β1, the new momentum from β2", ru: "Lion: каждый вес сдвигается ровно на lr (wd = 0); знак — из β1, новый momentum — из β2" }
+test.test_lion_wd: { en: "Lion weight decay: W −= lr·(sign(c) + wd·W)", ru: "weight decay в Lion: W −= lr·(sign(c) + wd·W)" }
+test.test_e4m3_values: { en: "E4M3 by hand: 0.1→0.1015625, 1.07→1.125, −3.3→−3.25, 500→448, 464→448 (tie to even), 2⁻¹⁰→0, 0.0029→2⁻⁹", ru: "E4M3 вручную: 0.1→0.1015625, 1.07→1.125, −3.3→−3.25, 500→448, 464→448 (к чётному), 2⁻¹⁰→0, 0.0029→2⁻⁹" }
+test.test_e4m3_grid: { en: "E4M3 has exactly 127 non-negative values up to 448 (0, 7 subnormals, 119 normals) and rounding twice changes nothing", ru: "у E4M3 ровно 127 неотрицательных значений до 448 (0, 7 субнормальных, 119 нормальных), и повторное округление ничего не меняет" }
+test.test_blockwise_scales: { en: "block scales are powers of two with 224 < block max / scale ≤ 448; an all-zero block gets scale 1", ru: "масштабы блоков — степени двойки, 224 < максимум блока / масштаб ≤ 448; у блока из нулей масштаб 1" }
+test.test_blockwise_beats_tensor: { en: "one huge outlier: with a per-tensor scale most values flush to 0; blocks of 32 keep them (median error < 5%)", ru: "один огромный выброс: с масштабом на тензор большинство значений обнуляется; блоки по 32 их сохраняют (медианная ошибка < 5%)" }
+test.test_blockwise_fp4: { en: "FP4 (E2M1) block of 4 by hand: [0.1, 0.2, 0.3, 0.6] → scale 1/8 → [0.125, 0.1875, 0.25, 0.5]", ru: "FP4 (E2M1), блок из 4 вручную: [0.1, 0.2, 0.3, 0.6] → масштаб 1/8 → [0.125, 0.1875, 0.25, 0.5]" }
+test.test_no_inplace: { en: "all functions return new arrays and leave their inputs unchanged", ru: "все функции возвращают новые массивы и не меняют входы" }

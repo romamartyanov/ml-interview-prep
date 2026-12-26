@@ -1,0 +1,628 @@
+# Text of the new-optimizers-fp8 concept page (Shampoo, SOAP, Muon, Lion; FP8 and FP4 training). Page structure: src/content/concepts/core/new-optimizers-fp8.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "New optimizers and low-precision training", ru: "Новые оптимизаторы и обучение в низкой точности" }
+summary:
+  en: "Two ways to get more model out of the same GPUs: optimizers that treat a weight matrix as a matrix (Shampoo, SOAP, Muon), and training with FP8 or FP4 matrix multiplications. What each one really does, what it costs, how to check a claimed speed-up, and how to decide whether to use it in your next run."
+  ru: "Два способа получить больше модели с тех же GPU: оптимизаторы, которые работают с матрицей весов как с матрицей (Shampoo, SOAP, Muon), и обучение с матричными умножениями в FP8 или FP4. Что каждый из них на самом деле делает, сколько стоит, как проверить заявленное ускорение и как решить, брать ли это в следующий запуск."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    This page is written for **Lead** interviews. The basics (SGD, Adam, AdamW, schedules) are on the [optimizers](../optimizers/) page, and number formats are on the [quantization](../../llm/quantization/) page.
+
+    A training run has a fixed budget of GPU hours. There are two ways to get a better model out of it:
+
+    1. **Learn more from each step.** Adam looks at each weight separately. But most weights live in matrices, and a matrix gradient has structure: a few directions are huge, many are tiny. **Shampoo**, **SOAP** and **Muon** use that structure. Muon, the simplest, takes the momentum of a weight matrix and makes all its directions the same size before stepping. The claim: the same loss in fewer tokens.
+    2. **Make each step cheaper.** Most of the compute is matrix multiplication. Tensor cores multiply **FP8** numbers about twice as fast as BF16, and the newest GPUs multiply **FP4** faster still. The catch: FP8 keeps only 3 mantissa bits and a narrow range, so every tensor needs a **scale**, and some parts of the model must stay in higher precision.
+
+    Everyday example: you paint a wall. Option 1 is a better technique, so you need fewer coats. Option 2 is a cheaper, thinner paint, so each coat costs less, but you must check it still covers. In both cases the question a Lead must answer is the same: **is the gain real at our scale, and what does it cost if it goes wrong?**
+  ru: |
+    Эта страница написана для собеседований уровня **Lead**. Основы (SGD, Adam, AdamW, расписания) — на странице [оптимизаторов](../optimizers/), форматы чисел — на странице [квантизации](../../llm/quantization/).
+
+    У обучения фиксированный бюджет GPU-часов. Получить из него модель получше можно двумя способами:
+
+    1. **Больше учиться на каждом шаге.** Adam смотрит на каждый вес отдельно. Но большинство весов живёт в матрицах, а у градиента матрицы есть структура: несколько направлений огромные, многие крошечные. **Shampoo**, **SOAP** и **Muon** используют эту структуру. Muon, самый простой, берёт momentum матрицы весов и делает все её направления одного размера, а потом делает шаг. Обещание: тот же лосс за меньшее число токенов.
+    2. **Сделать каждый шаг дешевле.** Большая часть вычислений — матричные умножения. Тензорные ядра умножают числа в **FP8** примерно вдвое быстрее, чем в BF16, а новейшие GPU ещё быстрее умножают **FP4**. Подвох: в FP8 всего 3 бита мантиссы и узкий диапазон, поэтому каждому тензору нужен **масштаб (scale)**, а некоторые части модели должны остаться в более высокой точности.
+
+    Пример из жизни: вы красите стену. Вариант 1 — техника получше, и слоёв нужно меньше. Вариант 2 — краска дешевле и жиже: каждый слой стоит меньше, но надо проверить, что она всё ещё закрывает стену. В обоих случаях Lead должен ответить на один вопрос: **есть ли выигрыш на нашем масштабе и сколько мы потеряем, если что-то пойдёт не так?**
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "The math: a step for a matrix", ru: "Математика: шаг для матрицы" }
+math.body:
+  en: |
+    Take one weight matrix $W$ of a linear layer, $d_\text{out} \times d_\text{in}$, and its gradient (or momentum) $G$ of the same shape. Write its singular value decomposition:
+
+    $$
+    G = U \,\mathrm{diag}(\sigma_1, \dots, \sigma_r)\, V^\top, \qquad \sigma_1 \ge \dots \ge \sigma_r \ge 0
+    $$
+
+    In words: $G$ is a sum of rank-one directions $u_i v_i^\top$, each with a size $\sigma_i$. For real gradients the sizes fall fast: a few directions dominate, the rest are small but not useless.
+
+    **Elementwise optimizers** (SGD, Adam, Lion) ignore this. SGD steps along $G$ itself, so the top direction gets a step $\sigma_1 / \sigma_r$ times bigger than the last one. In the demo above that ratio is 120. Adam rescales each **entry**, not each direction, so it does not fix this either.
+
+    **Muon** replaces $G$ by its orthogonal part:
+
+    $$
+    O = U V^\top = \operatorname*{arg\,max}_{\lVert O \rVert_2 \le 1} \langle G, O \rangle
+    $$
+
+    In words: every direction gets the same step size, 1. This is the steepest-descent direction if you measure the step by its **spectral norm** $\lVert \Delta W \rVert_2$ (the largest singular value), as shown by Bernstein and Newhouse (2024). Why that norm: $\lVert \Delta W\, x \rVert \le \lVert \Delta W \rVert_2 \lVert x \rVert$, so bounding the spectral norm bounds how much one step can change the layer's output.
+
+    **Computing $U V^\top$ without an SVD.** An SVD is slow on GPUs. Muon uses a **Newton–Schulz iteration**: only matrix products, which tensor cores run fast in BF16.
+
+    $$
+    X_0 = \frac{G}{\lVert G \rVert_F}, \qquad X_{k+1} = a X_k + b\,(X_k X_k^\top) X_k + c\,(X_k X_k^\top)^2 X_k
+    $$
+
+    Dividing by the Frobenius norm puts every singular value in $[0, 1]$. Because $X_k X_k^\top = U \Sigma^2 U^\top$, one iteration keeps $U$ and $V$ and maps every singular value through the same polynomial:
+
+    $$
+    \sigma \;\mapsto\; \varphi(\sigma) = a\sigma + b\sigma^3 + c\sigma^5
+    $$
+
+    The simple choice $(a, b, c) = (2, -1.5, 0.5)$ converges to exactly 1, but small values grow only 2× per step (the slope of $\varphi$ at zero is $a$). Keller Jordan tuned $(3.4445, -4.7750, 2.0315)$ so that small values grow about 3.4× per step, and accepted that the result only lands **near** 1. With these coefficients, five iterations take every singular value that starts above about 0.002 into roughly 0.68–1.2, and further iterations keep them bouncing inside about 0.68–1.13. His write-up says that this inexactness does not hurt the loss. Five iterations are the default. The chart above shows both choices.
+
+    **Shampoo** (Gupta, Koren and Singer, 2018) keeps two running sums, one per side of the matrix:
+
+    $$
+    \begin{aligned}
+    L_t &= L_{t-1} + G_t G_t^\top && (d_\text{out} \times d_\text{out}) \\
+    R_t &= R_{t-1} + G_t^\top G_t && (d_\text{in} \times d_\text{in}) \\
+    \Delta W &= -\eta\, L_t^{-1/4}\, G_t\, R_t^{-1/4}
+    \end{aligned}
+    $$
+
+    **Worked check.** Drop the history and keep one step: $L = G G^\top = U \Sigma^2 U^\top$, so $L^{-1/4} = U \Sigma^{-1/2} U^\top$, and likewise $R^{-1/4} = V \Sigma^{-1/2} V^\top$. Then
+
+    $$
+    L^{-1/4} G R^{-1/4} = U \Sigma^{-1/2} \Sigma\, \Sigma^{-1/2} V^\top = U V^\top
+    $$
+
+    So **Muon is Shampoo without the accumulation**, with a cheap approximate matrix root instead of an exact one. Shampoo's history gives a better-informed preconditioner, at the price of storing $L$, $R$ and their inverse roots.
+
+    **SOAP** (Vyas et al., 2024) takes the eigenvectors of $L$ and $R$, rotates the gradient into that basis, runs **Adam** there, and rotates back. The eigenvectors are refreshed only every few steps (its one extra hyperparameter).
+  ru: |
+    Возьмём одну матрицу весов $W$ линейного слоя, размером $d_\text{out} \times d_\text{in}$, и её градиент (или momentum) $G$ той же формы. Запишем сингулярное разложение (SVD):
+
+    $$
+    G = U \,\mathrm{diag}(\sigma_1, \dots, \sigma_r)\, V^\top, \qquad \sigma_1 \ge \dots \ge \sigma_r \ge 0
+    $$
+
+    Словами: $G$ — сумма направлений ранга один $u_i v_i^\top$, у каждого свой размер $\sigma_i$. У настоящих градиентов размеры быстро падают: несколько направлений доминируют, остальные маленькие, но не бесполезные.
+
+    **Поэлементные оптимизаторы** (SGD, Adam, Lion) это игнорируют. SGD шагает вдоль самого $G$, поэтому верхнее направление получает шаг в $\sigma_1 / \sigma_r$ раз больше последнего. В демо выше это отношение 120. Adam масштабирует каждый **элемент**, а не каждое направление, так что и он это не исправляет.
+
+    **Muon** заменяет $G$ его ортогональной частью:
+
+    $$
+    O = U V^\top = \operatorname*{arg\,max}_{\lVert O \rVert_2 \le 1} \langle G, O \rangle
+    $$
+
+    Словами: каждое направление получает одинаковый шаг, 1. Это направление наискорейшего спуска, если измерять шаг **спектральной нормой** $\lVert \Delta W \rVert_2$ (наибольшим сингулярным числом), как показали Bernstein и Newhouse (2024). Почему эта норма: $\lVert \Delta W\, x \rVert \le \lVert \Delta W \rVert_2 \lVert x \rVert$, то есть ограничение спектральной нормы ограничивает, насколько один шаг может изменить выход слоя.
+
+    **Как получить $U V^\top$ без SVD.** SVD на GPU медленный. Muon использует **итерацию Ньютона–Шульца (Newton–Schulz)**: только матричные произведения, которые тензорные ядра быстро считают в BF16.
+
+    $$
+    X_0 = \frac{G}{\lVert G \rVert_F}, \qquad X_{k+1} = a X_k + b\,(X_k X_k^\top) X_k + c\,(X_k X_k^\top)^2 X_k
+    $$
+
+    Деление на норму Фробениуса кладёт все сингулярные числа в $[0, 1]$. Поскольку $X_k X_k^\top = U \Sigma^2 U^\top$, одна итерация сохраняет $U$ и $V$ и пропускает каждое сингулярное число через один и тот же многочлен:
+
+    $$
+    \sigma \;\mapsto\; \varphi(\sigma) = a\sigma + b\sigma^3 + c\sigma^5
+    $$
+
+    Простой выбор $(a, b, c) = (2, -1.5, 0.5)$ сходится ровно к 1, но малые значения растут всего в 2 раза за шаг (наклон $\varphi$ в нуле равен $a$). Келлер Джордан (Keller Jordan) подобрал $(3.4445, -4.7750, 2.0315)$ так, чтобы малые значения росли примерно в 3.4 раза за шаг, и смирился с тем, что результат попадает лишь **около** 1. С этими коэффициентами пять итераций переводят каждое сингулярное число, начинавшееся выше примерно 0.002, в диапазон примерно 0.68–1.2, а следующие итерации оставляют их прыгать внутри примерно 0.68–1.13. В его тексте сказано, что эта неточность не ухудшает лосс. По умолчанию делают пять итераций. На графике выше оба варианта.
+
+    **Shampoo** (Gupta, Koren и Singer, 2018) хранит две накопленные суммы, по одной на каждую сторону матрицы:
+
+    $$
+    \begin{aligned}
+    L_t &= L_{t-1} + G_t G_t^\top && (d_\text{out} \times d_\text{out}) \\
+    R_t &= R_{t-1} + G_t^\top G_t && (d_\text{in} \times d_\text{in}) \\
+    \Delta W &= -\eta\, L_t^{-1/4}\, G_t\, R_t^{-1/4}
+    \end{aligned}
+    $$
+
+    **Проверка руками.** Уберём историю и оставим один шаг: $L = G G^\top = U \Sigma^2 U^\top$, значит $L^{-1/4} = U \Sigma^{-1/2} U^\top$, и так же $R^{-1/4} = V \Sigma^{-1/2} V^\top$. Тогда
+
+    $$
+    L^{-1/4} G R^{-1/4} = U \Sigma^{-1/2} \Sigma\, \Sigma^{-1/2} V^\top = U V^\top
+    $$
+
+    То есть **Muon — это Shampoo без накопления**, с дешёвым приближённым корнем матрицы вместо точного. История в Shampoo даёт более информированный предобуславливатель (preconditioner), ценой хранения $L$, $R$ и их обратных корней.
+
+    **SOAP** (Vyas et al., 2024) берёт собственные векторы $L$ и $R$, поворачивает градиент в этот базис, запускает там **Adam** и поворачивает обратно. Собственные векторы обновляются только раз в несколько шагов (это его единственный дополнительный гиперпараметр).
+
+h.shampoo: { en: "Shampoo and SOAP in practice", ru: "Shampoo и SOAP на практике" }
+shampoo.body:
+  en: |
+    Shampoo is old (2018), but for years it was too expensive and fiddly for most teams. What changed:
+
+    - **Distributed Shampoo** (Meta, Shi et al., 2023) made it practical at scale. It splits large layers into blocks, so each block has small $L$ and $R$. It recomputes the inverse roots only every $k$ steps, in FP32, and spreads that work across GPUs. It takes the step **size** from Adam ("grafting") and only the **direction** from Shampoo, so Adam's learning rate roughly carries over.
+    - In the **AlgoPerf** benchmark (MLCommons, 2024), a Distributed Shampoo submission won the external-tuning track, reaching the targets roughly 28% faster than the NadamW baseline on average across workloads.
+    - **SOAP** is simpler to tune than Shampoo: it is Adam in a rotated basis, so Adam's hyperparameters are a good start. Its paper reports, for 360M and 660M language models at large batch, over 40% fewer iterations and over 35% less wall-clock time than AdamW, and about 20% better than Shampoo on both.
+
+    **Costs.** For a $d_\text{out} \times d_\text{in}$ matrix, $L$ and $R$ hold $d_\text{out}^2 + d_\text{in}^2$ numbers, plus the same again for inverse roots (Shampoo) or eigenvectors (SOAP), usually in FP32. With square blocks of size $b$, each $b \times b$ block has its own $L$ and $R$ of $b^2$ each, so they cost **2 numbers per parameter** whatever $b$ is; the inverse roots cost 2 more. The eigendecomposition or inverse root is $O(b^3)$ and runs every $k$ steps. Optimizer state ends up at several times AdamW's 8 bytes per parameter (see the state-memory question below).
+  ru: |
+    Shampoo не новый (2018), но долго был слишком дорогим и капризным для большинства команд. Что изменилось:
+
+    - **Distributed Shampoo** (Meta, Shi et al., 2023) сделал его практичным на больших масштабах. Он режет большие слои на блоки, чтобы у каждого блока были маленькие $L$ и $R$. Обратные корни пересчитываются только раз в $k$ шагов, в FP32, и эта работа распределяется между GPU. **Размер** шага берётся у Adam («grafting», прививка), а у Shampoo — только **направление**, поэтому learning rate от Adam примерно переносится.
+    - В бенчмарке **AlgoPerf** (MLCommons, 2024) решение на Distributed Shampoo выиграло трек с внешним подбором гиперпараметров и в среднем по задачам достигало целевых метрик примерно на 28% быстрее, чем базовый NadamW.
+    - **SOAP** проще настраивать, чем Shampoo: это Adam в повёрнутом базисе, поэтому гиперпараметры Adam — хорошая стартовая точка. Его статья сообщает для языковых моделей на 360M и 660M параметров с большим батчем: больше чем на 40% меньше итераций и больше чем на 35% меньше времени, чем у AdamW, и примерно на 20% лучше Shampoo по обоим показателям.
+
+    **Стоимость.** Для матрицы $d_\text{out} \times d_\text{in}$ в $L$ и $R$ лежит $d_\text{out}^2 + d_\text{in}^2$ чисел, и ещё столько же — обратные корни (Shampoo) или собственные векторы (SOAP), обычно в FP32. Если резать на квадратные блоки размера $b$, у каждого блока $b \times b$ свои $L$ и $R$ по $b^2$, поэтому они стоят **2 числа на параметр** при любом $b$; обратные корни — ещё 2. Разложение на собственные векторы или обратный корень стоят $O(b^3)$ и считаются раз в $k$ шагов. В итоге состояние оптимизатора в несколько раз больше 8 байт на параметр у AdamW (см. вопрос про память состояния ниже).
+
+h.muon: { en: "Muon in practice", ru: "Muon на практике" }
+muon.body:
+  en: |
+    **One Muon step** for a hidden weight matrix (Keller Jordan's reference implementation):
+
+    1. Momentum: $M \leftarrow \beta M + (1-\beta) G$ with $\beta = 0.95$, plus a Nesterov look-ahead $U = (1-\beta) G + \beta M$.
+    2. Orthogonalise: $O = \mathrm{NS}_5(U)$, five Newton–Schulz iterations in BF16. For a tall matrix, iterate on $U^\top$ so that $X X^\top$ is the smaller square.
+    3. Step: $W \leftarrow W - \eta \cdot \sqrt{\max(1, d_\text{out}/d_\text{in})} \cdot O$, optionally with decoupled weight decay.
+
+    **Which parameters.** Only 2D weight matrices **inside** the network: attention projections and MLP matrices. Embeddings, the output head, biases and norm gains stay on **AdamW**. Embeddings and the head are lookups and classifiers, not maps between hidden spaces, and vectors have no matrix structure. Keller Jordan's write-up reports that treating Q, K and V as three separate matrices works better than one fused QKV matrix.
+
+    **Scaling up (Moonshot AI, 2025).** Two changes made Muon work for large LLMs:
+
+    - **Weight decay.** Without it, weights and layer outputs grew until they left the range where BF16 is precise.
+    - **Match AdamW's update size.** For a full-rank $A \times B$ matrix, $U V^\top$ has RMS $\sqrt{1/\max(A, B)}$. Multiplying by $0.2\sqrt{\max(A, B)}$ gives an update RMS of 0.2, inside AdamW's typical 0.2–0.4. Then AdamW's learning rate and weight decay can be reused.
+
+    With this, Moonshot trained **Moonlight** (a 16B-parameter MoE with 3B active, 5.7T tokens) and reported about **2× compute efficiency** over AdamW in their scaling-law runs. **Kimi K2** (1T total, 32B active parameters, 15.5T tokens) was trained with **MuonClip** and, per its report, with no loss spikes.
+
+    **The new failure mode: attention logits.** Muon grows weights in all directions, including $W_q$ and $W_k$. In Kimi K2's mid-scale tests, vanilla Muon let the largest attention logits pass 1000. **QK-Clip** fixes it after each step: if a head's largest logit $S$ exceeds $\tau = 100$, scale that head's $W_q$ and $W_k$ by $\sqrt{\tau / S}$ each, so the logit drops to $\tau$. (QK-norm would be the usual fix, but Kimi K2 uses MLA attention, where keys are not fully materialised at inference.)
+  ru: |
+    **Один шаг Muon** для скрытой матрицы весов (эталонная реализация Келлера Джордана):
+
+    1. Momentum: $M \leftarrow \beta M + (1-\beta) G$ с $\beta = 0.95$, плюс взгляд вперёд по Нестерову $U = (1-\beta) G + \beta M$.
+    2. Ортогонализация: $O = \mathrm{NS}_5(U)$, пять итераций Ньютона–Шульца в BF16. Для высокой матрицы итерации идут по $U^\top$, чтобы $X X^\top$ был меньшим квадратом.
+    3. Шаг: $W \leftarrow W - \eta \cdot \sqrt{\max(1, d_\text{out}/d_\text{in})} \cdot O$, по желанию с отделённым (decoupled) weight decay.
+
+    **Какие параметры.** Только 2D-матрицы весов **внутри** сети: проекции внимания и матрицы MLP. Embedding, выходная голова, bias и коэффициенты нормализаций остаются на **AdamW**. Embedding и голова — это таблица и классификатор, а не отображения между скрытыми пространствами, а у векторов нет матричной структуры. В тексте Келлера Джордана сказано, что Q, K и V лучше обрабатывать как три отдельные матрицы, а не одну склеенную QKV.
+
+    **Масштабирование (Moonshot AI, 2025).** Два изменения заставили Muon работать на больших LLM:
+
+    - **Weight decay.** Без него веса и выходы слоёв росли, пока не вышли из диапазона, где BF16 точен.
+    - **Подогнать размер шага под AdamW.** Для полноранговой матрицы $A \times B$ у $U V^\top$ RMS равен $\sqrt{1/\max(A, B)}$. Умножение на $0.2\sqrt{\max(A, B)}$ даёт RMS шага 0.2, внутри типичного для AdamW диапазона 0.2–0.4. Тогда можно переиспользовать learning rate и weight decay от AdamW.
+
+    С этим Moonshot обучили **Moonlight** (MoE на 16B параметров, 3B активных, 5.7T токенов) и сообщили примерно **2× эффективность по вычислениям** относительно AdamW в своих экспериментах по законам масштабирования. **Kimi K2** (1T параметров всего, 32B активных, 15.5T токенов) обучили с **MuonClip** и, по их отчёту, без всплесков лосса.
+
+    **Новый способ сломаться: логиты внимания.** Muon растит веса во всех направлениях, включая $W_q$ и $W_k$. В тестах Kimi K2 среднего масштаба обычный Muon доводил наибольшие логиты внимания до значений больше 1000. **QK-Clip** чинит это после каждого шага: если наибольший логит головы $S$ больше $\tau = 100$, то $W_q$ и $W_k$ этой головы умножаются на $\sqrt{\tau / S}$ каждая, и логит падает до $\tau$. (Обычное лекарство — QK-norm, но в Kimi K2 внимание MLA, где ключи на инференсе не материализуются полностью.)
+
+h.cost: { en: "What Muon costs, and why sharding makes it harder", ru: "Сколько стоит Muon и почему шардирование всё усложняет" }
+cost.body:
+  en: |
+    **FLOPs.** One Newton–Schulz iteration on an $n \times m$ matrix ($m \le n$) costs about $2(2nm^2 + m^3)$ FLOPs. Forward plus backward through that matrix costs $6nmB$ for a batch of $B$ tokens. For a square $d \times d$ matrix and 5 iterations:
+
+    $$
+    \frac{5 \cdot 6 d^3}{6 d^2 B} = \frac{5d}{B}
+    $$
+
+    With $d = 4096$ and $B = 4{,}194{,}304$ tokens (4M) per step: $5 \cdot 4096 / 4{,}194{,}304 \approx 0.49\%$. Keller Jordan gives the same kind of estimate: about 0.7% for his NanoGPT runs and about 0.5% for a Llama-405B-sized setup. **On paper, Muon is almost free.**
+
+    **Memory.** One momentum buffer, so 4 bytes per parameter in FP32, half of AdamW's 8.
+
+    **The catch is sharding.** The estimate above assumes each matrix is orthogonalised **once**. But:
+
+    - **ZeRO-1/2 and FSDP** shard optimizer state and gradients **elementwise** across data-parallel ranks. Adam does not care: it works on each entry. Newton–Schulz needs the **whole** matrix.
+    - If every one of 512 data-parallel ranks gathered and orthogonalised every matrix, each GPU would do the full NS cost but only $1/512$ of the forward/backward. For a $4096 \times 11008$ MLP matrix: NS $\approx 5 \times 876$ GFLOP $= 4.4$ TFLOP, while that GPU's forward/backward share is $1{,}135 / 512 \approx 2.2$ TFLOP. This matrix's overhead of about 0.4% becomes **about 200%**.
+    - **Fixes.** Give each rank whole matrices to own: it runs NS on their full gradients and updates them, then the updated matrices are all-gathered. Keller Jordan's implementation does this on top of plain data parallel, where every rank already has the full gradient after the all-reduce. Or Moonshot's **Distributed Muon** on ZeRO-1: gather the full gradient of a matrix within the data-parallel group, run NS, keep only the local shard. Moonshot report the optimizer step at roughly 1–3% of forward/backward time.
+    - **Tensor parallelism** splits a matrix across GPUs by design, so NS on it needs a gather inside the tensor-parallel group too. Orthogonalising each shard separately is a different optimizer.
+
+    So the real cost of Muon is **engineering and communication**, not FLOPs. Budget for it when you compare.
+  ru: |
+    **FLOPs.** Одна итерация Ньютона–Шульца для матрицы $n \times m$ ($m \le n$) стоит примерно $2(2nm^2 + m^3)$ FLOPs. Прямой и обратный проход через эту матрицу стоят $6nmB$ для батча из $B$ токенов. Для квадратной матрицы $d \times d$ и 5 итераций:
+
+    $$
+    \frac{5 \cdot 6 d^3}{6 d^2 B} = \frac{5d}{B}
+    $$
+
+    При $d = 4096$ и $B = 4{,}194{,}304$ токенов (4M) на шаг: $5 \cdot 4096 / 4{,}194{,}304 \approx 0.49\%$. Келлер Джордан даёт такую же оценку: около 0.7% для его запусков NanoGPT и около 0.5% для настройки размером с Llama 405B. **На бумаге Muon почти бесплатен.**
+
+    **Память.** Один буфер momentum, то есть 4 байта на параметр в FP32, вдвое меньше 8 у AdamW.
+
+    **Подвох — шардирование.** Оценка выше предполагает, что каждая матрица ортогонализуется **один раз**. Но:
+
+    - **ZeRO-1/2 и FSDP** шардируют состояние оптимизатора и градиенты **поэлементно** между рангами data parallel. Adam это не волнует: он работает с каждым элементом. А Ньютону–Шульцу нужна **вся** матрица.
+    - Если каждый из 512 рангов data parallel собирал и ортогонализовал каждую матрицу, каждая GPU делала бы полную работу NS, но лишь $1/512$ прямого и обратного прохода. Для матрицы MLP $4096 \times 11008$: NS $\approx 5 \times 876$ GFLOP $= 4.4$ TFLOP, а доля этой GPU в прямом и обратном проходе $1{,}135 / 512 \approx 2.2$ TFLOP. Накладные расходы этой матрицы, около 0.4%, превращаются **примерно в 200%**.
+    - **Решения.** Раздать рангам целые матрицы во владение: ранг запускает NS на их полных градиентах и обновляет их, а потом обновлённые матрицы собираются через all-gather. Так сделана реализация Келлера Джордана, поверх обычного data parallel: после all-reduce полный градиент уже есть у каждого ранга. Или **Distributed Muon** от Moonshot поверх ZeRO-1: собрать полный градиент матрицы внутри группы data parallel, запустить NS и оставить только свой шард. Moonshot сообщают, что шаг оптимизатора занимает примерно 1–3% времени прямого и обратного прохода.
+    - **Tensor parallelism** по построению режет матрицу между GPU, поэтому для NS нужен сбор и внутри группы tensor parallel. Ортогонализовать каждый шард отдельно — это уже другой оптимизатор.
+
+    Так что настоящая цена Muon — **инженерия и коммуникации**, а не FLOPs. Закладывайте это в сравнение.
+
+h.judge: { en: "How to judge \"2× faster than AdamW\"", ru: "Как проверять «в 2 раза быстрее AdamW»" }
+judge.body:
+  en: |
+    New optimizers are announced with big speed-ups every year; few replace AdamW. Two 2025 results show why you need your own check:
+
+    - **Moonshot** report about 2× compute efficiency for Muon over AdamW in their setup.
+    - **Wen, Hall, Ma and Liang** ("Fantastic Pretraining Optimizers and Where to Find Them", 2025) tuned ten optimizers carefully at 0.1B–1.2B parameters and 1–8× Chinchilla data. Matrix-based optimizers (Muon, SOAP) were the fastest, but their speed-up over a **well-tuned** AdamW was at most about 1.4× at the smallest scale and shrank to about **1.1× at 1.2B**. They also found that comparing intermediate checkpoints is misleading, because rankings flip once the learning rate decays, and that reusing hyperparameters from another optimizer is unfair.
+
+    Both can be true: the gain depends on the baseline's tuning, the scale, the data budget and the implementation. **A fair comparison:**
+
+    1. **Same** data, order, tokens, model and evaluation for all runs.
+    2. **Each optimizer gets its own sweep** of learning rate (and weight decay, warmup) at **each** scale, with the same tuning budget for the baseline.
+    3. **2–3 model sizes** spanning about 10×, to see whether the gain grows or shrinks with scale.
+    4. **Compare at the end** of a full schedule (after decay or WSD cool-down), not mid-run.
+    5. **Measure** tokens to a target loss **and** wall-clock to that loss, including optimizer time and extra communication; then downstream evaluations.
+    6. **Seeds:** if the gap is near the noise level, run 2–3 seeds before believing it.
+  ru: |
+    Новые оптимизаторы каждый год выходят с громкими ускорениями; AdamW заменяют немногие. Два результата 2025 года показывают, зачем нужна своя проверка:
+
+    - **Moonshot** сообщают примерно 2× эффективность по вычислениям у Muon относительно AdamW в своей постановке.
+    - **Wen, Hall, Ma и Liang** («Fantastic Pretraining Optimizers and Where to Find Them», 2025) аккуратно настроили десять оптимизаторов на моделях 0.1B–1.2B параметров и 1–8× данных по Chinchilla. Матричные оптимизаторы (Muon, SOAP) оказались самыми быстрыми, но их ускорение относительно **хорошо настроенного** AdamW было не больше примерно 1.4× на самом маленьком масштабе и падало примерно до **1.1× на 1.2B**. Ещё они нашли, что сравнивать промежуточные чекпоинты обманчиво: рейтинги меняются, когда learning rate спадает, — и что брать гиперпараметры от другого оптимизатора нечестно.
+
+    Верно может быть и то и другое: выигрыш зависит от настройки базовой линии, масштаба, объёма данных и реализации. **Честное сравнение:**
+
+    1. **Одинаковые** данные, порядок, токены, модель и оценка во всех запусках.
+    2. **Каждому оптимизатору свой перебор** learning rate (и weight decay, warmup) на **каждом** масштабе, с тем же бюджетом настройки для базовой линии.
+    3. **2–3 размера модели** в диапазоне примерно 10×, чтобы увидеть, растёт выигрыш с масштабом или тает.
+    4. **Сравнивать в конце** полного расписания (после спада или cool-down в WSD), а не в середине.
+    5. **Измерять** число токенов до целевого лосса **и** время до него, включая время оптимизатора и лишние коммуникации; потом downstream-оценки.
+    6. **Сиды:** если разрыв на уровне шума, прогоните 2–3 сида, прежде чем верить.
+
+h.lowp: { en: "Low-precision training: what actually runs in FP8", ru: "Обучение в низкой точности: что на самом деле считается в FP8" }
+lowp.body:
+  en: |
+    The default for LLM training is **BF16 mixed precision**: matrix multiplications in BF16, master weights and optimizer state in FP32. "FP8 training" changes only one thing: the inputs of the big matrix multiplications.
+
+    Each linear layer $Y = X W^\top$ does **three** matrix multiplications per step:
+
+    - **Fprop:** $Y = X W^\top$ (forward);
+    - **Dgrad:** $dX = dY\, W$ (gradient for the layer below);
+    - **Wgrad:** $dW = dY^\top X$ (gradient for the weights).
+
+    In FP8 training, the two inputs of each product are cast to FP8, the tensor core multiplies them, and the sums are **accumulated in higher precision** (FP32 or close to it). The output is BF16. Everything else stays where it was.
+
+    The two FP8 formats (full tables on the [quantization page](../../llm/quantization/#formats)): **E4M3**, 3 mantissa bits and max 448, and **E5M2**, 2 mantissa bits and max 57,344. FP8 only has about 18 (E4M3) or 32 (E5M2) binades of range, while the values of a real tensor can span more. So each tensor is multiplied by a **scale** $s$ before casting, and divided by it afterwards:
+
+    $$
+    \hat x = \frac{\mathrm{round}_{\text{FP8}}(s \cdot x)}{s}, \qquad s = \frac{\text{max}_{\text{FP8}}}{\text{amax}}
+    $$
+
+    The whole field is about **where that scale comes from** and **how many values share it**. Try it below: activations with outliers, gradients with a wide range, and five scaling schemes.
+  ru: |
+    По умолчанию LLM обучают в **смешанной точности BF16**: матричные умножения в BF16, мастер-веса и состояние оптимизатора в FP32. «Обучение в FP8» меняет только одно: входы больших матричных умножений.
+
+    Каждый линейный слой $Y = X W^\top$ делает за шаг **три** матричных умножения:
+
+    - **Fprop:** $Y = X W^\top$ (прямой проход);
+    - **Dgrad:** $dX = dY\, W$ (градиент для слоя ниже);
+    - **Wgrad:** $dW = dY^\top X$ (градиент по весам).
+
+    В FP8-обучении оба входа каждого произведения переводятся в FP8, тензорное ядро их перемножает, а суммы **накапливаются в более высокой точности** (FP32 или около того). Выход — BF16. Всё остальное остаётся как было.
+
+    Два формата FP8 (полные таблицы — на [странице квантизации](../../llm/quantization/#formats)): **E4M3** — 3 бита мантиссы и максимум 448, и **E5M2** — 2 бита мантиссы и максимум 57 344. У FP8 всего около 18 (E4M3) или 32 (E5M2) двоичных порядков диапазона, а значения настоящего тензора могут занимать больше. Поэтому перед переводом каждый тензор умножают на **масштаб (scale)** $s$, а после — делят на него:
+
+    $$
+    \hat x = \frac{\mathrm{round}_{\text{FP8}}(s \cdot x)}{s}, \qquad s = \frac{\text{max}_{\text{FP8}}}{\text{amax}}
+    $$
+
+    Вся область — про то, **откуда берётся этот масштаб** и **сколько значений его делят**. Попробуйте ниже: активации с выбросами, градиенты с широким диапазоном и пять схем масштабирования.
+
+h.recipes: { en: "Scaling recipes: from per-tensor to FP4 blocks", ru: "Рецепты масштабирования: от масштаба на тензор до блоков FP4" }
+recipes.body:
+  en: |
+    <div class="table-wrap">
+
+    | Recipe | Who shares a scale | Formats | Good | Risk |
+    |---|---|---|---|---|
+    | **Delayed** (Transformer Engine, Hopper) | whole tensor; amax from the last steps (history of 1024 by default, take the max) | E4M3 forward, E5M2 gradients ("hybrid") | one pass over the data | a new outlier above the history saturates |
+    | **Current** per-tensor | whole tensor; amax of this tensor now | same | no stale scale | one extra pass to find amax |
+    | **DeepSeek-V3** fine-grained | 1×128 tiles (activations, gradients), 128×128 blocks (weights) | E4M3 everywhere | outliers stay local | needs custom kernels and accumulation fixes |
+    | **MXFP8** (Blackwell) | blocks of 32 values, power-of-two scale (E8M0) | E4M3 everywhere | native hardware support | the transposed copy must be requantized |
+    | **NVFP4** (Blackwell) | blocks of 16, E4M3 scale, plus one FP32 scale per tensor | E2M1 (4-bit) | the most math per second | needs a careful recipe; newest |
+
+    </div>
+
+    **DeepSeek-V3** (671B MoE, 14.8T tokens) was the first open report of FP8 pretraining at this scale. Two details matter in interviews:
+
+    - **Accumulation.** On H800 they measured that FP8 tensor-core sums keep only about 14 bits. For long sums ($K = 4096$) that gave errors up to about 2%. Their fix: every 128 elements, move the partial sum to FP32 registers on CUDA cores.
+    - **Validation.** At two smaller scales trained on about 1T tokens, the loss stayed within 0.25% (relative) of BF16.
+
+    **MX and the transpose problem.** In MXFP8 the 32 values that share a scale lie along one dimension. Wgrad needs the transposed matrix, whose blocks run the other way, so Transformer Engine makes a second quantized copy from the high-precision tensor instead of transposing the FP8 one.
+
+    **NVFP4 pretraining** (NVIDIA, 2025): a 12B hybrid Mamba-Transformer on 10T tokens, with loss within about 1–1.5% of an FP8 run and similar downstream scores (MMLU-Pro 62.58 vs 62.62). What made it work:
+
+    - about 16% of linear layers (the first 2 and last 8 blocks) kept in BF16; with all of them in FP4 it diverged;
+    - 16×16 **2D** block scales for weights, so $W$ and $W^\top$ quantize the same way;
+    - **random Hadamard transforms** on the Wgrad inputs to spread outliers;
+    - **stochastic rounding** on gradients only (it hurt in the forward pass);
+    - switching to BF16 for the end of the decay closes most of the remaining gap.
+
+    Compared with MXFP4 (blocks of 32, power-of-two scale) at 8B, MXFP4 needed about 36% more tokens to reach the same loss.
+  ru: |
+    <div class="table-wrap">
+
+    | Рецепт | Кто делит масштаб | Форматы | Плюс | Риск |
+    |---|---|---|---|---|
+    | **Delayed** (Transformer Engine, Hopper) | весь тензор; amax из последних шагов (история 1024 по умолчанию, берётся максимум) | E4M3 вперёд, E5M2 для градиентов («hybrid») | один проход по данным | новый выброс выше истории упирается в максимум |
+    | **Current**, на тензор | весь тензор; amax этого тензора сейчас | те же | масштаб не устаревает | лишний проход, чтобы найти amax |
+    | **DeepSeek-V3**, мелкозернистый | плитки 1×128 (активации, градиенты), блоки 128×128 (веса) | E4M3 везде | выбросы остаются локальными | нужны свои ядра и исправление накопления |
+    | **MXFP8** (Blackwell) | блоки по 32 значения, масштаб — степень двойки (E8M0) | E4M3 везде | аппаратная поддержка | транспонированную копию надо квантизовать заново |
+    | **NVFP4** (Blackwell) | блоки по 16, масштаб в E4M3, плюс один масштаб FP32 на тензор | E2M1 (4 бита) | больше всего операций в секунду | нужен аккуратный рецепт; самый новый |
+
+    </div>
+
+    **DeepSeek-V3** (MoE на 671B, 14.8T токенов) — первый открытый отчёт о претрейне в FP8 такого масштаба. На собеседовании важны две детали:
+
+    - **Накопление.** На H800 они измерили, что суммы FP8 в тензорных ядрах сохраняют только около 14 бит. Для длинных сумм ($K = 4096$) это давало ошибку до примерно 2%. Их решение: каждые 128 элементов переносить частичную сумму в регистры FP32 на CUDA-ядрах.
+    - **Проверка.** На двух меньших масштабах, обученных примерно на 1T токенов, лосс отличался от BF16 не больше чем на 0.25% (относительно).
+
+    **MX и проблема транспонирования.** В MXFP8 32 значения с общим масштабом лежат вдоль одного измерения. Для Wgrad нужна транспонированная матрица, у которой блоки идут в другую сторону, поэтому Transformer Engine делает вторую квантизованную копию из тензора высокой точности, а не транспонирует FP8.
+
+    **Претрейн в NVFP4** (NVIDIA, 2025): гибридная Mamba-Transformer на 12B параметров, 10T токенов; лосс в пределах примерно 1–1.5% от запуска в FP8 и похожие downstream-оценки (MMLU-Pro 62.58 против 62.62). Что заставило это работать:
+
+    - примерно 16% линейных слоёв (первые 2 и последние 8 блоков) оставлены в BF16; когда все были в FP4, обучение расходилось;
+    - **2D**-масштабы на блоки 16×16 для весов, чтобы $W$ и $W^\top$ квантизовались одинаково;
+    - **случайные преобразования Адамара** на входах Wgrad, чтобы размазать выбросы;
+    - **стохастическое округление** только для градиентов (в прямом проходе оно вредило);
+    - переход на BF16 в конце спада закрывает большую часть оставшегося разрыва.
+
+    В сравнении с MXFP4 (блоки по 32, масштаб — степень двойки) на 8B модели MXFP4 понадобилось примерно на 36% больше токенов, чтобы достичь того же лосса.
+
+h.keep: { en: "What stays in high precision, and why", ru: "Что остаётся в высокой точности и почему" }
+keep.body:
+  en: |
+    Every recipe above keeps most of the model's **state** in BF16 or FP32. The reasons are specific:
+
+    - **Master weights: FP32.** An update is often $10^{-4}$ of the weight or smaller. E4M3 has steps of 6–12% of the value, and BF16 about 0.4–0.8%; adding the update to such a number does nothing. The NVFP4 work keeps master weights, weight gradients and optimizer state in FP32.
+    - **Optimizer state: FP32 or BF16.** DeepSeek-V3 stored AdamW's moments in BF16. Fishman et al. (2024) made FP8 moments work only with the first moment in E4M3 and the second in E5M2: $v$ holds squared gradients and needs the range.
+    - **Embeddings and the output head.** Little compute, big effect on quality.
+    - **Normalization, softmax, attention, MoE router, residual additions, the loss.** Cheap, and sensitive to range or small differences. DeepSeek-V3 and the NVFP4 recipe both keep attention (softmax and its matrix products) in BF16.
+    - **Gradient reductions** across GPUs: BF16 or FP32.
+
+    **Consequence for memory.** FP8 matrix multiplications do not make the model smaller in training. The big memory items (FP32 master weights, optimizer state) do not change. What you can save: activations stored for the backward pass in FP8 (DeepSeek-V3 does this for many of them), and weights sent in FP8 for FSDP all-gathers if your stack supports it. Plan FP8 as a **speed** change, not a memory change.
+  ru: |
+    Любой рецепт выше держит большую часть **состояния** модели в BF16 или FP32. Причины конкретные:
+
+    - **Мастер-веса: FP32.** Шаг обновления часто в $10^{-4}$ от веса или меньше. У E4M3 шаг сетки 6–12% от значения, у BF16 около 0.4–0.8%; прибавка такого обновления к такому числу ничего не меняет. В работе про NVFP4 мастер-веса, градиенты весов и состояние оптимизатора держат в FP32.
+    - **Состояние оптимизатора: FP32 или BF16.** DeepSeek-V3 хранил моменты AdamW в BF16. Fishman et al. (2024) заставили моменты в FP8 работать только так: первый момент в E4M3, второй в E5M2 — в $v$ лежат квадраты градиентов, им нужен диапазон.
+    - **Embedding и выходная голова.** Мало вычислений, большое влияние на качество.
+    - **Нормализации, softmax, внимание, роутер MoE, сложения в residual, лосс.** Дёшево, но чувствительно к диапазону или мелким разницам. И DeepSeek-V3, и рецепт NVFP4 держат внимание (softmax и его матричные произведения) в BF16.
+    - **Редукции градиентов** между GPU: BF16 или FP32.
+
+    **Что это значит для памяти.** Матричные умножения в FP8 не делают модель меньше при обучении. Большие статьи памяти (мастер-веса FP32, состояние оптимизатора) не меняются. Сэкономить можно на активациях, сохранённых для обратного прохода в FP8 (DeepSeek-V3 так делает для многих из них), и на весах, которые пересылаются в FP8 при all-gather в FSDP, если ваш стек это умеет. Планируйте FP8 как изменение **скорости**, а не памяти.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    Muon's orthogonalisation and step, in numpy (the drill below asks you to write these):
+
+    ```python
+    import numpy as np
+
+    def newton_schulz(G, steps=5, a=3.4445, b=-4.7750, c=2.0315):
+        X = G / (np.linalg.norm(G) + 1e-7)       # all singular values now in [0, 1]
+        tall = X.shape[0] > X.shape[1]
+        if tall:
+            X = X.T                              # make X @ X.T the small square
+        for _ in range(steps):
+            S = X @ X.T
+            X = a * X + (b * S + c * S @ S) @ X  # sigma -> a*sigma + b*sigma^3 + c*sigma^5
+        return X.T if tall else X
+
+    def muon_step(W, G, M, lr, beta=0.95):
+        M = beta * M + (1 - beta) * G
+        U = (1 - beta) * G + beta * M            # Nesterov look-ahead
+        rows, cols = W.shape
+        return W - lr * max(1, rows / cols) ** 0.5 * newton_schulz(U), M
+    ```
+
+    Which parameters go to Muon in a PyTorch model:
+
+    ```python
+    def is_hidden_matrix(name, p):
+        return p.ndim == 2 and "embed" not in name and "lm_head" not in name
+
+    muon_params  = [p for n, p in model.named_parameters() if is_hidden_matrix(n, p)]
+    adamw_params = [p for n, p in model.named_parameters() if not is_hidden_matrix(n, p)]
+    # give muon_params to a Muon implementation, adamw_params (embeddings, head, norms, biases) to AdamW
+    ```
+
+    FP8 linear layers with NVIDIA Transformer Engine (recent versions; older ones call it `te.fp8_autocast(enabled=True, fp8_recipe=...)`):
+
+    ```python
+    import torch
+    import transformer_engine.pytorch as te
+    from transformer_engine.common.recipe import DelayedScaling, Format, MXFP8BlockScaling
+
+    layer = te.Linear(4096, 4096, bias=False).cuda()          # FP8 GEMMs need dims divisible by 16
+    x = torch.randn(8192, 4096, device="cuda", dtype=torch.bfloat16)
+
+    recipe = DelayedScaling(fp8_format=Format.HYBRID,        # E4M3 forward, E5M2 gradients
+                            amax_history_len=1024, amax_compute_algo="max")
+    # on Blackwell: recipe = MXFP8BlockScaling()             # blocks of 32, E4M3 everywhere
+
+    with te.autocast(enabled=True, recipe=recipe):
+        y = layer(x)                                          # only the GEMMs run in FP8
+    y.float().pow(2).mean().backward()                        # weights and grads stay high precision
+    ```
+  ru: |
+    Ортогонализация и шаг Muon на numpy (в задаче ниже нужно написать это самому):
+
+    ```python
+    import numpy as np
+
+    def newton_schulz(G, steps=5, a=3.4445, b=-4.7750, c=2.0315):
+        X = G / (np.linalg.norm(G) + 1e-7)       # все сингулярные числа теперь в [0, 1]
+        tall = X.shape[0] > X.shape[1]
+        if tall:
+            X = X.T                              # X @ X.T — маленький квадрат
+        for _ in range(steps):
+            S = X @ X.T
+            X = a * X + (b * S + c * S @ S) @ X  # sigma -> a*sigma + b*sigma^3 + c*sigma^5
+        return X.T if tall else X
+
+    def muon_step(W, G, M, lr, beta=0.95):
+        M = beta * M + (1 - beta) * G
+        U = (1 - beta) * G + beta * M            # взгляд вперёд по Нестерову
+        rows, cols = W.shape
+        return W - lr * max(1, rows / cols) ** 0.5 * newton_schulz(U), M
+    ```
+
+    Какие параметры отдать Muon в модели на PyTorch:
+
+    ```python
+    def is_hidden_matrix(name, p):
+        return p.ndim == 2 and "embed" not in name and "lm_head" not in name
+
+    muon_params  = [p for n, p in model.named_parameters() if is_hidden_matrix(n, p)]
+    adamw_params = [p for n, p in model.named_parameters() if not is_hidden_matrix(n, p)]
+    # muon_params — реализации Muon, adamw_params (embedding, голова, нормализации, bias) — AdamW
+    ```
+
+    Линейные слои в FP8 через NVIDIA Transformer Engine (в свежих версиях; в старых это `te.fp8_autocast(enabled=True, fp8_recipe=...)`):
+
+    ```python
+    import torch
+    import transformer_engine.pytorch as te
+    from transformer_engine.common.recipe import DelayedScaling, Format, MXFP8BlockScaling
+
+    layer = te.Linear(4096, 4096, bias=False).cuda()          # для FP8 GEMM размеры должны делиться на 16
+    x = torch.randn(8192, 4096, device="cuda", dtype=torch.bfloat16)
+
+    recipe = DelayedScaling(fp8_format=Format.HYBRID,        # E4M3 вперёд, E5M2 для градиентов
+                            amax_history_len=1024, amax_compute_algo="max")
+    # на Blackwell: recipe = MXFP8BlockScaling()             # блоки по 32, E4M3 везде
+
+    with te.autocast(enabled=True, recipe=recipe):
+        y = layer(x)                                          # в FP8 считаются только GEMM
+    y.float().pow(2).mean().backward()                        # веса и градиенты остаются в высокой точности
+    ```
+
+h.breaks: { en: "What breaks in low-precision training", ru: "Что ломается при обучении в низкой точности" }
+breaks.body:
+  en: |
+    - **Saturation from a stale scale.** Delayed scaling uses amax from earlier steps. Say the history max is 300, so $s = 448/300$. A new outlier of 1,200 becomes $1{,}200 \cdot 448/300 = 1{,}792$, is clipped to 448, and comes back as 300: **75% error** on the value that mattered most. Current or block scaling avoids this.
+    - **Underflow.** Gradients span a wide range. With one scale per tensor, the smallest values round to 0 in E4M3 (try "gradients" in the lab above). That is why the classic recipe uses E5M2 for gradients, and why block scales allow E4M3 everywhere.
+    - **Late divergence.** Fishman et al. (2024) trained Llama-2-style 7B models in FP8. Runs matched BF16 at first and **diverged after about 200B tokens**. The cause: SwiGLU's two weight matrices slowly align during training, which creates rare, very large activations. Their fix (Smooth-SwiGLU, a per-channel scale before the FP8 cast) gave FP8 training up to 2T tokens. A short test run would not have shown the problem.
+    - **Accumulation error.** Long dot products summed in too few bits lose precision (DeepSeek-V3's 14-bit finding above). Check what your kernels accumulate in.
+    - **Attention logit growth.** Not FP8-specific, but low precision and large logits make each other worse. QK-norm or QK-Clip (see Muon) bound them.
+    - **Silent quality loss.** The loss curve can match while specific skills (long context, maths, code) drop. Loss is not the only metric.
+  ru: |
+    - **Насыщение из-за устаревшего масштаба.** Delayed scaling берёт amax из прошлых шагов. Пусть максимум в истории 300, тогда $s = 448/300$. Новый выброс 1 200 превращается в $1{,}200 \cdot 448/300 = 1{,}792$, обрезается до 448 и возвращается как 300: **ошибка 75%** на самом важном значении. Масштаб по текущему тензору или по блокам этого избегает.
+    - **Потеря малых значений (underflow).** Градиенты занимают широкий диапазон. С одним масштабом на тензор самые маленькие значения в E4M3 округляются в 0 (выберите «градиенты» в лаборатории выше). Поэтому классический рецепт берёт E5M2 для градиентов, а масштабы по блокам позволяют использовать E4M3 везде.
+    - **Позднее расхождение.** Fishman et al. (2024) обучали модели 7B в стиле Llama 2 в FP8. Сначала запуски совпадали с BF16, а **после примерно 200B токенов разошлись**. Причина: две матрицы весов SwiGLU во время обучения медленно выравниваются, и это порождает редкие очень большие активации. Их исправление (Smooth-SwiGLU, масштаб по каналам перед переводом в FP8) позволило обучать в FP8 до 2T токенов. Короткий тестовый запуск проблему бы не показал.
+    - **Ошибка накопления.** Длинные скалярные произведения, суммируемые в слишком малом числе бит, теряют точность (находка DeepSeek-V3 про 14 бит выше). Проверьте, в чём накапливают ваши ядра.
+    - **Рост логитов внимания.** Это не специфично для FP8, но низкая точность и большие логиты усиливают друг друга. QK-norm или QK-Clip (см. Muon) их ограничивают.
+    - **Тихая потеря качества.** Кривая лосса может совпадать, а отдельные навыки (длинный контекст, математика, код) при этом падать. Лосс — не единственная метрика.
+
+h.check: { en: "How to check a low-precision run", ru: "Как проверить запуск в низкой точности" }
+check.body:
+  en: |
+    1. **A BF16 reference.** Same data, order and seed, at a proxy scale. Long enough to see late problems: Fishman et al.'s divergence came after about 200B tokens.
+    2. **A loss-gap threshold set in advance.** Published reference points: DeepSeek-V3 stayed within 0.25% relative loss of BF16; NVFP4 within about 1–1.5%. Decide what is acceptable for you **before** you look.
+    3. **Downstream evaluations** at checkpoints, including long context, maths and code, not only the loss.
+    4. **Per-layer telemetry:** amax per tensor, fraction of values saturated and flushed to zero, gradient norm per layer, largest attention logit. Alert on trends, not only on NaN.
+    5. **A fallback switch:** run any layer in BF16 with one config change. The NVFP4 recipe already keeps some layers in BF16; you will want to move more if one layer misbehaves.
+    6. **Evaluate in BF16.** Master weights are high precision, so the trained model is an ordinary BF16 model; compare it with the baseline that way.
+  ru: |
+    1. **Эталон в BF16.** Те же данные, порядок и сид, на масштабе-заместителе (proxy). Достаточно долго, чтобы увидеть поздние проблемы: у Fishman et al. расхождение случилось после примерно 200B токенов.
+    2. **Порог разрыва по лоссу, заданный заранее.** Опубликованные ориентиры: DeepSeek-V3 держался в пределах 0.25% относительного лосса от BF16; NVFP4 — в пределах примерно 1–1.5%. Решите, что приемлемо для вас, **до того**, как посмотрите.
+    3. **Downstream-оценки** на чекпоинтах, включая длинный контекст, математику и код, а не только лосс.
+    4. **Телеметрия по слоям:** amax каждого тензора, доля значений, упёршихся в максимум и обнулившихся, норма градиента по слоям, наибольший логит внимания. Тревога по трендам, а не только по NaN.
+    5. **Переключатель отката:** любой слой в BF16 одной правкой конфига. Рецепт NVFP4 уже держит часть слоёв в BF16; если какой-то слой будет вести себя плохо, захочется перевести и его.
+    6. **Оценивать в BF16.** Мастер-веса в высокой точности, поэтому обученная модель — обычная модель в BF16; сравнивайте её с базовой линией именно так.
+
+h.speed: { en: "The real speed-up", ru: "Реальное ускорение" }
+speed.body:
+  en: |
+    An H100 SXM does about 989 dense BF16 TFLOPS and 1,979 dense FP8 TFLOPS (the [GPU table](../../llm/quantization/#gpu) has the rest). That 2× applies only to the matrix multiplications, and only when they are large enough to be compute-bound. The rest of the step (attention in BF16, norms, communication, the optimizer, quantization and transposes) does not speed up, and quantization adds work.
+
+    **Illustrative Amdahl estimate** (numbers made up for the example, measure yours): matrix multiplications are 70% of step time; in FP8 they run 1.6× faster in practice; quantizing and transposing adds 5% of the old step time.
+
+    $$
+    0.30 + \frac{0.70}{1.6} + 0.05 = 0.30 + 0.4375 + 0.05 = 0.7875 \;\Rightarrow\; \frac{1}{0.7875} \approx 1.27\times
+    $$
+
+    So a "2× faster format" can give about 1.3× end to end. For reference, Fishman et al. report up to about 34% higher throughput than BF16 for their FP8 training on Intel Gaudi2. FP4 doubles the peak again on B200 (about 3× on GB300), but the same Amdahl logic applies, and the BF16 layers the recipe keeps count against it.
+  ru: |
+    H100 SXM выдаёт примерно 989 плотных (dense) TFLOPS в BF16 и 1 979 в FP8 (остальное — в [таблице GPU](../../llm/quantization/#gpu)). Эти 2× относятся только к матричным умножениям, и только когда они достаточно большие, чтобы упираться в вычисления. Остальная часть шага (внимание в BF16, нормализации, коммуникации, оптимизатор, квантизация и транспонирование) не ускоряется, а квантизация ещё и добавляет работы.
+
+    **Условная оценка по закону Амдала** (числа придуманы для примера, измеряйте свои): матричные умножения — 70% времени шага; в FP8 они на практике в 1.6 раза быстрее; квантизация и транспонирование добавляют 5% от старого времени шага.
+
+    $$
+    0.30 + \frac{0.70}{1.6} + 0.05 = 0.30 + 0.4375 + 0.05 = 0.7875 \;\Rightarrow\; \frac{1}{0.7875} \approx 1.27\times
+    $$
+
+    То есть «формат в 2 раза быстрее» может дать около 1.3× целиком. Для ориентира: Fishman et al. сообщают до примерно 34% большей пропускной способности, чем в BF16, для их FP8-обучения на Intel Gaudi2. На B200 FP4 ещё раз удваивает пик (на GB300 — примерно утраивает), но логика Амдала та же, и слои в BF16, которые оставляет рецепт, работают против него.
+
+h.decide: { en: "Deciding for a new run", ru: "Решение для нового запуска" }
+decide.intro:
+  en: "At the Lead level the question is not \"what is Muon\" but \"would you bet the next run on it\". The answer is a plan: what you gain, what you risk, how you de-risk it, and how you back out."
+  ru: "На уровне Lead вопрос не «что такое Muon», а «поставите ли вы на него следующий запуск». Ответ — это план: что выигрываем, чем рискуем, как снижаем риск и как откатываемся."
+decide.teaser: { en: "risk vs gain, ablation ladder, baseline budget, monitoring, switching mid-run, sharding, inference", ru: "риск против выигрыша, лестница абляций, бюджет на базовую линию, мониторинг, смена посреди запуска, шардирование, инференс" }
+decide.body:
+  en: |
+    **Risk vs gain.** Put each option in a table with the gain **measured on your setup** and the cost if it fails.
+
+    - **AdamW + BF16**: the baseline. No new risk.
+    - **AdamW + FP8** (current or block scaling): gain = your measured step-time speed-up, usually well below 2×. Risk: late instability, silent quality loss. Mature in Transformer Engine and Megatron.
+    - **Muon or SOAP + BF16**: gain = fewer tokens to target; published numbers range from about 1.1× to 2×. Risk: new hyperparameters, distributed-optimizer engineering, logit growth, fewer people who have debugged it.
+    - **Both at once**: the gains multiply, but so do the unknowns, and when something breaks you cannot tell which change caused it. Change one thing per stage of the ladder.
+    - **NVFP4 pretraining**: the largest potential speed-up on Blackwell, the youngest recipe. A candidate for a pilot, not for the flagship run, unless you have reproduced the recipe yourself.
+
+    **Ablation ladder.** Each rung is cheap compared with the next one, and each has a go/no-go rule written in advance.
+
+    1. **Small proxies**, 2–3 sizes spanning about 10×, full schedules, an LR sweep per option. Goal: is there a gain, and does it shrink with scale?
+    2. **One medium run to target** (for example 10–20% of the flagship's compute), new option vs baseline, with full telemetry and downstream evaluations.
+    3. **A full-scale pilot**: the real model, a few percent of the tokens, compared step by step with a BF16/AdamW pilot on the same data. Catches throughput, memory and communication surprises.
+    4. **Launch with kill criteria**: a loss-gap threshold, telemetry alarms, and a pre-tested path back (below).
+
+    **Baseline budget.** Tune the baseline as hard as the new option: same number of sweep points. A new method against an untuned AdamW is the most common way to fool yourself.
+
+    **Monitoring.** The check list from "How to check a low-precision run", plus for new optimizers: update RMS per layer, weight norms per layer, and the largest attention logit per head (Muon's known failure).
+
+    **Switching mid-run: state and checkpoints.** Optimizer states are not compatible. AdamW keeps $m$ and $v$; Muon keeps one momentum per matrix; Shampoo and SOAP keep $L$, $R$ and roots or eigenvectors. Moving an AdamW run to Muon means: reuse $m$ as Muon's momentum or start it at zero, drop $v$, match the update size (Moonshot's $0.2\sqrt{\max(A,B)}$ rule), and re-warm the learning rate over a short window. Expect a bump in the loss. Try it first on a **fork of a checkpoint**, not on the main run. Checkpoint format changes too: distributed Muon or Shampoo may store state per owner rank or per block, so resharding to a different GPU count needs a tested converter. Switching **precision** mid-run is easier: the master weights are the same, only the recipe changes. Going back to BF16 for the end of the decay is a known way to close an FP4 gap.
+
+    **Sharding.** Elementwise optimizers shard trivially with ZeRO and FSDP. Matrix optimizers need whole matrices (or whole blocks): plan matrix ownership per rank, the extra gathers inside tensor-parallel groups, and load balance (MLP matrices are larger than attention ones). FP8 interacts with sharding too: FP8 all-gathers of weights save bandwidth but add a quantization step in the communication path.
+
+    **Inference.** Both choices end with an ordinary BF16 model, because master weights are high precision. The optimizer does not constrain serving, but do not assume your quantization recipe carries over unchanged: re-run the quantization evaluations on the new model. A model trained with FP8 or FP4 matrix multiplications has already seen that rounding in training, so serving in the same format is a smaller step; still measure it.
+  ru: |
+    **Риск против выигрыша.** Сведите варианты в таблицу: выигрыш, **измеренный на вашей постановке**, и цена, если не получится.
+
+    - **AdamW + BF16**: базовая линия. Нового риска нет.
+    - **AdamW + FP8** (масштаб по текущему тензору или по блокам): выигрыш — измеренное ускорение шага, обычно заметно меньше 2×. Риск: поздняя нестабильность, тихая потеря качества. Зрелое решение в Transformer Engine и Megatron.
+    - **Muon или SOAP + BF16**: выигрыш — меньше токенов до цели; опубликованные цифры — от примерно 1.1× до 2×. Риск: новые гиперпараметры, инженерия распределённого оптимизатора, рост логитов, меньше людей, которые это отлаживали.
+    - **Оба сразу**: выигрыши перемножаются, но и неизвестные тоже, а когда что-то сломается, не понять, какое изменение виновато. Меняйте одно на каждой ступени лестницы.
+    - **Претрейн в NVFP4**: самое большое потенциальное ускорение на Blackwell и самый молодой рецепт. Кандидат для пилота, а не для флагманского запуска, если только вы сами не воспроизвели рецепт.
+
+    **Лестница абляций.** Каждая ступень дёшева по сравнению со следующей, и у каждой заранее записано правило «идём / не идём».
+
+    1. **Маленькие заместители (proxy)**, 2–3 размера в диапазоне примерно 10×, полные расписания, перебор LR для каждого варианта. Цель: есть ли выигрыш и не тает ли он с масштабом?
+    2. **Один средний запуск до цели** (например, 10–20% вычислений флагмана), новый вариант против базового, с полной телеметрией и downstream-оценками.
+    3. **Пилот в полном масштабе**: настоящая модель, несколько процентов токенов, пошаговое сравнение с пилотом BF16/AdamW на тех же данных. Ловит сюрпризы по скорости, памяти и коммуникациям.
+    4. **Запуск с критериями остановки**: порог разрыва по лоссу, тревоги телеметрии и заранее проверенный путь назад (ниже).
+
+    **Бюджет на базовую линию.** Настраивайте базовую линию так же тщательно, как новый вариант: столько же точек перебора. Новый метод против ненастроенного AdamW — самый частый способ обмануть себя.
+
+    **Мониторинг.** Список из «Как проверить запуск в низкой точности», а для новых оптимизаторов ещё: RMS шага по слоям, нормы весов по слоям и наибольший логит внимания по головам (известная слабость Muon).
+
+    **Смена посреди запуска: состояние и чекпоинты.** Состояния оптимизаторов несовместимы. AdamW хранит $m$ и $v$; Muon — один momentum на матрицу; Shampoo и SOAP — $L$, $R$ и корни или собственные векторы. Перевести запуск с AdamW на Muon значит: взять $m$ как momentum для Muon или начать его с нуля, выбросить $v$, подогнать размер шага (правило Moonshot $0.2\sqrt{\max(A,B)}$) и заново разогреть learning rate на коротком окне. Ждите скачка лосса. Пробуйте сначала на **ответвлении от чекпоинта**, а не на основном запуске. Меняется и формат чекпоинта: распределённые Muon или Shampoo могут хранить состояние по рангам-владельцам или по блокам, поэтому пересборка под другое число GPU требует проверенного конвертера. Сменить **точность** посреди запуска проще: мастер-веса те же, меняется только рецепт. Вернуться в BF16 на конец спада — известный способ закрыть разрыв у FP4.
+
+    **Шардирование.** Поэлементные оптимизаторы тривиально шардируются в ZeRO и FSDP. Матричным нужны целые матрицы (или целые блоки): спланируйте, какой ранг владеет какими матрицами, дополнительные сборы внутри групп tensor parallel и балансировку нагрузки (матрицы MLP больше матриц внимания). FP8 тоже взаимодействует с шардированием: all-gather весов в FP8 экономит пропускную способность, но добавляет шаг квантизации на пути коммуникаций.
+
+    **Инференс.** Оба выбора заканчиваются обычной моделью в BF16, потому что мастер-веса в высокой точности. Оптимизатор не ограничивает сервинг, но не считайте, что ваш рецепт квантизации переносится без изменений: прогоните оценки квантизации на новой модели заново. Модель, обученная с матричными умножениями в FP8 или FP4, уже видела это округление при обучении, поэтому сервинг в том же формате — меньший шаг; но всё равно измерьте.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Muon replaces AdamW everywhere." It handles hidden 2D weight matrices only; embeddings, the output head, norms and biases stay on AdamW.
+    - "Muon computes an exact orthogonalisation." Five Newton–Schulz steps leave singular values roughly between 0.7 and 1.2, on purpose: it is faster, and the loss does not suffer.
+    - "Muon costs under 1% extra, so it is free." The FLOPs are small; with ZeRO/FSDP or tensor parallelism the gathers and duplicated work can cost far more unless you distribute the matrices.
+    - "The paper says 2× faster, so we get 2×." Baselines are often under-tuned, and careful comparisons show the gain shrinking with scale (about 1.4× to 1.1× from 0.1B to 1.2B). Compare at the end of a full schedule.
+    - "FP8 training halves the memory." Master weights and optimizer state stay FP32; FP8 is mainly a speed change.
+    - "FP8 peak is 2×, so the run is 2× faster." Only large matrix multiplications speed up; the rest of the step and the quantization overhead do not.
+    - "The loss matched BF16 for 50B tokens, so FP8 is safe." Divergence can appear after hundreds of billions of tokens (about 200B in Fishman et al.).
+  ru: |
+    - «Muon заменяет AdamW везде». Он работает только со скрытыми 2D-матрицами весов; embedding, выходная голова, нормализации и bias остаются на AdamW.
+    - «Muon считает точную ортогонализацию». Пять шагов Ньютона–Шульца оставляют сингулярные числа примерно между 0.7 и 1.2, и это сделано намеренно: так быстрее, а лосс не страдает.
+    - «Muon добавляет меньше 1%, значит бесплатен». FLOPs мало; но с ZeRO/FSDP или tensor parallelism сборы и дублированная работа могут стоить гораздо больше, если не распределить матрицы.
+    - «В статье в 2 раза быстрее, значит у нас будет в 2 раза». Базовые линии часто недонастроены, а аккуратные сравнения показывают, что выигрыш тает с масштабом (примерно с 1.4× до 1.1× от 0.1B до 1.2B). Сравнивайте в конце полного расписания.
+    - «Обучение в FP8 вдвое уменьшает память». Мастер-веса и состояние оптимизатора остаются в FP32; FP8 — это в основном про скорость.
+    - «Пик FP8 в 2 раза выше, значит запуск в 2 раза быстрее». Ускоряются только большие матричные умножения; остальная часть шага и накладные расходы на квантизацию — нет.
+    - «Лосс совпадал с BF16 на 50B токенах, значит FP8 безопасен». Расхождение может появиться после сотен миллиардов токенов (около 200B у Fishman et al.).
