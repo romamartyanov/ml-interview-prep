@@ -45,6 +45,9 @@ export const VIZ = [
   "LrSchedule",
   "MuonOrthogonalize",
   "Fp8ScalingLab",
+  "ThresholdLab",
+  "CalibrationLab",
+  "RankingMetrics",
 ] as const;
 
 export type Block =

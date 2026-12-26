@@ -1,0 +1,1102 @@
+# Text of the metrics concept page. Page structure: src/content/concepts/core/metrics.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Metrics", ru: "Метрики" }
+summary:
+  en: "How to measure classifiers, rankers, detectors and generators, and how to pick the right metric. Confusion matrix, F1, ROC and PR curves, calibration, regression, NDCG, mAP, perplexity and pass@k, plus thresholds, confidence intervals and metric design."
+  ru: "Как измерять классификаторы, ранжирование, детекторы и генеративные модели и как выбрать правильную метрику. Матрица ошибок, F1, ROC- и PR-кривые, калибровка, регрессия, NDCG, mAP, perplexity и pass@k, а также пороги, доверительные интервалы и дизайн метрик."
+
+# ---------------------------------------------------------------- idea
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    Every model makes mistakes. A metric decides which mistakes count and how much. So when you pick a metric, you decide what "good" means for your product.
+
+    An everyday example: a smoke alarm. Make it very sensitive, and it goes off every time you make toast. Those are false alarms. Make it less sensitive, and it may stay silent during a real fire. That is a miss. The device is the same; only the threshold changed. Which setting is better depends on what a false alarm costs and what a miss costs.
+
+    Three things change the number you see, even when the model stays the same:
+
+    1. **The metric.** Accuracy, precision, recall, AUC and NDCG each reward different behaviour.
+    2. **The threshold.** Most models output a score. To turn a score into a yes/no answer, you need a cut-off, and every cut-off gives different numbers.
+    3. **The base rate**, that is, how common positives are. A test that is right 99% of the time sounds great. But take a disease that 1 in 1,000 people have. Most positive results of this test will still be false alarms.
+
+    This page covers the metrics that interviewers ask about: for classification, ranking, detection and generation. For each one you learn what it measures, when to use it and how it can mislead you.
+  ru: |
+    Любая модель ошибается. Метрика решает, какие ошибки считать и насколько они важны. Поэтому выбирая метрику, вы решаете, что значит «хорошо» для вашего продукта.
+
+    Пример из жизни: датчик дыма. Сделайте его очень чувствительным — и он срабатывает каждый раз, когда вы жарите тост. Это ложные тревоги. Сделайте его менее чувствительным — и он может промолчать при настоящем пожаре. Это пропуск. Устройство то же самое, изменился только порог. Какая настройка лучше, зависит от того, сколько стоит ложная тревога и сколько стоит пропуск.
+
+    Три вещи меняют число, которое вы видите, даже если модель та же:
+
+    1. **Метрика.** Accuracy, precision, recall, AUC и NDCG поощряют разное поведение.
+    2. **Порог.** Большинство моделей выдают score. Чтобы превратить score в ответ «да/нет», нужна отсечка, и каждая отсечка даёт другие числа.
+    3. **Базовая частота (base rate)** — насколько часто встречаются позитивы. Тест, который прав в 99% случаев, звучит отлично. Но возьмите болезнь, которой болеет 1 человек из 1000. Большинство положительных результатов такого теста всё равно будут ложными тревогами.
+
+    На этой странице — метрики, о которых спрашивают на собеседованиях: для классификации, ранжирования, детекции и генерации. Для каждой: что она измеряет, когда её брать и как она может обмануть.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.body:
+  en: "Move the threshold and watch every metric change at once. Then change the share of positives (the *prevalence*): the ROC curve stays where it is, the PR curve moves."
+  ru: "Двигайте порог и смотрите, как меняются сразу все метрики. Потом меняйте долю позитивов (*prevalence*): ROC-кривая стоит на месте, а PR-кривая двигается."
+
+# ---------------------------------------------------------------- classification
+h.cls: { en: "Classification at a threshold", ru: "Классификация при фиксированном пороге" }
+cls.body:
+  en: |
+    A binary classifier gives each example a score. You pick a threshold: a score at or above it means "positive". Now each example falls into one of four cells. Together they form the **confusion matrix**:
+
+    <div class="table-wrap">
+
+    | | Truly positive | Truly negative |
+    |---|---|---|
+    | **Predicted positive** | TP (true positive) | FP (false positive, a false alarm) |
+    | **Predicted negative** | FN (false negative, a miss) | TN (true negative) |
+
+    </div>
+
+    Most metrics are ratios of these four counts:
+
+    <div class="table-wrap">
+
+    | Metric | Formula | The question it answers |
+    |---|---|---|
+    | Accuracy | (TP + TN) / all | What share of all answers is right? |
+    | Precision | TP / (TP + FP) | When the model says "positive", how often is it right? |
+    | Recall (sensitivity, TPR) | TP / (TP + FN) | What share of real positives does it find? |
+    | Specificity (TNR) | TN / (TN + FP) | What share of real negatives does it correctly reject? |
+    | FPR | FP / (FP + TN) = 1 − specificity | What share of negatives cause a false alarm? |
+
+    </div>
+
+    **Worked example.** You screen 1,000 people, and 50 of them are sick (prevalence 5%). The model flags 60 people, and 40 of them are really sick. So TP = 40, FP = 20, FN = 10, TN = 930.
+
+    - Accuracy = (40 + 930) / 1000 = 97%.
+    - Precision = 40 / 60 = 0.67.
+    - Recall = 40 / 50 = 0.80.
+    - Specificity = 930 / 950 = 0.979, so FPR = 20 / 950 = 0.021.
+    - F1 = 2 · 40 / (2 · 40 + 20 + 10) = 80 / 110 = 0.73.
+
+    **The accuracy trap.** A "model" that calls everyone healthy gets 950 / 1000 = 95% accuracy. That is only 2 points below ours, and it finds nobody. When positives are rare, accuracy mostly measures how well you handle negatives. At 1% prevalence, "always negative" scores 99%.
+
+    **F1** combines precision and recall into one number. It is their *harmonic* mean:
+
+    $$
+    F_1 = \frac{2PR}{P+R} = \frac{2\,TP}{2\,TP + FP + FN}
+    $$
+
+    In words: twice the true positives, divided by twice the true positives plus all mistakes. The harmonic mean is pulled towards the smaller of the two values. With P = 1 and R = 0.01, the ordinary average is 0.505, but F1 = 2 · 0.01 / 1.01 ≈ 0.02. So a model cannot hide a terrible recall behind a perfect precision. Note that F1 ignores TN completely.
+
+    **Fβ** treats recall as β times as important as precision:
+
+    $$
+    F_\beta = \frac{(1+\beta^2)\,P R}{\beta^2 P + R}
+    $$
+
+    Use β = 2 when a miss is worse (screening), and β = 0.5 when false alarms are expensive. In our example F2 = 5 · 0.667 · 0.8 / (4 · 0.667 + 0.8) = 2.667 / 3.467 = 0.77, and F0.5 = 0.69.
+
+    Every metric in this section belongs to one threshold. Change the threshold, and all of them change.
+  ru: |
+    Бинарный классификатор выдаёт каждому примеру score. Вы выбираете порог: score не ниже порога означает «позитив». Теперь каждый пример попадает в одну из четырёх клеток. Вместе они образуют **матрицу ошибок (confusion matrix)**:
+
+    <div class="table-wrap">
+
+    | | На самом деле позитив | На самом деле негатив |
+    |---|---|---|
+    | **Предсказан позитив** | TP (true positive, верное срабатывание) | FP (false positive, ложная тревога) |
+    | **Предсказан негатив** | FN (false negative, пропуск) | TN (true negative, верный отказ) |
+
+    </div>
+
+    Большинство метрик — это отношения этих четырёх чисел:
+
+    <div class="table-wrap">
+
+    | Метрика | Формула | На какой вопрос отвечает |
+    |---|---|---|
+    | Accuracy | (TP + TN) / все | Какая доля всех ответов верна? |
+    | Precision (точность) | TP / (TP + FP) | Когда модель говорит «позитив», как часто она права? |
+    | Recall (полнота, sensitivity, TPR) | TP / (TP + FN) | Какую долю настоящих позитивов она находит? |
+    | Specificity (TNR) | TN / (TN + FP) | Какую долю настоящих негативов она верно отклоняет? |
+    | FPR | FP / (FP + TN) = 1 − specificity | Какая доля негативов вызывает ложную тревогу? |
+
+    </div>
+
+    **Посчитаем.** Вы проверяете 1000 человек, 50 из них больны (prevalence 5%). Модель отмечает 60 человек, и 40 из них действительно больны. Значит, TP = 40, FP = 20, FN = 10, TN = 930.
+
+    - Accuracy = (40 + 930) / 1000 = 97%.
+    - Precision = 40 / 60 = 0.67.
+    - Recall = 40 / 50 = 0.80.
+    - Specificity = 930 / 950 = 0.979, значит FPR = 20 / 950 = 0.021.
+    - F1 = 2 · 40 / (2 · 40 + 20 + 10) = 80 / 110 = 0.73.
+
+    **Ловушка accuracy.** «Модель», которая всех называет здоровыми, получает 950 / 1000 = 95% accuracy. Это всего на 2 пункта ниже нашей, а найдено ноль больных. Когда позитивов мало, accuracy в основном измеряет работу с негативами. При 1% позитивов «всегда негатив» даёт 99%.
+
+    **F1** объединяет precision и recall в одно число. Это их *гармоническое* среднее:
+
+    $$
+    F_1 = \frac{2PR}{P+R} = \frac{2\,TP}{2\,TP + FP + FN}
+    $$
+
+    Словами: удвоенное число верных срабатываний, делённое на него же плюс все ошибки. Гармоническое среднее тянется к меньшему из двух значений. При P = 1 и R = 0.01 обычное среднее равно 0.505, а F1 = 2 · 0.01 / 1.01 ≈ 0.02. Поэтому модель не спрячет ужасный recall за идеальной precision. Заметьте: F1 совсем не смотрит на TN.
+
+    **Fβ** считает recall в β раз важнее precision:
+
+    $$
+    F_\beta = \frac{(1+\beta^2)\,P R}{\beta^2 P + R}
+    $$
+
+    Берите β = 2, когда пропуск хуже (скрининг), и β = 0.5, когда дороги ложные тревоги. В нашем примере F2 = 5 · 0.667 · 0.8 / (4 · 0.667 + 0.8) = 2.667 / 3.467 = 0.77, а F0.5 = 0.69.
+
+    Каждая метрика в этом разделе относится к одному порогу. Поменяйте порог — и поменяются все.
+
+h.multi: { en: "More than two classes", ru: "Больше двух классов" }
+multi.body:
+  en: |
+    With K classes, compute precision, recall and F1 for each class as "this class against the rest". Then combine them. There are three common ways:
+
+    - **Macro:** the plain mean over classes. Every class counts the same, so rare classes matter.
+    - **Weighted:** the mean weighted by class size (the *support*). It stays close to the frequent classes.
+    - **Micro:** first add up TP, FP and FN over all classes, then compute the metric once. In single-label problems (one true class and one predicted class per example), micro-F1 equals accuracy. Each mistake is one FP for the predicted class and one FN for the true class.
+
+    **Example.** 100 examples: 80 of class A, 15 of B, 5 of C. Rows are the true class, columns the prediction:
+
+    <div class="table-wrap">
+
+    | true ↓ / predicted → | A | B | C |
+    |---|---|---|---|
+    | A (80) | 76 | 3 | 1 |
+    | B (15) | 5 | 9 | 1 |
+    | C (5) | 3 | 1 | 1 |
+
+    </div>
+
+    Per class, F1 = 2TP / (2TP + FP + FN):
+
+    - A: TP 76, FP 5 + 3 = 8, FN 3 + 1 = 4, so F1 = 152 / 164 = 0.93.
+    - B: TP 9, FP 4, FN 6, so F1 = 18 / 28 = 0.64.
+    - C: TP 1, FP 2, FN 4, so F1 = 2 / 8 = 0.25.
+
+    Macro-F1 = (0.93 + 0.64 + 0.25) / 3 = 0.61. Weighted F1 = 0.80 · 0.93 + 0.15 · 0.64 + 0.05 · 0.25 = 0.85. Micro-F1 = accuracy = (76 + 9 + 1) / 100 = 0.86. The model almost never gets C right, and only macro-F1 shows it.
+
+    **Multi-label** (an example can have several labels at once): micro and macro averages still work, but micro-F1 no longer equals accuracy. *Subset accuracy* (the whole set of labels must match) is very strict.
+
+    **Top-k accuracy:** the true class is among the k highest scores. ImageNet reports top-1 and top-5. It fits when several answers are fine, or when a person picks from a short list.
+
+    Always look at the **per-class report** (precision, recall, F1 and support for each class) and at the confusion matrix. An average does not show which classes get mixed up.
+  ru: |
+    При K классах считайте precision, recall и F1 для каждого класса как «этот класс против остальных». Потом их объединяют. Есть три обычных способа:
+
+    - **Macro:** простое среднее по классам. Каждый класс весит одинаково, поэтому редкие классы важны.
+    - **Weighted:** среднее с весом по размеру класса (*support*). Оно близко к частым классам.
+    - **Micro:** сначала сложить TP, FP и FN по всем классам, потом посчитать метрику один раз. В задачах с одной меткой (у примера один истинный и один предсказанный класс) micro-F1 равен accuracy. Каждая ошибка — это один FP для предсказанного класса и один FN для истинного.
+
+    **Пример.** 100 примеров: 80 класса A, 15 класса B, 5 класса C. Строки — истинный класс, столбцы — предсказание:
+
+    <div class="table-wrap">
+
+    | истина ↓ / предсказание → | A | B | C |
+    |---|---|---|---|
+    | A (80) | 76 | 3 | 1 |
+    | B (15) | 5 | 9 | 1 |
+    | C (5) | 3 | 1 | 1 |
+
+    </div>
+
+    Для каждого класса F1 = 2TP / (2TP + FP + FN):
+
+    - A: TP 76, FP 5 + 3 = 8, FN 3 + 1 = 4, значит F1 = 152 / 164 = 0.93.
+    - B: TP 9, FP 4, FN 6, значит F1 = 18 / 28 = 0.64.
+    - C: TP 1, FP 2, FN 4, значит F1 = 2 / 8 = 0.25.
+
+    Macro-F1 = (0.93 + 0.64 + 0.25) / 3 = 0.61. Weighted F1 = 0.80 · 0.93 + 0.15 · 0.64 + 0.05 · 0.25 = 0.85. Micro-F1 = accuracy = (76 + 9 + 1) / 100 = 0.86. Модель почти никогда не угадывает C, и это видно только в macro-F1.
+
+    **Multi-label** (у примера может быть сразу несколько меток): micro и macro по-прежнему работают, но micro-F1 больше не равен accuracy. *Subset accuracy* (должен совпасть весь набор меток) очень строгая.
+
+    **Top-k accuracy:** истинный класс входит в k самых высоких score. На ImageNet показывают top-1 и top-5. Подходит, когда допустимо несколько ответов или когда человек выбирает из короткого списка.
+
+    Всегда смотрите **отчёт по классам** (precision, recall, F1 и support для каждого класса) и матрицу ошибок. Среднее не показывает, какие классы путаются между собой.
+
+# ---------------------------------------------------------------- curves
+h.curves: { en: "Without a threshold: ROC and PR curves", ru: "Без порога: ROC- и PR-кривые" }
+curves.body:
+  en: |
+    Precision and recall depend on the threshold. To compare models before you pick one, move the threshold through all values and draw a curve.
+
+    **The ROC curve** plots TPR (recall) against FPR, one point per threshold. It goes from (0, 0), where the threshold is above every score, to (1, 1), where it is below every score. A random model gives the diagonal.
+
+    **ROC-AUC** is the area under this curve. It has a simple meaning:
+
+    $$
+    \mathrm{AUC} = P(s^+ > s^-) + \tfrac12\,P(s^+ = s^-)
+    $$
+
+    Pick a random positive and a random negative. AUC is the chance that the positive gets the higher score; ties count half.
+
+    **Worked example.** Positives get scores 0.9, 0.7 and 0.4; negatives get 0.8, 0.4 and 0.2. There are 3 × 3 = 9 pairs. The positive wins 3 + 2 + 1 = 6 of them and ties once (0.4 against 0.4). AUC = (6 + 0.5) / 9 = 0.72.
+
+    What follows from this:
+
+    - AUC depends only on the **order** of the scores. Any increasing transform (log, sigmoid, × 10) leaves it unchanged. So AUC says nothing about calibration.
+    - TPR is computed on positives only, and FPR on negatives only. So the ROC curve **does not depend on prevalence**, as long as the scores within each class stay the same. That is good for comparing across datasets. It is bad when you care about the absolute number of false alarms.
+    - AUC = 0.5 is random. Below 0.5, the scores are reversed.
+    - AUC averages over all thresholds, including ones you will never use.
+
+    **The PR curve** plots precision against recall. **Average precision (AP)** sums it up. scikit-learn computes it as a step sum over thresholds, from high to low:
+
+    $$
+    \mathrm{AP} = \sum_n (R_n - R_{n-1})\, P_n
+    $$
+
+    In words: each time recall grows, add the new slice of recall times the precision at that point. Equal scores form one threshold. In the example above:
+
+    - threshold 0.9: R = 1/3, P = 1;
+    - 0.8: R = 1/3, P = 1/2 (recall did not grow, so this adds nothing);
+    - 0.7: R = 2/3, P = 2/3;
+    - 0.4: R = 1, P = 3/5.
+
+    AP = 1/3 · 1 + 1/3 · 2/3 + 1/3 · 3/5 = 0.33 + 0.22 + 0.20 = 0.76.
+
+    A "PR-AUC" computed with the trapezoid rule joins the points with straight lines. But precision does not change linearly between points, so this number can be too optimistic. Prefer the step-wise AP, and say which one you report.
+
+    **The PR baseline is the prevalence.** A random model has precision equal to the share of positives at every recall. So AP = 0.30 is poor when 25% of examples are positive and excellent when 0.5% are. Do not compare PR numbers across datasets with different prevalence.
+
+    **When to use which:**
+
+    - **ROC-AUC:** the classes are not too unbalanced, you care about the ranking overall, or you need a number that stays stable when prevalence changes.
+    - **PR curve and AP:** positives are rare (fraud, defects, rare diseases), and you care about the top of the list. With 1 positive per 1,000, an FPR of 1% sounds tiny. But it means 10 false alarms for each real positive. ROC hides this; precision shows it.
+    - **One operating point:** in production you run one threshold. Report "recall at precision ≥ 90%" or "TPR at FPR = 1%". *Partial AUC* is the area over a limited FPR range, for example from 0 to 0.1.
+  ru: |
+    Precision и recall зависят от порога. Чтобы сравнить модели до выбора порога, проведите порог через все значения и нарисуйте кривую.
+
+    **ROC-кривая** — это TPR (recall) против FPR, по точке на каждый порог. Она идёт от (0, 0), где порог выше всех score, до (1, 1), где он ниже всех. Случайная модель даёт диагональ.
+
+    **ROC-AUC** — площадь под этой кривой. У неё простой смысл:
+
+    $$
+    \mathrm{AUC} = P(s^+ > s^-) + \tfrac12\,P(s^+ = s^-)
+    $$
+
+    Возьмите случайный позитив и случайный негатив. AUC — вероятность того, что у позитива score выше; ничьи считаются за половину.
+
+    **Посчитаем.** Позитивы получили score 0.9, 0.7 и 0.4, негативы — 0.8, 0.4 и 0.2. Всего 3 × 3 = 9 пар. Позитив выигрывает 3 + 2 + 1 = 6 из них и один раз играет вничью (0.4 против 0.4). AUC = (6 + 0.5) / 9 = 0.72.
+
+    Что из этого следует:
+
+    - AUC зависит только от **порядка** score. Любое возрастающее преобразование (log, sigmoid, × 10) его не меняет. Значит, AUC ничего не говорит о калибровке.
+    - TPR считается только по позитивам, а FPR — только по негативам. Поэтому ROC-кривая **не зависит от доли позитивов**, пока score внутри каждого класса не меняются. Это удобно для сравнения между датасетами. И плохо, когда важно абсолютное число ложных тревог.
+    - AUC = 0.5 — случайная модель. Меньше 0.5 — score перевёрнуты.
+    - AUC усредняет по всем порогам, включая те, которые вы никогда не возьмёте.
+
+    **PR-кривая** — это precision против recall. **Average precision (AP)** сводит её к числу. scikit-learn считает её как ступенчатую сумму по порогам, от больших к меньшим:
+
+    $$
+    \mathrm{AP} = \sum_n (R_n - R_{n-1})\, P_n
+    $$
+
+    Словами: каждый раз, когда recall растёт, прибавляем новый кусочек recall, умноженный на precision в этой точке. Одинаковые score образуют один порог. На примере выше:
+
+    - порог 0.9: R = 1/3, P = 1;
+    - 0.8: R = 1/3, P = 1/2 (recall не вырос, вклад ноль);
+    - 0.7: R = 2/3, P = 2/3;
+    - 0.4: R = 1, P = 3/5.
+
+    AP = 1/3 · 1 + 1/3 · 2/3 + 1/3 · 3/5 = 0.33 + 0.22 + 0.20 = 0.76.
+
+    «PR-AUC» по формуле трапеций соединяет точки прямыми линиями. Но precision между точками меняется не линейно, поэтому это число бывает слишком оптимистичным. Берите ступенчатую AP и говорите, какую именно показываете.
+
+    **Уровень случайной модели на PR-кривой равен доле позитивов.** У случайной модели precision равна доле позитивов при любом recall. Поэтому AP = 0.30 — плохо, если позитивов 25%, и отлично, если их 0.5%. Не сравнивайте PR-метрики между датасетами с разной долей позитивов.
+
+    **Когда что брать:**
+
+    - **ROC-AUC:** классы не слишком несбалансированы, важно ранжирование в целом или нужна метрика, устойчивая к изменению доли позитивов.
+    - **PR-кривая и AP:** позитивы редкие (фрод, дефекты, редкие болезни), и важен верх списка. При 1 позитиве на 1000 примеров FPR 1% звучит как мелочь. Но это 10 ложных тревог на каждый настоящий позитив. ROC это прячет, precision показывает.
+    - **Одна рабочая точка:** в проде работает один порог. Показывайте «recall при precision ≥ 90%» или «TPR при FPR = 1%». *Partial AUC* — площадь на ограниченном диапазоне FPR, например от 0 до 0.1.
+
+thresh.teaser: { en: "choosing the threshold from costs, and what happens when the base rate changes", ru: "выбор порога по стоимости ошибок и что бывает, когда меняется базовая частота" }
+thresh.body:
+  en: |
+    A curve shows the options, but the product runs one point on it. Interviewers want to hear why you chose that point.
+
+    **From costs.** Say a missed fraud (FN) costs \$200, and reviewing a flagged transaction (FP) costs \$5. Correct answers cost nothing. Take an example whose calibrated probability of fraud is $p$:
+
+    - if you flag it, the expected cost is $(1 - p) \cdot 5$;
+    - if you let it pass, the expected cost is $p \cdot 200$.
+
+    Flag it when $p \cdot 200 > (1 - p) \cdot 5$, that is, when
+
+    $$
+    p > \frac{c_{FP}}{c_{FP} + c_{FN}} = \frac{5}{205} \approx 0.024
+    $$
+
+    So flag everything above 2.4% fraud risk. This only works if $p$ is calibrated (see the next section). With raw scores, try many thresholds on validation data and pick the one with the lowest total cost $c_{FP} \cdot FP + c_{FN} \cdot FN$.
+
+    **Capacity limits.** Often the real limit is "the team can review 500 cases a day". Then the threshold is the score of the 500th case. The metric to watch is precision@500, or recall within that budget.
+
+    **Pick the threshold on validation data, never on the test set.** If you tune on the test set, the test number becomes optimistic. It is no longer an honest estimate.
+
+    **When the base rate changes,** recall and FPR at a fixed threshold stay the same, as long as the scores within each class do not change. Precision moves. If the fraud rate doubles, precision at the same threshold goes up, and so does the number of alerts. Re-check thresholds after any shift.
+
+    **Resampling and class weights change the probabilities.** Say you train on balanced data (50/50), but the real rate is 1%. The model's probabilities are then too high. Fix them with the ratio of the prior odds:
+
+    $$
+    \text{odds}_{\text{real}} = \text{odds}_{\text{model}} \cdot \frac{\pi / (1 - \pi)}{\pi_s / (1 - \pi_s)}
+    $$
+
+    Here $\pi$ is the real positive rate and $\pi_s$ the rate in training; odds = $p / (1 - p)$. Example with $\pi_s = 0.5$ and $\pi = 0.01$:
+
+    - a model score of 0.5 (odds 1) becomes odds $1 \cdot (0.01 / 0.99) / 1 \approx 0.0101$, so $p \approx 1\%$;
+    - a score of 0.9 (odds 9) becomes odds $\approx 0.091$, so $p \approx 8\%$.
+
+    Class weights in the loss shift probabilities in a similar way. This fix assumes that only the base rate changed (*prior shift*), not how each class looks. After it, re-check calibration on validation data with the real rate.
+  ru: |
+    Кривая показывает варианты, а продукт работает в одной её точке. На собеседовании хотят услышать, почему выбрана именно она.
+
+    **По стоимости ошибок.** Пусть пропущенный фрод (FN) стоит \$200, а проверка помеченной транзакции (FP) — \$5. Верные ответы ничего не стоят. Возьмём пример с калиброванной вероятностью фрода $p$:
+
+    - если пометить его, ожидаемая стоимость $(1 - p) \cdot 5$;
+    - если пропустить, ожидаемая стоимость $p \cdot 200$.
+
+    Помечать стоит, когда $p \cdot 200 > (1 - p) \cdot 5$, то есть когда
+
+    $$
+    p > \frac{c_{FP}}{c_{FP} + c_{FN}} = \frac{5}{205} \approx 0.024
+    $$
+
+    Значит, помечаем всё, где риск фрода выше 2.4%. Это работает, только если $p$ калибрована (см. следующий раздел). Если score не калиброван, переберите пороги на валидации и возьмите тот, где меньше суммарная стоимость $c_{FP} \cdot FP + c_{FN} \cdot FN$.
+
+    **Ограничение по ресурсам.** Часто настоящее ограничение — «команда проверяет 500 случаев в день». Тогда порог — это score 500-го случая. Смотреть нужно на precision@500 или recall в рамках этого бюджета.
+
+    **Выбирайте порог на валидации, никогда на тесте.** Если подбирать порог на тесте, тестовое число станет оптимистичным. Оно перестанет быть честной оценкой.
+
+    **Когда меняется базовая частота,** recall и FPR при том же пороге не меняются, пока score внутри каждого класса прежние. Меняется precision. Если фрода стало вдвое больше, precision при том же пороге растёт, а с ней и число тревог. Перепроверяйте пороги после любого сдвига.
+
+    **Пересэмплирование и веса классов меняют вероятности.** Пусть вы учили модель на сбалансированных данных (50/50), а в жизни позитивов 1%. Тогда вероятности модели завышены. Исправьте их отношением априорных шансов (odds):
+
+    $$
+    \text{odds}_{\text{real}} = \text{odds}_{\text{model}} \cdot \frac{\pi / (1 - \pi)}{\pi_s / (1 - \pi_s)}
+    $$
+
+    Здесь $\pi$ — настоящая доля позитивов, $\pi_s$ — доля в обучении; odds = $p / (1 - p)$. Пример с $\pi_s = 0.5$ и $\pi = 0.01$:
+
+    - score модели 0.5 (odds 1) превращается в odds $1 \cdot (0.01 / 0.99) / 1 \approx 0.0101$, то есть $p \approx 1\%$;
+    - score 0.9 (odds 9) превращается в odds $\approx 0.091$, то есть $p \approx 8\%$.
+
+    Веса классов в лоссе сдвигают вероятности похожим образом. Такая поправка предполагает, что изменилась только базовая частота (*prior shift*), а не то, как выглядит каждый класс. После неё перепроверьте калибровку на валидации с настоящей долей позитивов.
+
+# ---------------------------------------------------------------- calibration
+h.calib: { en: "Calibration: can you trust the probability?", ru: "Калибровка: можно ли верить вероятности?" }
+calib.body:
+  en: |
+    A model is **calibrated** if its probabilities mean what they say. Among all examples that get 0.8, about 80% should be positive. Ranking metrics such as AUC do not check this. But you need calibration whenever the number itself is used: thresholds from costs, a risk score shown to a doctor, combining several models, bidding in ads.
+
+    **Reliability diagram.** Put predictions into bins by predicted probability (0–0.1, 0.1–0.2, …). In each bin, compare the real share of positives with the mean prediction. A calibrated model lies on the diagonal. Below the diagonal the model is overconfident: it says 0.9 but is right only 70% of the time.
+
+    **ECE** (expected calibration error) turns the diagram into one number:
+
+    $$
+    \mathrm{ECE} = \sum_{b} \frac{n_b}{N}\,\bigl|\,\mathrm{acc}_b - \mathrm{conf}_b\,\bigr|
+    $$
+
+    In words: in each bin, take the gap between the share of positives ($\mathrm{acc}_b$) and the mean predicted probability ($\mathrm{conf}_b$). Weight it by how many predictions fall in the bin ($n_b$ out of $N$). For multi-class models people usually use the top-label version: confidence is the largest probability, and $\mathrm{acc}_b$ is how often the top class is right.
+
+    ECE has weak spots:
+
+    - **It depends on the number of bins.** Too few bins hide gaps. Too many leave a handful of examples per bin and add noise. Always report the bin count. Bins with equal numbers of examples are an alternative.
+    - **It is not a proper score** (see below). A model that predicts the base rate for every example has ECE = 0 and is useless.
+    - **Top-label ECE ignores the other classes**, so it misses errors in the rest of the probabilities.
+
+    **Proper scoring rules** reward honest probabilities: the expected score is best when you report the true probability. Two are standard:
+
+    - **Brier score** = mean of $(p - y)^2$. A confident hit ($p = 0.9$, $y = 1$) costs 0.01. A confident miss ($p = 0.9$, $y = 0$) costs 0.81.
+    - **Log loss** (cross-entropy) = $-\text{mean}\bigl[y \log p + (1 - y)\log(1 - p)\bigr]$. The same miss costs $-\ln 0.1 = 2.30$; the hit costs $-\ln 0.9 = 0.11$. Log loss punishes confident mistakes very hard. A wrong answer at $p = 0$ or $1$ costs infinity.
+
+    Both scores mix calibration with *discrimination*, that is, how well the model separates the classes. So report them next to AUC and ECE.
+
+    **Calibration is not discrimination.** A model can rank perfectly and still be badly calibrated, and the other way round. In the lab below, temperature changes calibration but not accuracy or AUC.
+  ru: |
+    Модель **калибрована**, если её вероятности значат то, что говорят. Среди всех примеров с предсказанием 0.8 примерно 80% должны быть позитивами. Метрики ранжирования вроде AUC этого не проверяют. Но калибровка нужна всегда, когда используется само число: пороги по стоимости ошибок, риск, который видит врач, объединение нескольких моделей, ставки в рекламе.
+
+    **Диаграмма надёжности (reliability diagram).** Разложите предсказания по корзинам (bins) по предсказанной вероятности (0–0.1, 0.1–0.2, …). В каждой корзине сравните настоящую долю позитивов со средним предсказанием. Калиброванная модель лежит на диагонали. Ниже диагонали модель слишком уверена (overconfident): говорит 0.9, а права только в 70% случаев.
+
+    **ECE** (expected calibration error) превращает диаграмму в одно число:
+
+    $$
+    \mathrm{ECE} = \sum_{b} \frac{n_b}{N}\,\bigl|\,\mathrm{acc}_b - \mathrm{conf}_b\,\bigr|
+    $$
+
+    Словами: в каждой корзине берём разрыв между долей позитивов ($\mathrm{acc}_b$) и средней предсказанной вероятностью ($\mathrm{conf}_b$). Взвешиваем его по числу предсказаний в корзине ($n_b$ из $N$). Для многоклассовых моделей обычно берут вариант по верхней метке (top-label): уверенность — максимальная вероятность, а $\mathrm{acc}_b$ — как часто верхний класс угадан.
+
+    У ECE есть слабые места:
+
+    - **Он зависит от числа корзин.** Мало корзин прячут разрывы. Много — оставляют в корзине по паре примеров и добавляют шум. Всегда пишите число корзин. Альтернатива — корзины с одинаковым числом примеров.
+    - **Это не proper score** (см. ниже). Модель, которая всем предсказывает базовую частоту, получает ECE = 0 и при этом бесполезна.
+    - **Top-label ECE не смотрит на остальные классы**, поэтому пропускает ошибки в остальных вероятностях.
+
+    **Proper scoring rules** («честные» функции оценки) поощряют честные вероятности: ожидаемая оценка лучше всего, когда вы называете настоящую вероятность. Стандартных две:
+
+    - **Brier score** = среднее $(p - y)^2$. Уверенное попадание ($p = 0.9$, $y = 1$) стоит 0.01. Уверенный промах ($p = 0.9$, $y = 0$) стоит 0.81.
+    - **Log loss** (кросс-энтропия) = $-\text{mean}\bigl[y \log p + (1 - y)\log(1 - p)\bigr]$. Тот же промах стоит $-\ln 0.1 = 2.30$, попадание — $-\ln 0.9 = 0.11$. Log loss очень сильно наказывает уверенные ошибки. Неверный ответ при $p = 0$ или $1$ стоит бесконечность.
+
+    Обе оценки смешивают калибровку с *разделяющей способностью (discrimination)* — тем, насколько хорошо модель разделяет классы. Поэтому показывайте их рядом с AUC и ECE.
+
+    **Калибровка — не то же самое, что разделение классов.** Модель может идеально ранжировать и быть плохо калиброванной, и наоборот. В лаборатории ниже температура меняет калибровку, но не accuracy и не AUC.
+calib.fix:
+  en: |
+    **How to fix calibration.** Do it after training, on held-out validation data. Never fit it on the training set or the test set.
+
+    - **Temperature scaling:** divide the logits by one number $T > 0$. Fit $T$ by minimising log loss on validation data. It has one parameter, so it rarely overfits. It does not change the argmax, so accuracy stays the same. For a binary model with one logit it does not change the order either, so AUC stays the same.
+    - **Platt scaling:** fit a logistic regression $\sigma(a s + b)$ on the score $s$. Two parameters; the shift $b$ can also fix a wrong base rate.
+    - **Isotonic regression:** fit any increasing step function from score to probability. It is the most flexible. It needs more data (thousands of examples), or it overfits.
+
+    Guo et al. (2017, "On Calibration of Modern Neural Networks") found that modern deep networks are often overconfident, and that temperature scaling is a simple and strong fix. Calibration also changes after a distribution shift, resampling, class weights or fine-tuning. Re-check it after each of these.
+  ru: |
+    **Как исправить калибровку.** Делайте это после обучения, на отложенной валидационной выборке. Никогда не подбирайте её на train или на тесте.
+
+    - **Temperature scaling:** разделите логиты на одно число $T > 0$. $T$ подбирается по минимуму log loss на валидации. Параметр один, поэтому переобучиться почти невозможно. Argmax не меняется, значит accuracy та же. У бинарной модели с одним логитом не меняется и порядок, значит AUC тоже тот же.
+    - **Platt scaling:** обучите логистическую регрессию $\sigma(a s + b)$ на score $s$. Два параметра; сдвиг $b$ может заодно исправить неверную базовую частоту.
+    - **Изотоническая регрессия (isotonic regression):** подбирает любую неубывающую ступенчатую функцию из score в вероятность. Самый гибкий способ. Ей нужно больше данных (тысячи примеров), иначе она переобучится.
+
+    Guo et al. (2017, «On Calibration of Modern Neural Networks») показали, что современные глубокие сети часто слишком уверены, и что temperature scaling — простое и сильное лекарство. Калибровка меняется и после сдвига распределения, пересэмплирования, весов классов или fine-tuning. Перепроверяйте её после каждого из них.
+
+# ---------------------------------------------------------------- regression
+h.reg: { en: "Regression metrics", ru: "Метрики регрессии" }
+reg.body:
+  en: |
+    <div class="table-wrap">
+
+    | Metric | Formula | Best constant guess | Notes |
+    |---|---|---|---|
+    | MAE | mean $\lvert y - \hat y\rvert$ | median | robust to outliers; in target units |
+    | RMSE | $\sqrt{\text{mean}(y - \hat y)^2}$ | mean | big errors dominate |
+    | MAPE | mean $\lvert y - \hat y\rvert / \lvert y\rvert$ | — | breaks at $y = 0$; pushes forecasts low |
+    | R² | $1 - \sum (y - \hat y)^2 / \sum (y - \bar y)^2$ | — | can be negative on test data |
+    | Pinball loss | see below | the q-th quantile | for prediction intervals |
+
+    </div>
+
+    **MAE vs RMSE.** Take five errors: 1, 1, 1, 1 and 10. MAE = 14 / 5 = 2.8. RMSE = $\sqrt{(4 \cdot 1 + 100)/5} = \sqrt{20.8} \approx 4.56$. One bad error drives RMSE. Pick RMSE when one big error is much worse than several small ones. Pick MAE when cost grows linearly with the error.
+
+    **MAPE traps.**
+
+    - It is undefined when $y = 0$ and explodes when $y$ is near 0.
+    - It is asymmetric. Actual 50, forecast 100: the error is 100%. Actual 100, forecast 50: only 50%. With forecasts ≥ 0, under-forecasting costs at most 100%, but over-forecasting has no limit. So a model trained on MAPE learns to forecast low.
+    - **sMAPE** divides by $(\lvert y\rvert + \lvert \hat y\rvert) / 2$ instead. It is bounded (0–200%), but still unstable near zero, and several versions exist. For totals, many teams use **WAPE** = $\sum \lvert y - \hat y\rvert / \sum \lvert y\rvert$.
+
+    **R²** compares your model with always predicting the mean. 1 is perfect; 0 is no better than the mean. On test data it **can be negative**: then the model is worse than a constant.
+
+    **Quantile (pinball) loss** for quantile $q$:
+
+    $$
+    L_q(y, \hat y) = \max\bigl(q\,(y - \hat y),\ (q - 1)(y - \hat y)\bigr)
+    $$
+
+    In words: each unit of under-prediction costs $q$, each unit of over-prediction costs $1 - q$. With $q = 0.9$, being too low costs 9 times more than being too high. So the best prediction is the 90th percentile. Use it for prediction intervals and stock levels. At $q = 0.5$ it is half the MAE.
+  ru: |
+    <div class="table-wrap">
+
+    | Метрика | Формула | Лучшая константа | Заметки |
+    |---|---|---|---|
+    | MAE | среднее $\lvert y - \hat y\rvert$ | медиана | устойчива к выбросам; в единицах таргета |
+    | RMSE | $\sqrt{\text{mean}(y - \hat y)^2}$ | среднее | большие ошибки доминируют |
+    | MAPE | среднее $\lvert y - \hat y\rvert / \lvert y\rvert$ | — | ломается при $y = 0$; тянет прогноз вниз |
+    | R² | $1 - \sum (y - \hat y)^2 / \sum (y - \bar y)^2$ | — | на тесте может быть отрицательным |
+    | Pinball loss | см. ниже | квантиль q | для интервалов прогноза |
+
+    </div>
+
+    **MAE против RMSE.** Возьмём пять ошибок: 1, 1, 1, 1 и 10. MAE = 14 / 5 = 2.8. RMSE = $\sqrt{(4 \cdot 1 + 100)/5} = \sqrt{20.8} \approx 4.56$. Одна большая ошибка определяет RMSE. Берите RMSE, когда одна большая ошибка намного хуже нескольких маленьких. Берите MAE, когда стоимость растёт линейно с ошибкой.
+
+    **Ловушки MAPE.**
+
+    - Она не определена при $y = 0$ и взрывается, когда $y$ близко к 0.
+    - Она несимметрична. Факт 50, прогноз 100: ошибка 100%. Факт 100, прогноз 50: всего 50%. При прогнозах ≥ 0 занижение стоит максимум 100%, а у завышения предела нет. Поэтому модель, обученная на MAPE, учится занижать прогноз.
+    - **sMAPE** делит на $(\lvert y\rvert + \lvert \hat y\rvert) / 2$. Она ограничена (0–200%), но всё равно нестабильна около нуля, и у неё есть несколько версий. Для сумм многие команды берут **WAPE** = $\sum \lvert y - \hat y\rvert / \sum \lvert y\rvert$.
+
+    **R²** сравнивает модель с прогнозом «всегда среднее». 1 — идеально; 0 — не лучше среднего. На тесте **может быть отрицательным**: тогда модель хуже константы.
+
+    **Квантильный лосс (pinball loss)** для квантиля $q$:
+
+    $$
+    L_q(y, \hat y) = \max\bigl(q\,(y - \hat y),\ (q - 1)(y - \hat y)\bigr)
+    $$
+
+    Словами: каждая единица занижения стоит $q$, каждая единица завышения — $1 - q$. При $q = 0.9$ занизить в 9 раз дороже, чем завысить. Поэтому лучший прогноз — 90-й перцентиль. Используйте его для интервалов прогноза и складских запасов. При $q = 0.5$ это половина MAE.
+
+# ---------------------------------------------------------------- ranking
+h.rank: { en: "Ranking and retrieval", ru: "Ранжирование и поиск" }
+rank.body:
+  en: |
+    Search, recommendations and retrieval for RAG return an ordered list. People mostly look at the top. So ranking metrics count only the first k results and give more weight to higher positions.
+
+    **Binary relevance** (each result is relevant or not):
+
+    - **Precision@k:** the share of the top k that is relevant.
+    - **Recall@k:** the share of all relevant items that made it into the top k. It needs the total number of relevant items, which is often unknown in a large catalogue.
+    - **Hit rate@k:** 1 if at least one relevant item is in the top k, else 0, averaged over queries. Common in "next item" recommendation, where each query has one true item.
+    - **MRR** (mean reciprocal rank): 1 / (rank of the first relevant item), averaged over queries. Good when one right answer is enough: navigational search, question answering.
+    - **AP and MAP:** for one query, take precision@k at every rank k that holds a relevant item, and average them over the relevant items. MAP is the mean of AP over queries.
+
+    Example: relevance in ranked order is 1, 0, 1, 0, 0, 1, so 3 items are relevant. P@3 = 2/3. R@3 = 2/3. Reciprocal rank = 1. AP = (1/1 + 2/3 + 3/6) / 3 = 0.72.
+
+    **Graded relevance** (0 = useless … 3 = perfect) needs **NDCG@k**:
+
+    $$
+    \mathrm{DCG@}k = \sum_{i=1}^{k} \frac{2^{rel_i} - 1}{\log_2(i + 1)}, \qquad
+    \mathrm{NDCG@}k = \frac{\mathrm{DCG@}k}{\mathrm{IDCG@}k}
+    $$
+
+    In words: each result adds its gain, divided by a discount that grows with its position. IDCG is the DCG of the best possible order of the same items. So NDCG lies between 0 and 1.
+
+    **Worked example:** grades 2, 3, 0, 1 at k = 4.
+
+    - DCG = $(2^2 - 1)/\log_2 2 + (2^3 - 1)/\log_2 3 + 0 + (2^1 - 1)/\log_2 5$ = 3 + 7 / 1.585 + 0 + 1 / 2.322 = 3 + 4.42 + 0.43 = 7.85.
+    - The ideal order is 3, 2, 1, 0. IDCG = 7 + 3 / 1.585 + 1 / 2 + 0 = 7 + 1.89 + 0.5 = 9.39.
+    - NDCG@4 = 7.85 / 9.39 = 0.84.
+
+    Two gain versions exist. $2^{rel} - 1$ stresses highly relevant results; plain $rel$ is gentler. scikit-learn's `ndcg_score` uses the grade itself. They give different numbers, so say which one you use. If IDCG = 0 (no relevant items), NDCG is undefined: count it as 0 or skip the query, and say which.
+
+    **Offline and online.** These metrics use labels from people or from logs. The product itself is measured online: click-through rate, conversions, time to success, retention. Offline gains do not always show up online (see the Lead section).
+  ru: |
+    Поиск, рекомендации и retrieval для RAG возвращают упорядоченный список. Люди в основном смотрят на верх. Поэтому метрики ранжирования считают только первые k результатов и дают больший вес верхним позициям.
+
+    **Бинарная релевантность** (результат либо релевантен, либо нет):
+
+    - **Precision@k:** доля релевантных среди первых k.
+    - **Recall@k:** доля всех релевантных объектов, попавших в первые k. Нужно знать общее число релевантных, а в большом каталоге его часто не знают.
+    - **Hit rate@k:** 1, если в первых k есть хотя бы один релевантный, иначе 0; среднее по запросам. Часто используется в рекомендации «следующего объекта», где у запроса один верный ответ.
+    - **MRR** (mean reciprocal rank): 1 / (позиция первого релевантного), среднее по запросам. Хорошо, когда достаточно одного верного ответа: навигационный поиск, ответы на вопросы.
+    - **AP и MAP:** для одного запроса берём precision@k на каждой позиции k, где стоит релевантный объект, и усредняем по релевантным. MAP — среднее AP по запросам.
+
+    Пример: релевантность по порядку выдачи 1, 0, 1, 0, 0, 1, то есть релевантных 3. P@3 = 2/3. R@3 = 2/3. Reciprocal rank = 1. AP = (1/1 + 2/3 + 3/6) / 3 = 0.72.
+
+    **Оценки релевантности по шкале** (0 = бесполезен … 3 = идеален) требуют **NDCG@k**:
+
+    $$
+    \mathrm{DCG@}k = \sum_{i=1}^{k} \frac{2^{rel_i} - 1}{\log_2(i + 1)}, \qquad
+    \mathrm{NDCG@}k = \frac{\mathrm{DCG@}k}{\mathrm{IDCG@}k}
+    $$
+
+    Словами: каждый результат добавляет свой выигрыш (gain), делённый на скидку (discount), которая растёт с позицией. IDCG — это DCG лучшего возможного порядка тех же объектов. Поэтому NDCG лежит от 0 до 1.
+
+    **Посчитаем:** оценки 2, 3, 0, 1 при k = 4.
+
+    - DCG = $(2^2 - 1)/\log_2 2 + (2^3 - 1)/\log_2 3 + 0 + (2^1 - 1)/\log_2 5$ = 3 + 7 / 1.585 + 0 + 1 / 2.322 = 3 + 4.42 + 0.43 = 7.85.
+    - Идеальный порядок 3, 2, 1, 0. IDCG = 7 + 3 / 1.585 + 1 / 2 + 0 = 7 + 1.89 + 0.5 = 9.39.
+    - NDCG@4 = 7.85 / 9.39 = 0.84.
+
+    Есть две версии выигрыша. $2^{rel} - 1$ сильнее выделяет очень релевантные результаты; просто $rel$ мягче. `ndcg_score` в scikit-learn берёт саму оценку. Числа получаются разные, так что говорите, какую версию используете. Если IDCG = 0 (релевантных нет), NDCG не определён: считайте его 0 или пропускайте запрос и говорите, что выбрали.
+
+    **Офлайн и онлайн.** Эти метрики используют разметку людей или логи. Сам продукт измеряют онлайн: CTR, конверсии, время до успеха, удержание (retention). Офлайн-выигрыш не всегда виден онлайн (см. раздел для Lead).
+
+# ---------------------------------------------------------------- detection and segmentation
+h.det: { en: "Detection and segmentation", ru: "Детекция и сегментация" }
+det.body:
+  en: |
+    Detection metrics are built on IoU. If you need the basics, start with [IoU and NMS](../../cv/iou-nms/). The short version:
+
+    - Sort the predictions of one class by score. Match each one to a ground-truth box that is not matched yet, if their IoU clears the threshold. A match is a TP; no match is an FP. A duplicate box on an already matched object is also an FP. Ground-truth boxes left without a match are FNs.
+    - Walking down the sorted list gives a PR curve. **AP** is the area under it, and **mAP** is the mean AP over classes.
+    - **Interpolation:** at each recall level, take the best precision at that recall or any higher one. This makes the curve go only down.
+    - **Pascal VOC** uses IoU 0.5 (mAP@0.5). VOC2007 used 11 recall points (0, 0.1, …, 1). Later VOC versions use every point.
+    - **COCO** averages AP over 10 IoU thresholds, 0.50 to 0.95 in steps of 0.05, with precision interpolated at 101 recall points. It also reports AP50, AP75, AP for small, medium and large objects (area under 32², 32² to 96², over 96² pixels), and **AR**, the average recall with at most 1, 10 or 100 detections per image.
+
+    Different tools can give different mAP for the same predictions. Interpolation, the limit on detections per image, "crowd" regions and the old +1 pixel rule all matter. Report the tool and its version; for COCO the reference is pycocotools.
+
+    **Segmentation:**
+
+    - **Pixel accuracy:** the share of correctly labelled pixels. The background dominates it, just like negatives dominate accuracy under imbalance.
+    - **IoU (Jaccard)** for one class: shared pixels divided by the pixels in either mask. **mIoU** is the mean over classes. Semantic segmentation benchmarks usually add up intersections and unions over the whole dataset for each class before dividing.
+    - **Dice** (F1 on pixels) $= 2\lvert A \cap B\rvert / (\lvert A\rvert + \lvert B\rvert) = 2\,\mathrm{IoU} / (1 + \mathrm{IoU})$. IoU 0.5 gives Dice 0.67; IoU 0.8 gives Dice 0.89. Dice is never below IoU. For one prediction they agree on which is better, but averaged over many images they can rank two models differently. Dice is common in medical imaging.
+    - **Instance segmentation** uses COCO AP with mask IoU instead of box IoU.
+  ru: |
+    Метрики детекции построены на IoU. Если нужны основы, начните с [IoU и NMS](../../cv/iou-nms/). Коротко:
+
+    - Отсортируйте предсказания одного класса по score. Каждое сопоставьте с ещё свободным истинным боксом, если их IoU проходит порог. Совпадение — TP; нет совпадения — FP. Дубль на уже найденном объекте — тоже FP. Истинные боксы без пары — это FN.
+    - Проход вниз по списку даёт PR-кривую. **AP** — площадь под ней, **mAP** — среднее AP по классам.
+    - **Интерполяция:** на каждом уровне recall берётся лучшая precision при этом или большем recall. Так кривая только опускается.
+    - **Pascal VOC** использует IoU 0.5 (mAP@0.5). В VOC2007 брали 11 точек recall (0, 0.1, …, 1). Поздние версии VOC используют все точки.
+    - **COCO** усредняет AP по 10 порогам IoU, от 0.50 до 0.95 с шагом 0.05, а precision интерполирует в 101 точке recall. Ещё COCO показывает AP50, AP75, AP для маленьких, средних и больших объектов (площадь меньше 32², от 32² до 96², больше 96² пикселей) и **AR** — средний recall при максимум 1, 10 или 100 детекциях на картинку.
+
+    Разные инструменты могут дать разный mAP на одних и тех же предсказаниях. Влияют интерполяция, лимит детекций на картинку, области «crowd» и старое правило +1 пиксель. Указывайте инструмент и его версию; для COCO эталон — pycocotools.
+
+    **Сегментация:**
+
+    - **Pixel accuracy:** доля верно размеченных пикселей. В ней доминирует фон — так же, как негативы доминируют в accuracy при дисбалансе.
+    - **IoU (Jaccard)** для одного класса: общие пиксели, делённые на пиксели в любой из масок. **mIoU** — среднее по классам. В бенчмарках семантической сегментации пересечения и объединения обычно суммируют по всему датасету для каждого класса и только потом делят.
+    - **Dice** (F1 по пикселям) $= 2\lvert A \cap B\rvert / (\lvert A\rvert + \lvert B\rvert) = 2\,\mathrm{IoU} / (1 + \mathrm{IoU})$. IoU 0.5 даёт Dice 0.67; IoU 0.8 даёт Dice 0.89. Dice никогда не меньше IoU. Для одного предсказания они согласны, какое лучше, но после усреднения по многим картинкам могут по-разному упорядочить две модели. Dice часто используют в медицинских изображениях.
+    - **Instance segmentation** использует COCO AP с IoU масок вместо IoU боксов.
+
+# ---------------------------------------------------------------- generative and LLM
+h.gen: { en: "Generative and LLM metrics", ru: "Метрики для генеративных моделей и LLM" }
+gen.body:
+  en: |
+    Text and images have no single right answer, so these metrics are rougher. Know what each one measures and how it fails.
+
+    <div class="table-wrap">
+
+    | Metric | What it measures | Watch out |
+    |---|---|---|
+    | Perplexity | how well a language model predicts held-out text | depends on the tokenizer; says little about answer quality |
+    | Exact match, token F1 | short answers (extractive QA) against a reference | exact match punishes paraphrases; text normalisation rules change the score |
+    | BLEU | n-gram precision (1- to 4-grams) against references, with a penalty for short outputs; from machine translation | tokenisation changes it (use sacreBLEU); weak link to quality for open-ended text |
+    | ROUGE | n-gram or longest-common-subsequence overlap, recall-oriented; for summaries | rewards copying the source; does not check facts |
+    | pass@k | chance that at least one of k generated programs passes the unit tests | use the unbiased estimator below |
+    | FID | distance between real and generated images in Inception-v3 feature space; lower is better | depends on the number of samples and on resize code; compare only under the same setup |
+    | CLIPScore | how well an image matches its text prompt, via CLIP embeddings | inherits CLIP's blind spots, such as counting and spatial relations |
+
+    </div>
+
+    **Perplexity** is the exponent of the mean negative log-likelihood per token:
+
+    $$
+    \mathrm{PPL} = \exp\Bigl(-\frac{1}{N}\sum_{t=1}^{N} \log p(x_t \mid x_{<t})\Bigr)
+    $$
+
+    A mean NLL of 2.0 nats gives PPL = $e^2 \approx 7.4$. On average the model is as unsure as if it picked from about 7 equally likely tokens. Perplexity is per token, so it depends on the tokenizer: a model with longer tokens predicts fewer, harder tokens. To compare models with different tokenizers, use **bits per byte**: the total NLL in bits divided by the number of bytes of text.
+
+    **pass@k.** Generate $n \ge k$ samples per problem and count $c$ correct ones. The unbiased estimator from Chen et al. (2021) is
+
+    $$
+    \text{pass@}k = 1 - \binom{n - c}{k} \Big/ \binom{n}{k}
+    $$
+
+    In words: one minus the chance that k samples, drawn from the n without repeats, contain no correct one. With n = 10 and c = 2: pass@1 = 1 − 8/10 = 0.2, and pass@5 = 1 − C(8, 5) / C(10, 5) = 1 − 56 / 252 = 0.78. The shortcut $1 - (1 - c/n)^k$ is biased low.
+
+    **FID** fits a Gaussian (a mean and a covariance) to Inception features of real images and another to generated images. It reports the Fréchet distance between the two Gaussians. With fewer samples, FID comes out higher, so only compare FIDs computed with the same number of samples (often 50,000) and the same code.
+
+    **Metric shape matters.** Exact-match style metrics jump from 0 to 1, so a skill can look like it "appears suddenly" as models grow. Schaeffer et al. (2023) argued that smoother metrics show steady progress instead.
+
+    For chat assistants, people use pairwise win rates judged by humans or by a strong LLM (*LLM-as-a-judge*). A separate page on LLM evaluation is planned.
+  ru: |
+    У текста и картинок нет одного правильного ответа, поэтому эти метрики грубее. Знайте, что измеряет каждая и как она ломается.
+
+    <div class="table-wrap">
+
+    | Метрика | Что измеряет | Осторожно |
+    |---|---|---|
+    | Perplexity | насколько хорошо языковая модель предсказывает отложенный текст | зависит от токенизатора; мало говорит о качестве ответов |
+    | Exact match, token F1 | короткие ответы (extractive QA) против эталона | exact match наказывает перефразирование; правила нормализации текста меняют оценку |
+    | BLEU | precision по n-граммам (от 1 до 4) против эталонов со штрафом за короткий ответ; пришла из машинного перевода | токенизация меняет число (берите sacreBLEU); слабо связана с качеством свободного текста |
+    | ROUGE | пересечение n-грамм или самой длинной общей подпоследовательности, ориентирована на recall; для саммари | поощряет копирование источника; не проверяет факты |
+    | pass@k | шанс, что хотя бы одна из k сгенерированных программ проходит юнит-тесты | берите несмещённую оценку ниже |
+    | FID | расстояние между реальными и сгенерированными картинками в пространстве признаков Inception-v3; меньше — лучше | зависит от числа примеров и от кода ресайза; сравнивайте только при одинаковой настройке |
+    | CLIPScore | насколько картинка соответствует текстовому промпту, через эмбеддинги CLIP | наследует слепые зоны CLIP, например счёт объектов и их взаимное расположение |
+
+    </div>
+
+    **Perplexity** — экспонента от среднего отрицательного логарифма правдоподобия (NLL) на токен:
+
+    $$
+    \mathrm{PPL} = \exp\Bigl(-\frac{1}{N}\sum_{t=1}^{N} \log p(x_t \mid x_{<t})\Bigr)
+    $$
+
+    Средний NLL 2.0 ната даёт PPL = $e^2 \approx 7.4$. В среднем модель так же не уверена, как если бы выбирала из примерно 7 равновероятных токенов. Perplexity считается на токен, поэтому зависит от токенизатора: модель с длинными токенами предсказывает меньше токенов, но каждый труднее. Чтобы сравнить модели с разными токенизаторами, берите **bits per byte**: суммарный NLL в битах, делённый на число байт текста.
+
+    **pass@k.** Сгенерируйте $n \ge k$ решений на задачу и посчитайте $c$ верных. Несмещённая оценка из Chen et al. (2021):
+
+    $$
+    \text{pass@}k = 1 - \binom{n - c}{k} \Big/ \binom{n}{k}
+    $$
+
+    Словами: единица минус вероятность того, что k решений, взятых из n без повторов, не содержат ни одного верного. При n = 10 и c = 2: pass@1 = 1 − 8/10 = 0.2, а pass@5 = 1 − C(8, 5) / C(10, 5) = 1 − 56 / 252 = 0.78. Упрощение $1 - (1 - c/n)^k$ смещено вниз.
+
+    **FID** подгоняет гауссиану (среднее и ковариацию) к признакам Inception для реальных картинок и ещё одну — для сгенерированных. Результат — расстояние Фреше между двумя гауссианами. Чем меньше примеров, тем выше получается FID. Поэтому сравнивайте только FID, посчитанные на одинаковом числе примеров (часто 50 000) и одним и тем же кодом.
+
+    **Форма метрики важна.** Метрики вроде exact match прыгают от 0 к 1, и навык может выглядеть так, будто он «внезапно появляется» с ростом модели. Schaeffer et al. (2023) показали, что на более гладких метриках виден плавный рост.
+
+    Для чат-ассистентов используют попарный win rate, который оценивают люди или сильная LLM (*LLM-as-a-judge*). Отдельная страница про оценку LLM запланирована.
+
+# ---------------------------------------------------------------- code
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    From scratch in numpy. `y` holds 0/1 labels, `s` holds scores.
+
+    ```python
+    import numpy as np
+
+    def prf_at(y, s, thr):
+        pred = s >= thr
+        tp = np.sum(pred & (y == 1)); fp = np.sum(pred & (y == 0)); fn = np.sum(~pred & (y == 1))
+        p = tp / (tp + fp) if tp + fp else 0.0
+        r = tp / (tp + fn) if tp + fn else 0.0
+        f1 = 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else 0.0
+        return p, r, f1
+
+    # the definition: every positive against every negative
+    def roc_auc_pairs(y, s):
+        d = s[y == 1][:, None] - s[y == 0][None, :]  # (P, N) memory
+        return np.mean((d > 0) + 0.5 * (d == 0))     # ties count half
+
+    # rel: graded relevance in ranked order
+    def ndcg_at_k(rel, k):
+        rel = np.asarray(rel, dtype=float)
+        disc = 1 / np.log2(np.arange(2, k + 2))      # ranks 1..k -> 1/log2(2..k+1)
+        dcg = lambda r: np.sum((2 ** r[:k] - 1) * disc[:len(r[:k])])
+        ideal = dcg(np.sort(rel)[::-1])
+        return dcg(rel) / ideal if ideal > 0 else 0.0
+    ```
+
+    For large sets, compute AUC from ranks in $O(n \log n)$ instead of all pairs; the drill asks you to do that.
+
+    In practice use the libraries. scikit-learn: `precision_recall_fscore_support`, `f1_score(..., average="macro")`, `roc_auc_score`, `average_precision_score`, `precision_recall_curve`, `brier_score_loss`, `log_loss`, `sklearn.calibration.calibration_curve`, `ndcg_score`, `top_k_accuracy_score`, `mean_pinball_loss`. For COCO detection metrics, `pycocotools` (`COCOeval`).
+  ru: |
+    С нуля на numpy. В `y` метки 0/1, в `s` — score.
+
+    ```python
+    import numpy as np
+
+    def prf_at(y, s, thr):
+        pred = s >= thr
+        tp = np.sum(pred & (y == 1)); fp = np.sum(pred & (y == 0)); fn = np.sum(~pred & (y == 1))
+        p = tp / (tp + fp) if tp + fp else 0.0
+        r = tp / (tp + fn) if tp + fn else 0.0
+        f1 = 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else 0.0
+        return p, r, f1
+
+    # по определению: каждый позитив против каждого негатива
+    def roc_auc_pairs(y, s):
+        d = s[y == 1][:, None] - s[y == 0][None, :]  # память (P, N)
+        return np.mean((d > 0) + 0.5 * (d == 0))     # ничья — половина
+
+    # rel: оценки релевантности в порядке выдачи
+    def ndcg_at_k(rel, k):
+        rel = np.asarray(rel, dtype=float)
+        disc = 1 / np.log2(np.arange(2, k + 2))      # позиции 1..k -> 1/log2(2..k+1)
+        dcg = lambda r: np.sum((2 ** r[:k] - 1) * disc[:len(r[:k])])
+        ideal = dcg(np.sort(rel)[::-1])
+        return dcg(rel) / ideal if ideal > 0 else 0.0
+    ```
+
+    На больших наборах считайте AUC через ранги за $O(n \log n)$, а не по всем парам; это задание из drill.
+
+    На практике берите библиотеки. scikit-learn: `precision_recall_fscore_support`, `f1_score(..., average="macro")`, `roc_auc_score`, `average_precision_score`, `precision_recall_curve`, `brier_score_loss`, `log_loss`, `sklearn.calibration.calibration_curve`, `ndcg_score`, `top_k_accuracy_score`, `mean_pinball_loss`. Для метрик детекции COCO — `pycocotools` (`COCOeval`).
+
+# ---------------------------------------------------------------- uncertainty and slices (senior)
+h.trust: { en: "How sure is the number?", ru: "Насколько можно верить числу?" }
+trust.intro:
+  en: "Every metric is measured on a finite test set, so it is noisy. Before you say \"model B is better\", check that the gap is bigger than the noise."
+  ru: "Любая метрика измерена на конечном тестовом наборе, поэтому в ней есть шум. Прежде чем сказать «модель B лучше», проверьте, что разница больше шума."
+trust.teaser: { en: "standard errors, the bootstrap, paired tests and how big the test set must be", ru: "стандартная ошибка, бутстрэп, парные тесты и каким должен быть тестовый набор" }
+trust.body:
+  en: |
+    A Senior candidate is expected to put an error bar on a number and to say whether a gap is real.
+
+    **Standard error of a proportion.** Accuracy, precision and recall are shares of some count $n$. Their standard error is
+
+    $$
+    \mathrm{SE} = \sqrt{p\,(1 - p) / n}
+    $$
+
+    In words: the typical size of the random error, which shrinks with the square root of the test size. Accuracy 0.90 on n = 1,000: SE = $\sqrt{0.9 \cdot 0.1 / 1000} = \sqrt{0.00009} \approx 0.0095$. A 95% interval is ± 1.96 · SE ≈ ± 1.9 points, so 88.1% to 91.9%. With n = 10,000 it is ± 0.6 points. For precision, $n$ is the number of predicted positives; for recall, the number of real positives. With 50 real positives, recall 0.80 has SE = $\sqrt{0.8 \cdot 0.2 / 50} \approx 0.057$, so ± 11 points.
+
+    **Bootstrap** works for any metric, including AUC, F1, NDCG and mAP. Draw n examples from the test set with replacement and compute the metric. Repeat about 1,000 times. The 2.5th and 97.5th percentiles give a 95% interval. For ranking, resample whole queries; for detection, whole images. Examples inside one query or image are not independent.
+
+    **Compare models on the same test set, in pairs.** Two models make many of the same mistakes, so the noise in their *difference* is much smaller than the noise in each number.
+
+    - **Paired bootstrap:** resample the same indices for both models, and compute the difference each time. If the 95% interval of the difference excludes 0, the gap is real.
+    - **McNemar's test** for accuracy: only the examples where the models disagree matter. Let b = "A right, B wrong" and c = "A wrong, B right". The statistic is $(b - c)^2 / (b + c)$; above 3.84 means significant at the 5% level.
+
+    **How big must the test set be to trust a 1-point gap?** At accuracy near 90%:
+
+    - **Two separate test sets:** the SE of the difference is $\sqrt{2 \cdot 0.09 / n}$. For 1.96 · SE < 0.01 you need $n > 2 \cdot 0.09 \cdot (1.96 / 0.01)^2 \approx 6{,}900$ examples per set.
+    - **The same test set, models disagree on 5% of examples:** a 1-point gap means $b - c = 0.01n$ and $b + c = 0.05n$. McNemar gives $(0.01n)^2 / (0.05n) = 0.002n > 3.84$, so $n > 1{,}920$.
+
+    Pairing cuts the needed size here by more than 3×. Both numbers are for "this observed gap is outside the noise". To *reliably detect* a true 1-point gap, you need roughly twice as many examples (that is what *statistical power* adds).
+
+    **Many comparisons.** Check 20 slices at the 5% level, and you expect 1 false "significant" result even when nothing changed. The chance of at least one is $1 - 0.95^{20} \approx 64\%$. Correct for it (Bonferroni: test each at 0.05 / 20 = 0.0025), or treat slice results as hypotheses to confirm on fresh data.
+  ru: |
+    От Senior ждут, что он поставит на число погрешность и скажет, реальна ли разница.
+
+    **Стандартная ошибка доли.** Accuracy, precision и recall — это доли от какого-то числа $n$. Их стандартная ошибка
+
+    $$
+    \mathrm{SE} = \sqrt{p\,(1 - p) / n}
+    $$
+
+    Словами: типичный размер случайной ошибки; он падает как корень из размера теста. Accuracy 0.90 на n = 1000: SE = $\sqrt{0.9 \cdot 0.1 / 1000} = \sqrt{0.00009} \approx 0.0095$. 95%-интервал — ± 1.96 · SE ≈ ± 1.9 пункта, то есть от 88.1% до 91.9%. При n = 10 000 — ± 0.6 пункта. Для precision $n$ — число предсказанных позитивов, для recall — число настоящих. При 50 настоящих позитивах recall 0.80 имеет SE = $\sqrt{0.8 \cdot 0.2 / 50} \approx 0.057$, то есть ± 11 пунктов.
+
+    **Бутстрэп (bootstrap)** работает для любой метрики, включая AUC, F1, NDCG и mAP. Вытяните n примеров из теста с возвращением и посчитайте метрику. Повторите около 1000 раз. 2.5-й и 97.5-й перцентили дают 95%-интервал. Для ранжирования пересэмплируйте целые запросы, для детекции — целые картинки. Примеры внутри одного запроса или картинки не независимы.
+
+    **Сравнивайте модели на одном тесте, попарно.** Две модели делают много одинаковых ошибок, поэтому шум их *разности* гораздо меньше шума каждого числа.
+
+    - **Парный бутстрэп:** пересэмплируйте одни и те же индексы для обеих моделей и каждый раз считайте разность. Если 95%-интервал разности не включает 0, разница реальна.
+    - **Тест Макнемара (McNemar)** для accuracy: важны только примеры, где модели не согласны. Пусть b = «A права, B нет», c = «A ошиблась, B права». Статистика — $(b - c)^2 / (b + c)$; больше 3.84 — значимо на уровне 5%.
+
+    **Каким должен быть тест, чтобы поверить разнице в 1 пункт?** При accuracy около 90%:
+
+    - **Два разных тестовых набора:** SE разности равна $\sqrt{2 \cdot 0.09 / n}$. Чтобы 1.96 · SE < 0.01, нужно $n > 2 \cdot 0.09 \cdot (1.96 / 0.01)^2 \approx 6900$ примеров в каждом наборе.
+    - **Один тестовый набор, модели расходятся на 5% примеров:** разница в 1 пункт значит $b - c = 0.01n$ и $b + c = 0.05n$. Макнемар даёт $(0.01n)^2 / (0.05n) = 0.002n > 3.84$, то есть $n > 1920$.
+
+    Парное сравнение здесь сокращает нужный размер больше чем в 3 раза. Оба числа — для «наблюдаемая разница вышла за шум». Чтобы *надёжно обнаружить* настоящую разницу в 1 пункт, нужно примерно вдвое больше примеров (это добавляет *статистическая мощность*, power).
+
+    **Много сравнений.** Проверьте 20 срезов на уровне 5% — и вы ожидаете 1 ложный «значимый» результат, даже если ничего не изменилось. Шанс хотя бы одного — $1 - 0.95^{20} \approx 64\%$. Делайте поправку (Бонферрони: проверяйте каждый на уровне 0.05 / 20 = 0.0025) или считайте результаты по срезам гипотезами, которые надо подтвердить на свежих данных.
+
+slices.teaser: { en: "per-slice metrics, Simpson's paradox, noisy labels and test-set leakage", ru: "метрики по срезам, парадокс Симпсона, шумная разметка и утечки в тест" }
+slices.body:
+  en: |
+    An average over the whole test set can hide a broken slice, and it can even move in the wrong direction.
+
+    **Look at slices.** Report the main metric per country, device, language, object size, new vs returning user, and so on. Choose the slices before you look at the results, and show the size of each slice. A slice with 40 examples has a confidence interval of ± 10 points or more.
+
+    **Simpson's paradox: when the mix changes.** Last month the model scored 90%:
+
+    - easy traffic: 800 examples at 95% = 760 correct;
+    - hard traffic: 200 examples at 70% = 140 correct;
+    - total (760 + 140) / 1000 = 90%.
+
+    This month the model is better on both slices, but traffic moved to the hard slice:
+
+    - easy: 400 at 96% = 384;
+    - hard: 600 at 72% = 432;
+    - total (384 + 432) / 1000 = 81.6%.
+
+    The total fell by more than 8 points, while every slice improved. Always check whether the mix changed before you blame the model.
+
+    **Noisy labels limit what you can measure.** Say 5% of the real positives in the test set are labelled negative. A perfect model flags them as positive, and they count as FPs. Its measured precision is at most 95%. Two models near this ceiling cannot be told apart. Fix: re-label a sample of the test set with several annotators and measure their agreement. Then fix the labels, or report the ceiling.
+
+    **Leakage and duplicates.** If the same or nearly the same examples sit in train and test, the test score is too high. Examples: re-posted images, the same patient in both splits, sessions of one user, future data in a time series. Check: deduplicate with hashes or embeddings, split by user, patient or time, and compare the score on "seen" and "unseen" groups.
+  ru: |
+    Среднее по всему тесту может спрятать сломанный срез и даже двигаться не в ту сторону.
+
+    **Смотрите на срезы (slices).** Показывайте главную метрику по странам, устройствам, языкам, размерам объектов, новым и вернувшимся пользователям и так далее. Выбирайте срезы до того, как увидите результаты, и указывайте размер каждого. У среза из 40 примеров доверительный интервал ± 10 пунктов и больше.
+
+    **Парадокс Симпсона: когда меняется смесь.** В прошлом месяце модель набрала 90%:
+
+    - лёгкий трафик: 800 примеров по 95% = 760 верных;
+    - трудный трафик: 200 примеров по 70% = 140 верных;
+    - итого (760 + 140) / 1000 = 90%.
+
+    В этом месяце модель лучше на обоих срезах, но трафик сдвинулся в трудный:
+
+    - лёгкий: 400 по 96% = 384;
+    - трудный: 600 по 72% = 432;
+    - итого (384 + 432) / 1000 = 81.6%.
+
+    Итог упал больше чем на 8 пунктов, хотя каждый срез улучшился. Прежде чем винить модель, проверьте, не поменялась ли смесь.
+
+    **Шумная разметка ограничивает то, что можно измерить.** Пусть 5% настоящих позитивов в тесте размечены как негативы. Идеальная модель называет их позитивами, и они считаются FP. Её измеренная precision не выше 95%. Две модели у этого потолка не различить. Что делать: переразметьте выборку из теста несколькими разметчиками и измерьте их согласие. Потом исправьте метки или укажите потолок.
+
+    **Утечки и дубли (leakage).** Если одни и те же или почти одинаковые примеры есть и в train, и в тесте, оценка на тесте завышена. Примеры: перезалитые картинки, один пациент в обеих частях, сессии одного пользователя, будущие данные во временном ряду. Проверка: уберите дубли по хэшам или эмбеддингам, делите по пользователю, пациенту или времени и сравните оценку на «виденных» и «невиденных» группах.
+
+# ---------------------------------------------------------------- choosing
+h.choose: { en: "Which metric for which task", ru: "Какую метрику брать для какой задачи" }
+choose.intro:
+  en: "Start from the decision the model supports and from the cost of each kind of mistake. Then pick one main metric and a few to watch next to it."
+  ru: "Начните с решения, которое поддерживает модель, и со стоимости каждого вида ошибки. Потом выберите одну главную метрику и несколько, за которыми следите рядом."
+choose.teaser: { en: "a table of common tasks with the main metric and the reason", ru: "таблица типичных задач с главной метрикой и причиной" }
+choose.body:
+  en: |
+    Interviewers often ask "what metric would you use?" A good answer names the metric and the reason in one breath.
+
+    <div class="table-wrap">
+
+    | Task | Main metric | Why | Also watch |
+    |---|---|---|---|
+    | Fraud detection | recall at the review budget, or precision at a fixed recall; AP | positives are rare; analysts can check only so many cases | expected cost in money; alert volume |
+    | Medical screening | sensitivity at a fixed specificity | a miss is far worse than a follow-up test | calibration of the risk score; results per group |
+    | Web search | NDCG@10; MRR for "find this site" queries | graded relevance, and the top matters most | click-through, reformulation rate, latency |
+    | Recommendations | recall@k or NDCG@k offline; watch time or conversions online | offline labels only partly predict users | diversity, coverage, long-term retention |
+    | Object detection | COCO AP; AP50 for counting tasks | covers both finding objects and box precision | AP per class and size; recall at a fixed number of false alarms |
+    | Semantic segmentation | mIoU; Dice in medical imaging | pixel accuracy is dominated by background | IoU per class; boundary quality |
+    | Demand forecasting | WAPE or MAE; pinball loss for stock levels | errors cost money in proportion to size | bias (forecasting too high or too low on average) |
+    | LLM assistant | task success or win rate against the current model | no single right answer | safety, refusal rate, cost and latency per answer |
+
+    </div>
+  ru: |
+    На собеседовании часто спрашивают: «Какую метрику вы бы взяли?» Хороший ответ называет метрику и причину на одном дыхании.
+
+    <div class="table-wrap">
+
+    | Задача | Главная метрика | Почему | Ещё смотреть |
+    |---|---|---|---|
+    | Поиск фрода | recall в рамках бюджета проверок или precision при фиксированном recall; AP | позитивов мало; аналитики проверяют ограниченное число случаев | ожидаемая стоимость в деньгах; число тревог |
+    | Медицинский скрининг | sensitivity при фиксированной specificity | пропуск намного хуже, чем лишний анализ | калибровка оценки риска; результаты по группам |
+    | Веб-поиск | NDCG@10; MRR для запросов «найти этот сайт» | релевантность по шкале, и важнее всего верх | CTR, частота переформулировок, latency |
+    | Рекомендации | recall@k или NDCG@k офлайн; время просмотра или конверсии онлайн | офлайн-разметка лишь частично предсказывает пользователей | разнообразие, покрытие каталога, долгосрочное удержание |
+    | Детекция объектов | COCO AP; AP50 для задач подсчёта | учитывает и нахождение объектов, и точность боксов | AP по классам и размерам; recall при фиксированном числе ложных тревог |
+    | Семантическая сегментация | mIoU; Dice в медицине | в pixel accuracy доминирует фон | IoU по классам; качество границ |
+    | Прогноз спроса | WAPE или MAE; pinball loss для запасов | ошибки стоят денег пропорционально размеру | смещение (bias): в среднем прогноз выше или ниже |
+    | LLM-ассистент | успех задачи или win rate против текущей модели | нет одного правильного ответа | безопасность, доля отказов, стоимость и latency ответа |
+
+    </div>
+
+# ---------------------------------------------------------------- lead
+h.design: { en: "Designing metrics for a product", ru: "Дизайн метрик для продукта" }
+design.intro:
+  en: "At Lead level the question is not \"what is NDCG?\" but \"how will we know the product got better, and how could the metric fool us?\""
+  ru: "На уровне Lead вопрос не «что такое NDCG?», а «как мы узнаем, что продукт стал лучше, и как метрика может нас обмануть?»"
+design.teaser: { en: "north-star and guardrail metrics, Goodhart's law, linking offline to online, changing a metric safely", ru: "north-star и guardrail-метрики, закон Гудхарта, связь офлайна с онлайном, безопасная смена метрики" }
+design.body:
+  en: |
+    The metric you choose decides what the team optimises for months. A Lead owns that choice.
+
+    **North-star and guardrails.**
+
+    - The **north-star metric** captures the value for users, for example "weekly users who complete a purchase" or "share of support questions resolved without a human".
+    - **Guardrail metrics** must not get worse: latency p99, error and crash rates, complaints, unsubscribes, cost per request, safety incidents. A launch that lifts the north star but breaks a guardrail does not ship.
+    - **Proxy metrics** are fast, offline stand-ins for the north star: NDCG on labelled queries, AUC on last month's data. They are useful only as long as they move together with the north star.
+
+    **Goodhart's law,** commonly phrased as: "when a measure becomes a target, it ceases to be a good measure". Optimise click-through rate, and you get clickbait. Optimise watch time, and you get long, low-quality videos. Optimise an LLM judge's score, and the model learns the judge's taste, for example longer answers. Defences: pair every target with a counter-metric, look at real examples every week, and refresh proxies when they drift away from the goal.
+
+    **Linking offline to online.**
+
+    - Keep a log of past launches: offline change against A/B result. Measure how often the offline metric predicted the direction of the online result. If it agrees only 60% of the time, it is a weak filter.
+    - Common causes of a gap: labels are not what users value; position bias and feedback loops in logged data; the offline set is stale; latency or UI changes; novelty effects online.
+    - For ranking, **interleaving** (mixing results of two rankers in one list and counting which one gets the clicks) often needs much less traffic than an A/B test to pick the better ranker.
+
+    **Changing a metric safely.**
+
+    1. Write down the problem with the old metric, with examples.
+    2. Compute the new metric on past experiments. Does it agree with decisions everyone trusts? Is it sensitive enough to detect known wins?
+    3. Run both metrics side by side for a few weeks.
+    4. Version the definition (data, filters, gain function, aggregation) and make it a shared library, so every team computes it the same way.
+    5. Announce the switch date and keep the old metric on the dashboard for a while.
+  ru: |
+    Выбранная метрика определяет, что команда оптимизирует месяцами. За этот выбор отвечает Lead.
+
+    **North-star и guardrails.**
+
+    - **North-star-метрика** отражает ценность для пользователей, например «пользователи в неделю, завершившие покупку» или «доля вопросов в поддержку, решённых без человека».
+    - **Guardrail-метрики** («ограждения») не должны ухудшаться: latency p99, доля ошибок и падений, жалобы, отписки, стоимость запроса, инциденты безопасности. Запуск, который поднял north star, но сломал guardrail, не выкатывают.
+    - **Прокси-метрики (proxy)** — быстрые офлайн-заменители north star: NDCG на размеченных запросах, AUC на данных прошлого месяца. Они полезны, только пока двигаются вместе с north star.
+
+    **Закон Гудхарта** обычно формулируют так: «когда мера становится целью, она перестаёт быть хорошей мерой». Оптимизируйте CTR — получите кликбейт. Оптимизируйте время просмотра — получите длинные низкокачественные видео. Оптимизируйте оценку LLM-судьи — модель выучит вкус судьи, например длинные ответы. Защита: к каждой цели добавляйте контр-метрику, каждую неделю смотрите на реальные примеры и обновляйте прокси, когда они уходят от цели.
+
+    **Связь офлайна с онлайном.**
+
+    - Ведите журнал прошлых запусков: изменение офлайн против результата A/B. Посчитайте, как часто офлайн-метрика угадывала направление онлайн-результата. Если она согласна только в 60% случаев, это слабый фильтр.
+    - Частые причины расхождения: разметка не совпадает с тем, что ценят пользователи; позиционный сдвиг (position bias) и петли обратной связи в логах; устаревший офлайн-набор; изменения latency или интерфейса; эффект новизны онлайн.
+    - Для ранжирования **interleaving** (смешать выдачи двух ранкеров в одном списке и считать, чьи результаты кликают) часто требует гораздо меньше трафика, чем A/B-тест, чтобы выбрать лучший ранкер.
+
+    **Как безопасно сменить метрику.**
+
+    1. Запишите проблему старой метрики, с примерами.
+    2. Посчитайте новую метрику на прошлых экспериментах. Согласна ли она с решениями, которым все доверяют? Достаточно ли она чувствительна, чтобы видеть известные улучшения?
+    3. Несколько недель ведите обе метрики параллельно.
+    4. Версионируйте определение (данные, фильтры, функция выигрыша, агрегация) и оформите его общей библиотекой, чтобы все команды считали одинаково.
+    5. Объявите дату перехода и какое-то время держите старую метрику на дашборде.
+
+fair.teaser: { en: "fairness metrics and why they cannot all hold at once", ru: "метрики справедливости и почему они не могут выполняться все сразу" }
+fair.body:
+  en: |
+    When a model makes decisions about people (credit, hiring, medicine), a Lead must say which kind of fairness the system aims for. The options conflict.
+
+    Common definitions, for groups A and B:
+
+    - **Demographic parity:** the same share of positive decisions in each group.
+    - **Equal opportunity:** the same TPR (recall) in each group. Qualified people are approved equally often.
+    - **Equalized odds:** the same TPR *and* the same FPR in each group.
+    - **Calibration within groups:** a score of 0.7 means a 70% chance in every group.
+    - **Predictive parity:** the same precision in each group.
+
+    **They cannot all hold when base rates differ.** Kleinberg et al. (2016) showed that calibration within groups and equal error balance for both classes cannot all hold together, except with a perfect predictor or equal base rates. Chouldechova (2017) showed a related result for precision and error rates.
+
+    A small example. Group A has a base rate of 50%, group B of 20%. The model has the same TPR = 0.8 and FPR = 0.1 in both groups, so equalized odds holds.
+
+    - Precision in A = 0.5 · 0.8 / (0.5 · 0.8 + 0.5 · 0.1) = 0.40 / 0.45 = 0.89.
+    - Precision in B = 0.2 · 0.8 / (0.2 · 0.8 + 0.8 · 0.1) = 0.16 / 0.24 = 0.67.
+
+    Same error rates, different precision. A positive decision means something different in each group.
+
+    **What to do as a Lead:**
+
+    - Choose the definition with domain experts and legal advice, based on which error harms people more.
+    - Report the metrics per group, with confidence intervals, next to the main metric.
+    - Know the levers: per-group thresholds (where law allows), better data for the weaker group, changing the decision itself.
+    - Write the trade-off down so it is a decision, not an accident.
+  ru: |
+    Когда модель принимает решения о людях (кредит, найм, медицина), Lead должен сказать, к какой справедливости (fairness) стремится система. Варианты противоречат друг другу.
+
+    Обычные определения, для групп A и B:
+
+    - **Demographic parity:** одинаковая доля положительных решений в каждой группе.
+    - **Equal opportunity:** одинаковый TPR (recall) в каждой группе. Подходящих людей одобряют одинаково часто.
+    - **Equalized odds:** одинаковые TPR *и* FPR в каждой группе.
+    - **Калибровка внутри групп:** score 0.7 значит 70% шанс в любой группе.
+    - **Predictive parity:** одинаковая precision в каждой группе.
+
+    **Все сразу они не выполняются, если базовые частоты разные.** Kleinberg et al. (2016) показали, что калибровка внутри групп и равный баланс ошибок для обоих классов не могут выполняться вместе, кроме случая идеального предсказателя или равных базовых частот. Chouldechova (2017) показала похожий результат для precision и долей ошибок.
+
+    Маленький пример. В группе A базовая частота 50%, в группе B — 20%. У модели одинаковые TPR = 0.8 и FPR = 0.1 в обеих группах, то есть equalized odds выполняется.
+
+    - Precision в A = 0.5 · 0.8 / (0.5 · 0.8 + 0.5 · 0.1) = 0.40 / 0.45 = 0.89.
+    - Precision в B = 0.2 · 0.8 / (0.2 · 0.8 + 0.8 · 0.1) = 0.16 / 0.24 = 0.67.
+
+    Доли ошибок одинаковые, а precision разная. Положительное решение значит разное в разных группах.
+
+    **Что делать Lead:**
+
+    - Выбирайте определение вместе с экспертами области и юристами, исходя из того, какая ошибка больше вредит людям.
+    - Показывайте метрики по группам, с доверительными интервалами, рядом с главной метрикой.
+    - Знайте рычаги: пороги по группам (где это разрешено законом), больше данных для слабой группы, изменение самого решения.
+    - Запишите компромисс (trade-off), чтобы это было решение, а не случайность.
+
+prod.teaser: { en: "monitoring metrics in production when labels arrive late", ru: "мониторинг метрик в проде, когда метки приходят с опозданием" }
+prod.body:
+  en: |
+    In production the true labels often arrive weeks later, or never. A fraud label comes with the chargeback, which can take weeks. A Lead designs monitoring that works before the labels arrive.
+
+    **Without labels, watch the inputs and the outputs:**
+
+    - **The score distribution:** compare this week's histogram with a reference window (for example with PSI or a KS test). A shift means the data or the model changed.
+    - **The prediction rate:** the share of flagged examples at the current threshold. If it doubles overnight, something changed upstream: a new client, a broken feature, a schema change.
+    - **Input features:** missing values, new categories, value ranges, per source.
+    - **Proxy outcomes** that arrive fast: user reports, manual reviews, clicks.
+
+    **With delayed labels:**
+
+    - Backfill the metrics when the labels arrive, and show the date each metric is final for.
+    - Label a small random sample every week by hand. Include examples the model scored low, or you will never see what it misses.
+    - Re-check calibration and thresholds on fresh labelled data, because the base rate drifts.
+
+    **Make dashboards honest:**
+
+    - Show confidence intervals, not just points. A drop of 2 points on 300 examples is noise.
+    - Set alert thresholds from the normal week-to-week variation, not from a round number.
+    - Show slices and the traffic mix (see Simpson's paradox above).
+
+    **Metric SLAs.** Agree with the product owner on a floor, such as "recall at the review budget ≥ 85%, measured weekly on labelled data with a 95% interval". Agree on what happens when it is broken: roll back, retrain or adjust the threshold, and who decides.
+  ru: |
+    В проде настоящие метки часто приходят через недели или не приходят вовсе. Метка фрода приходит вместе с чарджбэком (chargeback), а это может занять недели. Lead проектирует мониторинг, который работает до прихода меток.
+
+    **Без меток следите за входами и выходами:**
+
+    - **Распределение score:** сравнивайте гистограмму этой недели с эталонным окном (например, через PSI или тест KS). Сдвиг значит, что изменились данные или модель.
+    - **Доля срабатываний:** доля помеченных примеров при текущем пороге. Если она удвоилась за ночь, что-то изменилось выше по потоку: новый клиент, сломанный признак, смена схемы данных.
+    - **Входные признаки:** пропуски, новые категории, диапазоны значений, по каждому источнику.
+    - **Быстрые прокси-исходы:** жалобы пользователей, ручные проверки, клики.
+
+    **Когда метки запаздывают:**
+
+    - Досчитывайте метрики, когда приходят метки, и показывайте, с какой даты метрика окончательная.
+    - Каждую неделю вручную размечайте небольшую случайную выборку. Включайте примеры с низким score, иначе вы никогда не увидите, что модель пропускает.
+    - Перепроверяйте калибровку и пороги на свежих размеченных данных: базовая частота дрейфует.
+
+    **Делайте дашборды честными:**
+
+    - Показывайте доверительные интервалы, а не только точки. Падение на 2 пункта на 300 примерах — это шум.
+    - Ставьте пороги алертов по обычному разбросу от недели к неделе, а не по круглому числу.
+    - Показывайте срезы и смесь трафика (см. парадокс Симпсона выше).
+
+    **SLA на метрики.** Договоритесь с владельцем продукта о нижней границе, например «recall в рамках бюджета проверок ≥ 85%, раз в неделю на размеченных данных, с 95%-интервалом». И договоритесь, что делать, если она нарушена: откатить, переобучить или сдвинуть порог, и кто принимает решение.
+
+# ---------------------------------------------------------------- traps
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "99% accuracy, so the model is great." At 1% prevalence, a model that always says "negative" also gets 99%. Look at precision, recall or AP.
+    - Comparing PR-AUC or AP across datasets with different prevalence. The random baseline of the PR curve equals the prevalence, so the numbers are not on the same scale.
+    - Tuning the threshold on the test set. The reported number becomes optimistic; tune on validation and report test once.
+    - Averaging F1 over cross-validation folds and pooling predictions are not the same. F1 is not linear, so the two numbers differ, especially with small folds. Say which one you report.
+    - Reporting ECE without the number of bins. With too many bins it is mostly noise, with too few it hides gaps, and predicting the base rate for everyone gives ECE = 0.
+    - Comparing perplexity between models with different tokenizers. Perplexity is per token; compare bits per byte instead.
+    - "mAP is mAP." VOC mAP@0.5, COCO AP@[.5:.95] and different tools (interpolation, detection limits) give different numbers for the same predictions.
+  ru: |
+    - «Accuracy 99%, значит модель отличная». При 1% позитивов модель, которая всегда говорит «негатив», тоже получает 99%. Смотрите на precision, recall или AP.
+    - Сравнивать PR-AUC или AP между датасетами с разной долей позитивов. Уровень случайной модели на PR-кривой равен доле позитивов, поэтому числа в разных шкалах.
+    - Подбирать порог на тесте. Итоговое число становится оптимистичным; подбирайте на валидации, а тест считайте один раз.
+    - Усреднить F1 по фолдам кросс-валидации и посчитать F1 по объединённым предсказаниям — не одно и то же. F1 нелинейна, поэтому числа различаются, особенно на маленьких фолдах. Говорите, что именно показываете.
+    - Показывать ECE без числа корзин. При большом числе корзин это в основном шум, при малом — прячет разрывы, а предсказание базовой частоты всем даёт ECE = 0.
+    - Сравнивать perplexity моделей с разными токенизаторами. Perplexity считается на токен; сравнивайте bits per byte.
+    - «mAP — он и есть mAP». VOC mAP@0.5, COCO AP@[.5:.95] и разные инструменты (интерполяция, лимиты детекций) дают разные числа на одних и тех же предсказаниях.
