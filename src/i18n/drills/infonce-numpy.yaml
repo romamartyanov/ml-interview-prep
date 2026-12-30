@@ -1,0 +1,85 @@
+# Text of the infonce-numpy drill. Code and tests: src/content/drills/infonce-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "CLIP and SigLIP losses in numpy", ru: "Функции потерь CLIP и SigLIP на numpy" }
+body:
+  en: |
+    Write the losses behind CLIP-style image–text pretraining, using **numpy only** and the natural log. A batch holds $N$ matching pairs: row $i$ of `img` and row $i$ of `txt` are an image and its caption, both `(N, D)`. Every other row in the batch is a negative. Interviewers use this to check four things: that you normalise before the dot product, that the targets are the diagonal, that the loss runs in **both** directions, and that the log-softmax is numerically stable.
+
+    1. `l2_normalize(x, eps=1e-8)`: divide each row by its L2 norm. Clamp the norm from below with `eps`, so an all-zero row gives zeros instead of NaN.
+    2. `clip_logits(img, txt, temperature)` → `(N, N)`: normalise both inputs, then return
+
+       $$
+       S_{ij} = \frac{\hat{u}_i \cdot \hat{v}_j}{\tau}
+       $$
+
+       In words: the cosine similarity of image $i$ and caption $j$, divided by the temperature $\tau$. The diagonal holds the true pairs. A small $\tau$ (CLIP learns it and ends near $0.01$) makes the softmax sharp.
+    3. `clip_loss(img, txt, temperature)` → scalar: the symmetric InfoNCE loss.
+
+       $$
+       \mathcal{L}_{i \to t} = -\frac{1}{N}\sum_i \log \frac{e^{S_{ii}}}{\sum_j e^{S_{ij}}}, \qquad
+       \mathcal{L}_{t \to i} = -\frac{1}{N}\sum_j \log \frac{e^{S_{jj}}}{\sum_i e^{S_{ij}}}, \qquad
+       \mathcal{L} = \tfrac{1}{2}\big(\mathcal{L}_{i \to t} + \mathcal{L}_{t \to i}\big)
+       $$
+
+       In words: each image must pick its own caption out of the $N$ captions (cross-entropy over a **row**), and each caption must pick its own image (cross-entropy over a **column**). Average the two. Hint: write one stable `log_softmax(z, axis)` that subtracts the max along `axis`, then call it with `axis=1` and `axis=0` and read off the diagonal with `np.diag`. With $\tau = 10^{-4}$ the logits reach $10^4$, and `np.exp` without the max shift returns `inf`.
+    4. `sigmoid_loss(img, txt, t, b)` → scalar: the SigLIP loss. It replaces the softmax over the batch with an independent yes/no decision for every pair.
+
+       $$
+       z_{ij} = t\,(\hat{u}_i \cdot \hat{v}_j) + b, \qquad
+       y_{ij} = \begin{cases} +1 & i = j \\ -1 & i \ne j \end{cases}, \qquad
+       \mathcal{L} = -\frac{1}{N^2}\sum_{i,j} \log \sigma(y_{ij}\, z_{ij})
+       $$
+
+       In words: push matching pairs to a high score and every other pair to a low one. Here $t$ is a scale (it plays the role of $1/\tau$) and $b$ is a learned bias. The paper starts $b$ at $-10$ because negatives outnumber positives $N - 1$ to $1$. Labels are $\pm 1$, not $0/1$. Compute $\log\sigma(x) = \min(x, 0) - \log(1 + e^{-|x|})$ with `np.log1p`, or as `-np.logaddexp(0, -x)`. Note: the SigLIP paper divides the sum by $N$ (a per-image sum over captions). This drill takes the **mean over all $N^2$ pairs** for simplicity; the two differ only by a constant factor $N$.
+    5. `zero_shot_predict(img, class_txt)`: `class_txt` is `(C, D)`, one embedding per class prompt (for example "a photo of a dog"). Return an integer array `(N,)` with the index of the class with the highest **cosine** for each image. Raw dot products are wrong here: a prompt with a large norm would win every image.
+
+    The hidden tests check: unit norms and a zero row; the $1/\tau$ scaling; a loss near 0 for perfectly matched pairs and a large loss for shuffled ones; exactly $\ln N$ when all embeddings are equal; that both directions are used; symmetry under swapping `img` and `txt`; agreement with a plain Python loop; finite losses at logits around $10^4$; invariance to rescaling the inputs; a hand-computed $2 \times 2$ SigLIP case; and zero-shot prediction with class prompts of different norms.
+
+    **Stretch (Senior):** why is $\ln N$ the loss of a model that has learned nothing, and why does a larger batch make the task harder? CLIP's softmax needs the full $N \times N$ matrix on every device (an all-gather of embeddings). What does SigLIP's per-pair loss let you do instead, and why does that make very large batches cheaper?
+  ru: |
+    Напишите функции потерь, на которых держится предобучение изображение–текст в стиле CLIP, **только на numpy** и с натуральным логарифмом. В batch $N$ совпадающих пар: строка $i$ в `img` и строка $i$ в `txt` — картинка и её подпись, обе формы `(N, D)`. Все остальные строки batch — негативы. Интервьюер проверяет четыре вещи: что вы нормализуете до скалярного произведения, что целевые классы стоят на диагонали, что loss считается в **обе** стороны и что log-softmax численно устойчив.
+
+    1. `l2_normalize(x, eps=1e-8)`: разделите каждую строку на её L2-норму. Ограничьте норму снизу значением `eps`, чтобы нулевая строка давала нули, а не NaN.
+    2. `clip_logits(img, txt, temperature)` → `(N, N)`: нормализуйте оба входа и верните
+
+       $$
+       S_{ij} = \frac{\hat{u}_i \cdot \hat{v}_j}{\tau}
+       $$
+
+       Словами: косинусное сходство картинки $i$ и подписи $j$, делённое на температуру $\tau$. На диагонали — настоящие пары. Маленькая $\tau$ (CLIP её обучает, и она доходит примерно до $0{,}01$) делает softmax острым.
+    3. `clip_loss(img, txt, temperature)` → скаляр: симметричный InfoNCE.
+
+       $$
+       \mathcal{L}_{i \to t} = -\frac{1}{N}\sum_i \log \frac{e^{S_{ii}}}{\sum_j e^{S_{ij}}}, \qquad
+       \mathcal{L}_{t \to i} = -\frac{1}{N}\sum_j \log \frac{e^{S_{jj}}}{\sum_i e^{S_{ij}}}, \qquad
+       \mathcal{L} = \tfrac{1}{2}\big(\mathcal{L}_{i \to t} + \mathcal{L}_{t \to i}\big)
+       $$
+
+       Словами: каждая картинка должна выбрать свою подпись из $N$ подписей (cross-entropy по **строке**), а каждая подпись — свою картинку (cross-entropy по **столбцу**). Усредните оба направления. Подсказка: напишите один устойчивый `log_softmax(z, axis)`, который вычитает максимум вдоль `axis`, вызовите его с `axis=1` и `axis=0` и возьмите диагональ через `np.diag`. При $\tau = 10^{-4}$ логиты доходят до $10^4$, и `np.exp` без сдвига на максимум вернёт `inf`.
+    4. `sigmoid_loss(img, txt, t, b)` → скаляр: loss из SigLIP. Вместо softmax по batch он принимает независимое решение «да/нет» для каждой пары.
+
+       $$
+       z_{ij} = t\,(\hat{u}_i \cdot \hat{v}_j) + b, \qquad
+       y_{ij} = \begin{cases} +1 & i = j \\ -1 & i \ne j \end{cases}, \qquad
+       \mathcal{L} = -\frac{1}{N^2}\sum_{i,j} \log \sigma(y_{ij}\, z_{ij})
+       $$
+
+       Словами: поднять оценку совпадающих пар и опустить оценку всех остальных. Здесь $t$ — масштаб (он играет роль $1/\tau$), а $b$ — обучаемый сдвиг (bias). В статье $b$ стартует с $-10$, потому что негативов больше, чем позитивов, в $N - 1$ раз. Метки равны $\pm 1$, а не $0/1$. Считайте $\log\sigma(x) = \min(x, 0) - \log(1 + e^{-|x|})$ через `np.log1p` или как `-np.logaddexp(0, -x)`. Заметка: в статье SigLIP сумма делится на $N$ (сумма по подписям для каждой картинки). В этом упражнении для простоты берётся **среднее по всем $N^2$ парам**; они отличаются только постоянным множителем $N$.
+    5. `zero_shot_predict(img, class_txt)`: `class_txt` формы `(C, D)`, по одному эмбеддингу на промпт класса (например, «a photo of a dog»). Верните целочисленный массив `(N,)` с индексом класса с наибольшим **косинусом** для каждой картинки. Сырые скалярные произведения здесь не подходят: промпт с большой нормой выиграл бы у всех.
+
+    Скрытые тесты проверяют: единичные нормы и нулевую строку; масштаб $1/\tau$; loss около 0 для идеально совпадающих пар и большой loss для перемешанных; ровно $\ln N$, когда все эмбеддинги одинаковые; что используются оба направления; симметрию при перестановке `img` и `txt`; совпадение с обычным циклом на Python; конечный loss при логитах порядка $10^4$; независимость от масштаба входов; посчитанный вручную случай $2 \times 2$ для SigLIP; zero-shot предсказание с промптами классов разной нормы.
+
+    **Со звёздочкой (Senior):** почему $\ln N$ — это loss модели, которая ничего не выучила, и почему с ростом batch задача становится сложнее? Softmax в CLIP требует всю матрицу $N \times N$ на каждом устройстве (all-gather эмбеддингов). Что вместо этого позволяет loss SigLIP по отдельным парам и почему так очень большие batch обходятся дешевле?
+
+test.test_unit_norms: { en: "l2_normalize gives unit-length rows, keeps direction, and maps a zero row to zeros (no NaN)", ru: "l2_normalize даёт строки единичной длины, сохраняет направление и переводит нулевую строку в нули (без NaN)" }
+test.test_logits_shape_scale: { en: "clip_logits is (N, N), cosines in [-1, 1] at τ = 1, and scales as 1/τ", ru: "clip_logits имеет форму (N, N), при τ = 1 это косинусы из [-1, 1], масштаб — 1/τ" }
+test.test_perfect_match_near_zero: { en: "identical img/txt pairs with small τ give loss ≈ 0; shuffling the pairs gives a large loss", ru: "одинаковые пары img/txt при маленькой τ дают loss ≈ 0; перемешанные пары дают большой loss" }
+test.test_both_directions: { en: "clip_loss averages image→text (rows) and text→image (columns), not just one of them", ru: "clip_loss усредняет image→text (строки) и text→image (столбцы), а не только одно направление" }
+test.test_all_equal_ln_n: { en: "all-equal embeddings give loss = ln N", ru: "одинаковые эмбеддинги дают loss = ln N" }
+test.test_symmetric: { en: "swapping img and txt gives the same loss", ru: "перестановка img и txt даёт тот же loss" }
+test.test_matches_naive: { en: "clip_loss matches a naive loop implementation", ru: "clip_loss совпадает с наивной реализацией на циклах" }
+test.test_stable_large_logits: { en: "very small τ / large t (logits ~ 1e4) keep both losses finite", ru: "очень маленькая τ / большое t (логиты ~ 1e4): оба loss остаются конечными" }
+test.test_scale_invariant: { en: "multiplying img by 5 changes neither clip_loss nor sigmoid_loss", ru: "умножение img на 5 не меняет ни clip_loss, ни sigmoid_loss" }
+test.test_sigmoid_2x2: { en: "sigmoid_loss matches a hand-computed 2×2 case", ru: "sigmoid_loss совпадает с посчитанным вручную случаем 2×2" }
+test.test_zero_shot: { en: "zero_shot_predict picks the highest cosine (not the highest raw dot product) for each image", ru: "zero_shot_predict выбирает наибольший косинус (а не наибольшее скалярное произведение) для каждой картинки" }
