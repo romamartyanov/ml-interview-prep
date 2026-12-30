@@ -64,7 +64,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | done (fact-checked and published 2026-12-30) |
 | 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | done (fact-checked and published 2026-12-30) |
 | 4a | training-eval | core/46 | senior | teval- | training-signals-numpy | done (fact-checked and published 2026-12-30) |
-| 5 | debugging-training | core/45 | senior | dbg- | (optional) | queued |
+| 5 | debugging-training | core/45 | senior | dbg- | train-debug-numpy | writing (started 2026-12-30) |
 | 6 | distributed-training | llm/70 | senior | dist- | (optional) | queued |
 | 7 | agents | llm/90 | senior | agent- | (optional) | queued |
 | 8 | moe | llm/55 | senior | moe- | moe-router-numpy | queued |
