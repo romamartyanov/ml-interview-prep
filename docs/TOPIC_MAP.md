@@ -25,7 +25,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Topic | What it covers | Level | Status |
 | --- | --- | --- | --- |
 | Classic ML basics | Bias–variance, linear and logistic regression, regularisation (L1/L2), k-NN, SVM in one paragraph each | Mid | Published (`classic-ml`, 2026-12-30) |
-| Trees and gradient boosting | Decision trees, random forest, XGBoost/LightGBM, when boosting beats a neural net on tables | Mid | Queued (#3) |
+| Trees and gradient boosting | Decision trees, random forest, XGBoost/LightGBM, when boosting beats a neural net on tables | Mid | Written, fact-check pending (`concept/gradient-boosting`) |
 | Backprop | Computational graph, chain rule, gradient checkpointing | Mid | Published |
 | Normalization | BatchNorm, LayerNorm, RMSNorm, which axes, train vs eval | Mid | Published |
 | Optimizers | SGD, momentum, Adam/AdamW, LR schedules, warmup | Mid | Published |
