@@ -52,6 +52,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-30 | gradient-boosting | done (sourced): 1 error (XGBoost's code computes the split gain without the paper's ½, so at γ = 1 the library does split — verified by running XGBoost 3.5.0) + 9 imprecisions (Extra-Trees: K random cut-points and no bootstrap by default; original AdaBoost weights; min_child_weight is a Hessian sum; 2^{k−1} − 1 partitions; CatBoost Plain is the CPU default; XGBoost gain importance is a per-split average; LightGBM num_leaves advice; Treelite compiler moved to TL2cgen; node-size estimate) + Russian plural wording fixed |
 | 2026-12-30 | llm-evaluation | done (sourced): 0 errors + 8 imprecisions (GPT-3 contamination n-gram is 8–13 by dataset; BT-recovery claim matched to 300-seed simulation; Zheng names four judge limits; RAGAS context precision is rank-aware; ~4,600 votes = 50% power, ~9,500 for 80%; Arena prompts ~77% English; significance vs power in the CI-gate answer; FastChat rating offset/anchor) |
 | 2026-12-30 | training-eval | done (sourced, two passes in parallel: text/questions/drill and viz): 0 errors + 13 text imprecisions (Gao et al. peak wording, LoRA Learns Less scope, FineTasks CF use, FluxGym samples opt-in, InstructGPT epochs, DPO length citation, model soups vs checkpoint averaging, ε-prediction, Keras restore_best_weights, 3 RU≠EN) + 5 viz caption imprecisions (colour legend, pass@k caption now cites Yue vs ProRL, EMA start, guardrails labelled as examples, probability vs log-prob note) + 5 page steps aligned with the viz |
+| 2026-12-30 | distributed-training | done (sourced, two passes in parallel: text/questions/drill and viz): 2 errors (Llama 3 "78% confirmed hardware" is "confirmed or suspected"; fp32 gradient reduction doubles only the gradient half of ZeRO traffic) + 11 text imprecisions (ZeRO-3 3kΨ only when grads are reduce-scattered per micro-batch, (2k+1)Ψ otherwise; PP + ZeRO-1 "often" with DeepSpeed and Llama 3 exceptions; FlashAttention keeps only softmax statistics; ZeRO-Offload also moves gradients; Ulysses limited by KV heads; Llama 3 CP is all-gather; bf16 significand; FSDP2 accumulation memory cost; DeepSpeed config optimizer block; flight-recorder defaults; per-micro-batch wording) + 1 viz error (planner counted ZeRO-2/3 DP traffic once per step despite 8 micro-batches; now 3m / m+1 passes) + 4 viz caption imprecisions; 4 unsourced claims softened |
 
 ## Resume here
 
@@ -65,7 +66,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | done (fact-checked and published 2026-12-30) |
 | 4a | training-eval | core/46 | senior | teval- | training-signals-numpy | done (fact-checked and published 2026-12-30) |
 | 5 | debugging-training | core/45 | senior | dbg- | (optional) | queued |
-| 6 | distributed-training | llm/70 | senior | dist- | (optional) | queued |
+| 6 | distributed-training | llm/70 | senior | dist- | parallelism-numpy | done (fact-checked and published 2026-12-30) |
 | 7 | agents | llm/90 | senior | agent- | (optional) | queued |
 | 8 | moe | llm/55 | senior | moe- | moe-router-numpy | queued |
 | 9 | vector-search | llm/80 | mid | vs- | ann-numpy | queued |
@@ -93,7 +94,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 | 1 | optimizers | core/30 | opt- | optimizers-numpy | done (fact-checked 2026-12-17) |
 | 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | done (fact-checked 2026-12-30) |
 | 3 | object-detection | cv/25 | det- | anchors-numpy | queued |
-| 4 | distributed-training | llm/70 | dist- | (optional) | queued |
+| 4 | distributed-training | llm/70 | dist- | parallelism-numpy | done (fact-checked 2026-12-30) |
 | 5 | moe | llm/55 | moe- | moe-router-numpy | queued |
 | 6 | vector-search | llm/80 | vs- | ann-numpy | queued |
 | 7 | metrics | core/40 | met- | metrics-numpy | done (fact-checked 2026-12-26) |

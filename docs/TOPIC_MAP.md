@@ -63,7 +63,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Queued |
 | Pretraining data | Web crawl filtering, deduplication, data mixtures, synthetic data, contamination | Senior | New idea |
-| Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Queued |
+| Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |
 | Reasoning models | Chain of thought, RL with verifiable rewards, test-time compute, distilling reasoning | Senior | New idea |
 | Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | New idea |
