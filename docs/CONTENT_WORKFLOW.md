@@ -45,6 +45,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-26 | metrics | done: 2 errors (VOC AP dates, many-slices odds) + 7 imprecisions (sample sizes give ~50% power, McNemar continuity, reliability-diagram wording, fairness "unless perfect") fixed |
 | 2026-12-30 | tokenization | done: 2 errors (tie-break rule contradicted the stepper and drill; cl100k digit-token count) + 1 imprecision (end-of-word marker) fixed |
 | 2026-12-30 | loss-functions | done: 0 errors + 2 imprecisions (½ factor on the MSE gradient, "no longer calibrated" too absolute) fixed; paper claims checked from memory, numbers recomputed |
+| 2026-12-30 | sourced re-check: loss-functions + tokenization | done: 1 error (BERT keeps "playing" whole; example now tokenization → token ##ization) + 16 imprecisions/incomplete answers fixed (focal α_t and prior init, InfoNCE denominator, SentencePiece NFKC + UNK in BERT/T5, strawberry split, glitch-token detection, calibration notes), all with source URLs |
 
 ## Resume here
 
