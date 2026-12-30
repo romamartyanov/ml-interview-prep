@@ -52,6 +52,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-30 | gradient-boosting | done (sourced): 1 error (XGBoost's code computes the split gain without the paper's ½, so at γ = 1 the library does split — verified by running XGBoost 3.5.0) + 9 imprecisions (Extra-Trees: K random cut-points and no bootstrap by default; original AdaBoost weights; min_child_weight is a Hessian sum; 2^{k−1} − 1 partitions; CatBoost Plain is the CPU default; XGBoost gain importance is a per-split average; LightGBM num_leaves advice; Treelite compiler moved to TL2cgen; node-size estimate) + Russian plural wording fixed |
 | 2026-12-30 | llm-evaluation | done (sourced): 0 errors + 8 imprecisions (GPT-3 contamination n-gram is 8–13 by dataset; BT-recovery claim matched to 300-seed simulation; Zheng names four judge limits; RAGAS context precision is rank-aware; ~4,600 votes = 50% power, ~9,500 for 80%; Arena prompts ~77% English; significance vs power in the CI-gate answer; FastChat rating offset/anchor) |
 | 2026-12-30 | training-eval | done (sourced, two passes in parallel: text/questions/drill and viz): 0 errors + 13 text imprecisions (Gao et al. peak wording, LoRA Learns Less scope, FineTasks CF use, FluxGym samples opt-in, InstructGPT epochs, DPO length citation, model soups vs checkpoint averaging, ε-prediction, Keras restore_best_weights, 3 RU≠EN) + 5 viz caption imprecisions (colour legend, pass@k caption now cites Yue vs ProRL, EMA start, guardrails labelled as examples, probability vs log-prob note) + 5 page steps aligned with the viz |
+| 2026-12-30 | debugging-training | done (sourced, two passes in parallel: page text and questions/viz/drill): 4 errors (code-block update ratios ≈7e-3–2e-2, not 4e-3; "LR too high" caption false for the default seed; drill said "loss at step 0" for the prior entropy; ru "свёртки" for reductions) + ~20 imprecisions (Smith 2015 LR test is linear, fastai lr_find is exponential; softmax log-prior vs sigmoid log-odds bias init; missing /K matters only for L2 weight decay in Adam, not AdamW; LP-FT mechanism; PaLM same batches did not spike from an earlier checkpoint; inf → NaN at step 150; plateau causes reworded; HealthMonitor per-init text hidden with residual/LayerNorm; rules of thumb labelled; ru "умножается на 0,71") + 2 KaTeX dollar-in-math parse errors fixed by the lead. PyTorch 2.16 behaviours checked by running code (incl. a 4-process gloo DDP test) |
 
 ## Resume here
 
@@ -64,7 +65,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | done (fact-checked and published 2026-12-30) |
 | 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | done (fact-checked and published 2026-12-30) |
 | 4a | training-eval | core/46 | senior | teval- | training-signals-numpy | done (fact-checked and published 2026-12-30) |
-| 5 | debugging-training | core/45 | senior | dbg- | train-debug-numpy | writing (started 2026-12-30) |
+| 5 | debugging-training | core/45 | senior | dbg- | train-debug-numpy | done (fact-checked and published 2026-12-30) |
 | 6 | distributed-training | llm/70 | senior | dist- | (optional) | queued |
 | 7 | agents | llm/90 | senior | agent- | (optional) | queued |
 | 8 | moe | llm/55 | senior | moe- | moe-router-numpy | queued |
