@@ -504,6 +504,8 @@ gb-xgb-gain.answer:
 
     Positive, so the split is made. With a learning rate of 0.1, the left rows' predictions move by $+0.167$ and the right rows' by $-0.1$.
 
+    A library detail worth knowing: XGBoost's code drops the $\tfrac12$. It reports this split's gain as $12.17$ (in model dumps and `gain` importance) and compares that number with $\gamma$ directly, so in the library $\gamma$ acts against twice the paper's gain. The answer here is the same either way.
+
     **What changes the answer.** A larger $\lambda$ shrinks all three terms, most of all for small leaves; a larger $\gamma$ is a flat price per extra leaf; `min_child_weight` above 2 would forbid the left child here, since $H_L = 2$.
   ru: |
     Разбиение делается: выигрыш около 5.58, намного больше $\gamma = 0.5$.
@@ -526,6 +528,8 @@ gb-xgb-gain.answer:
     $$
 
     Положительный, значит, разбиение делается. При learning rate 0.1 предсказания левых строк сдвигаются на $+0.167$, правых — на $-0.1$.
+
+    Деталь библиотеки, которую стоит знать: код XGBoost отбрасывает множитель $\tfrac12$. Он показывает выигрыш этого разбиения как $12.17$ (в дампе модели и в важности `gain`) и сравнивает это число с $\gamma$ напрямую, так что в библиотеке $\gamma$ сравнивается с удвоенным выигрышем из статьи. Здесь ответ от этого не меняется.
 
     **Что меняет ответ.** Большее $\lambda$ сжимает все три слагаемых, сильнее всего для маленьких листьев; большее $\gamma$ — фиксированная цена за лишний лист; `min_child_weight` больше 2 запретил бы здесь левого ребёнка, ведь $H_L = 2$.
 gb-xgb-gain.follow_ups:
@@ -735,15 +739,15 @@ gb-serving-numbers.key_points:
     - "Work: 2,000 trees × 8 levels × 500 rows = 8 million node visits per request"
     - "Assume ~10 ns per visit for naive scoring (cache misses): 160 µs per row, 80 ms per request single-threaded → over budget"
     - "Batching, compiled trees and several threads give large constant-factor gains; measure instead of guessing"
-    - "Size: depth-8 full tree has 255 internal nodes + 256 leaves; 2,000 trees ≈ 1 million nodes ≈ 10–20 MB"
-    - "Levers: fewer trees (higher lr, early stopping), shallower trees, distillation, Treelite-style compilation, fewer candidates, two-stage scoring"
+    - "Size: depth-8 full tree has 255 internal nodes + 256 leaves; 2,000 trees ≈ 1 million nodes ≈ 20–40 MB at 20–40 bytes per node"
+    - "Levers: fewer trees (higher lr, early stopping), shallower trees, distillation, compilation to native code (TL2cgen, formerly part of Treelite), fewer candidates, two-stage scoring"
     - "Check the quality cost of each lever on the offline metric"
   ru:
     - "Работа: 2000 деревьев × 8 уровней × 500 строк = 8 миллионов посещений узлов на запрос"
     - "Пусть ~10 нс на посещение при наивном подсчёте (промахи кэша): 160 мкс на строку, 80 мс на запрос в один поток → выходит за бюджет"
     - "Батчи, скомпилированные деревья и несколько потоков дают большой выигрыш в константе; измеряйте, а не угадывайте"
-    - "Размер: у полного дерева глубины 8 — 255 внутренних узлов + 256 листьев; 2000 деревьев ≈ 1 миллион узлов ≈ 10–20 MB"
-    - "Рычаги: меньше деревьев (больший lr, ранняя остановка), мельче деревья, дистилляция, компиляция в духе Treelite, меньше кандидатов, двухстадийный подсчёт"
+    - "Размер: у полного дерева глубины 8 — 255 внутренних узлов + 256 листьев; 2000 деревьев ≈ 1 миллион узлов ≈ 20–40 MB при 20–40 байтах на узел"
+    - "Рычаги: меньше деревьев (больший lr, ранняя остановка), мельче деревья, дистилляция, компиляция в нативный код (TL2cgen, раньше часть Treelite), меньше кандидатов, двухстадийный подсчёт"
     - "Проверять цену каждого рычага в качестве по офлайн-метрике"
 gb-serving-numbers.answer:
   en: |
@@ -753,13 +757,13 @@ gb-serving-numbers.answer:
 
     **Time.** This is an assumption to check with a benchmark: naive pointer-chasing code pays roughly 10 ns per visit, mostly cache misses. That gives $16{,}000 \times 10$ ns = 160 µs per row and $500 \times 160$ µs = **80 ms** per request on one thread. Batching all 500 rows through each tree, compiled tree code, and 4–8 threads can each give a large constant factor, but even a 4× gain leaves 20 ms. Measure on the target hardware before deciding.
 
-    **Size.** A full depth-8 tree has $2^8 - 1 = 255$ internal nodes and 256 leaves. $2{,}000 \times 511 \approx 1$ million nodes; at 10–20 bytes each, about **10–20 MB**. Fine for a server, a concern for a phone.
+    **Size.** A full depth-8 tree has $2^8 - 1 = 255$ internal nodes and 256 leaves. $2{,}000 \times 511 \approx 1$ million nodes; at roughly 20–40 bytes each (XGBoost's in-memory node is 20 bytes, plus 16 bytes of split statistics), about **20–40 MB**. Fine for a server, a concern for a phone.
 
     **What I would do, in order of cost to quality:**
 
     1. **Check how much the last trees buy.** Plot the offline metric against the number of trees; often the last 1,000 trees add very little. Retrain with a higher learning rate and early stopping to get, say, 400 trees.
     2. **Shallower trees** (depth 6) or symmetric trees (CatBoost), which evaluate without branches.
-    3. **Compile** the model (Treelite-style code generation) and score the candidates as one batch across a few threads.
+    3. **Compile** the model (code generation with TL2cgen, formerly part of Treelite) and score the candidates as one batch across a few threads.
     4. **Two stages:** a small model ranks all 500 candidates, and the full model scores only the top 50.
     5. **Distil** the big model into a smaller GBDT trained on its scores.
 
@@ -771,13 +775,13 @@ gb-serving-numbers.answer:
 
     **Время.** Это допущение, которое надо проверить бенчмарком: наивный код с переходами по указателям тратит примерно 10 нс на посещение, в основном на промахи кэша. Получаем $16\,000 \times 10$ нс = 160 мкс на строку и $500 \times 160$ мкс = **80 мс** на запрос в один поток. Прогон всех 500 строк через каждое дерево батчем, скомпилированный код деревьев и 4–8 потоков могут дать каждый большой выигрыш в константе, но даже 4× оставляет 20 мс. Измерьте на целевом железе, прежде чем решать.
 
-    **Размер.** У полного дерева глубины 8 — $2^8 - 1 = 255$ внутренних узлов и 256 листьев. $2000 \times 511 \approx 1$ миллион узлов; при 10–20 байтах на узел — около **10–20 MB**. Для сервера нормально, для телефона — повод задуматься.
+    **Размер.** У полного дерева глубины 8 — $2^8 - 1 = 255$ внутренних узлов и 256 листьев. $2000 \times 511 \approx 1$ миллион узлов; примерно при 20–40 байтах на узел (узел XGBoost в памяти — 20 байт плюс 16 байт статистики разбиения) — около **20–40 MB**. Для сервера нормально, для телефона — повод задуматься.
 
     **Что бы я сделал, по возрастанию цены в качестве:**
 
     1. **Проверить, сколько дают последние деревья.** Постройте офлайн-метрику от числа деревьев; часто последняя 1000 деревьев добавляет очень мало. Переобучите с большим learning rate и ранней остановкой и получите, скажем, 400 деревьев.
     2. **Деревья помельче** (глубина 6) или симметричные деревья (CatBoost), которые считаются без ветвлений.
-    3. **Скомпилировать** модель (генерация кода в духе Treelite) и считать кандидатов одним батчем на нескольких потоках.
+    3. **Скомпилировать** модель (генерация кода через TL2cgen, раньше часть Treelite) и считать кандидатов одним батчем на нескольких потоках.
     4. **Две стадии:** маленькая модель ранжирует все 500 кандидатов, а полная считает только верхние 50.
     5. **Дистиллировать** большую модель в GBDT поменьше, обученный на её score.
 
