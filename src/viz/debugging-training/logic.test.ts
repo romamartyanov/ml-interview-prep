@@ -113,7 +113,10 @@ describe("LossDoctor: a real training run per fault", () => {
   it("LR too high ends far worse than healthy; LR too low is still falling slowly at the end", () => {
     for (const seed of SEEDS) {
       const ok = runSummary(simulate("healthy", seed));
-      expect(runSummary(simulate("lr_high", seed)).valEnd).toBeGreaterThan(ok.valEnd + 0.5);
+      const hi = runSummary(simulate("lr_high", seed)).valEnd;
+      expect(hi).toBeGreaterThan(ok.valEnd + 0.5);
+      // caption: "in the range of just guessing the class frequencies" (not claimed to be above that line)
+      expect(Math.abs(hi - PRIOR_H)).toBeLessThan(0.4);
       const low = simulate("lr_low", seed), sl = runSummary(low);
       expect(sl.valEnd).toBeGreaterThan(ok.valEnd + 0.2);
       expect(sl.valEnd).toBeLessThan(sl.init);
@@ -193,18 +196,18 @@ describe("HealthMonitor: deep MLP at initialisation", () => {
   });
 
   it("LayerNorm keeps the activation std flat and removes the dead units; residual + LayerNorm keeps gradients within 10×", () => {
-    for (const init of ["small", "xavier", "he", "large"] as const) {
-      const h = health(cfg({ init, norm: true }));
+    for (const seed of [3, 4, 5, 6]) for (const init of ["small", "xavier", "he", "large"] as const) {
+      const h = health(cfg({ init, norm: true, seed }));
       expect(spread(h.actStd)).toBeLessThan(1.3);
       expect(Math.max(...h.dead)).toBe(0);
-      const pre = health(cfg({ init: "he", norm: true, residual: true }));
-      expect(spread(pre.gradW)).toBeLessThan(10);
     }
+    expect(spread(health(cfg({ init: "he", norm: true, residual: true })).gradW)).toBeLessThan(10);
   });
 
   it("captions: pre-norm residual keeps weight gradients within 10× for Xavier/He; tanh with N(0, 1) roughly doubles the backward signal per layer", () => {
-    for (const depth of [4, 12, 20, 30]) for (const act of ["relu", "tanh"] as const) for (const init of ["xavier", "he"] as const)
-      expect(spread(health(cfg({ depth, act, init, residual: true, norm: true })).gradW)).toBeLessThan(10);
+    // several seeds: the page has a "new random weights" button
+    for (const seed of [3, 4, 5]) for (const depth of [4, 12, 20, 30]) for (const act of ["relu", "tanh"] as const) for (const init of ["xavier", "he"] as const)
+      expect(spread(health(cfg({ depth, act, init, residual: true, norm: true, seed })).gradW)).toBeLessThan(10);
     for (const depth of [12, 20, 30]) {
       const k = 1 / perLayerFactor(health(cfg({ depth, act: "tanh", init: "large" })).gradH);
       expect(k).toBeGreaterThan(1.6);
