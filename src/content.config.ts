@@ -48,6 +48,7 @@ export const VIZ = [
   "ThresholdLab",
   "CalibrationLab",
   "RankingMetrics",
+  "BpeMerges",
 ] as const;
 
 export type Block =
