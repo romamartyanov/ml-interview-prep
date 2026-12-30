@@ -1,0 +1,209 @@
+# Text of the agent-loop-numpy drill. Code and tests: src/content/drills/agent-loop-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Agent runtime in Python: tool-argument checks, the agent loop, pass^k and token cost", ru: "Рантайм агента на Python: проверка аргументов, цикл агента, pass^k и стоимость в токенах" }
+body:
+  en: |
+    Build the core of an agent runtime: the plain code around the model that runs the loop. Use **numpy and the Python standard library only**. There is no real LLM here. In the tests, `model` is a scripted Python function. It reads the message list and returns the next move. Interviewers ask about these parts because they decide whether an agent is safe and reliable: where tool arguments get checked, what happens when a tool fails, how the loop stops, how to measure reliability (pass^k, not only pass@k), and why long agent runs get expensive.
+
+    **How the loop works.** The model never runs anything itself. It only *proposes* a move: call a tool with some arguments, or give the final answer. The runtime checks the proposal, runs the tool and appends the result to the history. This result is called an *observation*. Then the runtime calls the model again with the whole history.
+
+    **Why errors go back as observations.** When a tool fails or the arguments are wrong, do not crash the run, and do not hide the error. Send it back to the model as a tool message with `is_error: True`. The model can then read "argument 'days' must be <= 7" and fix its call. This is how agents recover from their own mistakes. The Anthropic API has the same flag: `is_error` on a tool result. The runtime is also the safety boundary. Model output is untrusted text: for example, a prompt injection hidden in a web page can steer it. So check the arguments in code **before** any tool runs.
+
+    Do not modify the inputs.
+
+    1. `validate_args(schema, args)` → a list of error strings. `[]` means the arguments are valid. The schema is a small subset of JSON Schema, the format that tool definitions use:
+
+       ```python
+       {"type": "object",
+        "properties": {"city": {"type": "string"},
+                       "units": {"type": "string", "enum": ["metric", "imperial"]},
+                       "days": {"type": "integer", "minimum": 1, "maximum": 7}},
+        "required": ["city"],
+        "additionalProperties": False}
+       ```
+
+       - Every name in `required` must be in `args`.
+       - Types: `"string"`, `"integer"`, `"number"` (an int or a float) and `"boolean"`.
+       - The bool trap. In Python, `bool` is a subclass of `int`: `isinstance(True, int)` is `True`, and `True == 1`. JSON keeps `true` and `1` apart. So `True` must fail `"integer"` and `"number"`. A float such as `3.5` is not an integer. (Full JSON Schema counts `3.0` as an integer. The tests do not use that case.)
+       - `enum`: the value must be in the list. `minimum` and `maximum` are inclusive, as in JSON Schema.
+       - A key that is not in `properties` is an error only when `additionalProperties` is `False`. Otherwise it is allowed.
+       - If the type is wrong, report that one error and skip the other checks for that argument. Otherwise `"5" < 1` would raise a `TypeError`.
+       - Collect all errors, not only the first. Each error string must name the argument it is about. The wording is up to you.
+    2. `run_agent(model, tools, schemas, task, max_steps=10)` → a dict with `status`, `answer`, `messages` and `tool_calls`. `tools` maps a name to a Python function. `schemas` maps the same name to its schema. `model(messages)` returns `{"tool": name, "args": {...}}` or `{"final": text}`. Use exactly this message format:
+
+       | when | message |
+       |---|---|
+       | start | `{"role": "user", "content": task}` |
+       | the model calls a tool | `{"role": "assistant", "content": {"tool": name, "args": args}}` |
+       | the tool returned | `{"role": "tool", "content": result, "is_error": False}` |
+       | any error | `{"role": "tool", "content": "<error text>", "is_error": True}` |
+       | the final answer | `{"role": "assistant", "content": text}` |
+
+       At each step, call `model(messages)` with the whole history.
+
+       - **A final answer:** append it and return status `"done"`, with `answer` set to the text.
+       - **A tool call:** append the assistant message. Then go through these checks in order:
+         - **Loop check.** If this is the 3rd identical call in a row, stop with status `"loop"`. Do not run it. "Identical" means the same name and the same arguments. Compare `json.dumps({"tool": name, "args": args}, sort_keys=True)`, so the order of the keys does not matter. Any different call resets the count. Invalid calls count too: a model that sends the same broken call three times is stuck.
+         - **Unknown tool:** append an error observation that names the tool. Nothing runs.
+         - **`validate_args` finds problems:** append an error observation that contains all the error strings. The tool is **not** called.
+         - **Otherwise** run `tools[name](**args)` inside `try` / `except Exception`. Append the result as it is (a real runtime would turn it into text). If the tool raises, append the exception text (`str(e)`) as an error observation and go on.
+       - After `max_steps` model calls without a final answer, stop with status `"max_steps"`.
+       - `answer` is `None` unless the status is `"done"`. `tool_calls` counts the calls that reached a tool function, including calls that raised.
+
+       Example: a model that sends the same valid call forever. The tool runs twice. The run stops at the 3rd call with 6 messages: the user task, then (call, result) twice, then the 3rd call. Why the limits matter: a model can repeat the same failing call forever, and every step costs money. Real runtimes also cap the total tokens and the wall-clock time.
+    3. `pass_at_k(n, c, k)` and `pass_hat_k(n, c, k)` → floats. Run one task $n$ times; $c$ runs pass.
+
+       $$
+       \text{pass@}k = 1 - \frac{\binom{n-c}{k}}{\binom{n}{k}}, \qquad \text{pass}^k = \frac{\binom{c}{k}}{\binom{n}{k}}
+       $$
+
+       In words: pick $k$ of the $n$ runs at random, without replacement. pass@k is the chance that **at least one** of them passes. The fraction in it is the chance that all $k$ come from the $n - c$ failed runs. pass^k (say "pass hat k") is the chance that **all** $k$ pass. pass@k comes from code generation, where you can run the tests and keep any sample that works (Chen et al., 2021, the Codex paper). pass^k comes from τ-bench (Yao et al., 2024) and measures reliability. A support agent that solves a task in 6 runs of 8 still fails one customer in four. In τ-bench, gpt-4o solved fewer than 50% of the tasks, and its pass^8 in the retail domain was below 25%.
+
+       Worked example, $n = 8$, $c = 6$. pass@1 = pass^1 = 6/8 = 0.75. $\binom{8}{2} = 28$, so pass@2 = 1 − 1/28 = 27/28 ≈ 0.964, and pass^2 = $\binom{6}{2}/28$ = 15/28 ≈ 0.536. pass^4 = $\binom{6}{4}/\binom{8}{4}$ = 15/70 ≈ 0.214, while pass@4 = 1, because only two runs fail. In general pass^k ≤ pass@1 ≤ pass@k.
+
+       - Use `math.comb`. It returns exact integers, and `math.comb(a, k)` is 0 when $k > a$. Python divides two big integers correctly. Do not compute factorials in floats: $\binom{2000}{1000} \approx 2 \cdot 10^{600}$ overflows, and the tests use $n = 2000$.
+       - Do not use $1 - (1 - c/n)^k$ or $(c/n)^k$. They sample with replacement and give different numbers: 0.9375 and 0.5625 in the example.
+       - Raise `ValueError` unless $0 \le c \le n$ and $1 \le k \le n$.
+       - On a benchmark, compute these per task, then average over the tasks.
+    4. `task_success(p, n)` → $p^n$, and `steps_for_target(p, target)` → the largest whole $n \ge 0$ with $p^n \ge \text{target}$.
+
+       In words: if each step succeeds on its own with probability $p$, a task of $n$ steps succeeds only if every step does. So errors compound. 95% per step over 20 steps gives $0.95^{20} \approx 0.358$. Even 99% per step allows only 22 steps if you want 80% of tasks to succeed: $0.99^{22} \approx 0.8016$, but $0.99^{23} \approx 0.7936$. Real steps are not independent, because an agent can notice and fix a mistake. Still, this is why short plans, checks after each step and recovery from errors matter so much.
+
+       - `task_success` should work on numpy arrays too (`p ** n` does).
+       - Hint: $n = \lfloor \log(\text{target}) / \log p \rfloor$, but float rounding can put it off by one. Example: $\log 0.81 / \log 0.9$ gives $1.9999999999999998$, yet `0.9 ** 2 >= 0.81` is `True`. Check the answer with `p ** n` and move it by one if needed.
+       - With $p = 1$, return `math.inf`. Assume $0 < p \le 1$ and $0 < \text{target} \le 1$.
+    5. `agent_input_tokens(prefix, added, cache_discount=None)` → the total input tokens of one run. `prefix` is the system prompt, the tool definitions and the task. `added[i]` is what step $i$ appends: its tool call and the tool result (for the last step, the final answer). Every model call reads the whole history again.
+
+       $$
+       \text{read}_i = \text{prefix} + \sum_{j<i} \text{added}_j, \qquad \text{total} = \sum_{i=0}^{n-1} \text{read}_i, \qquad n = \texttt{len(added)}
+       $$
+
+       In words: step 0 reads only the prefix, and the last chunk is never read. With a constant chunk $c$ the total is $n \cdot \text{prefix} + c \cdot n(n-1)/2$. So the cost grows with the **square** of the number of steps. Example: prefix 1000 and `added = [200, 300, 100]` give $1000 + 1200 + 1500 = 3700$ tokens. Hint: `np.cumsum`.
+
+       - With `cache_discount` $d$ (from 0 to 1), cached tokens cost $d$ per token. Return the billed total. Step 0 pays the full prefix, because the cache is cold. At step $i \ge 1$ only `added[i-1]` is new. Everything before it was in the previous request, so it is cached:
+
+         $$
+         \text{bill}_0 = \text{prefix}, \qquad \text{bill}_i = d \cdot (\text{read}_i - \text{added}_{i-1}) + \text{added}_{i-1}
+         $$
+
+         Example with $d = 0.1$: $1000 + (0.1 \cdot 1000 + 200) + (0.1 \cdot 1200 + 300) = 1720$. With $d = 0$ every token is paid once, so the cost becomes linear. With $d = 1$ the total equals the total without caching.
+       - This is a simplified model, and real providers differ. Anthropic, for example, bills a cache write at 1.25× the base input price (for the default 5-minute cache) and most cache reads at 0.1×. Prompts shorter than a minimum length (from 512 to 4096 tokens, depending on the model) are not cached. An entry expires about 5 minutes after its last use. Output tokens are billed separately, at a higher price. And the cache only helps if the prefix stays exactly the same: put the stable parts (system prompt, tool definitions) first, and do not edit earlier history.
+
+    The hidden tests check: valid arguments, inclusive bounds and an int passed as a number; missing required arguments; wrong types; the bool trap; enum and range errors, with no crash on a wrong type; unknown keys and collecting all errors; the happy path with the exact message format; recovery after a tool exception; that invalid arguments never reach the tool; an unknown tool; a model that reads the error and fixes its call; loop detection exactly at the 3rd identical call (also for repeated bad calls); that A A B A A is not a loop; `max_steps` and its boundary; the 6-of-8 example; edge cases and `ValueError`; the order pass^k ≤ pass@1 ≤ pass@k and $n = 2000$; values of $p^n$; `steps_for_target` with float boundaries; token totals by hand, the quadratic formula and the cache cases; and that no input is modified.
+
+    **Stretch (Senior):** a model gets pass@1 = 0.75 on an agent benchmark (6 of 8 runs per task). In your product each customer goes through the flow once, and customers who retry should get the same result. Which number do you report, and why is pass@8 the wrong one? An agent run has a 6000-token prefix and appends about 1500 tokens per step. A 40-step run reads $40 \cdot 6000 + 1500 \cdot 40 \cdot 39 / 2 = 1\,410\,000$ input tokens without caching. How much is it with cached reads at 0.1×? What else would you change: summarise or drop old tool results, return shorter tool outputs, cap the steps?
+  ru: |
+    Соберите ядро рантайма агента: обычный код вокруг модели, который крутит цикл. Используйте **только numpy и стандартную библиотеку Python**. Настоящей LLM здесь нет. В тестах `model` — это функция Python с заранее написанным сценарием. Она читает список сообщений и возвращает следующий ход. Интервьюер спрашивает про эти части, потому что от них зависит, будет ли агент безопасным и надёжным: где проверяются аргументы инструментов, что происходит, когда инструмент падает, как цикл останавливается, как измерять надёжность (pass^k, а не только pass@k) и почему длинные прогоны агента стоят дорого.
+
+    **Как работает цикл.** Модель сама ничего не запускает. Она только *предлагает* ход: вызвать инструмент (tool) с какими-то аргументами или дать финальный ответ. Рантайм проверяет предложение, запускает инструмент и добавляет результат в историю. Такой результат называют *наблюдением* (observation). Потом рантайм снова вызывает модель со всей историей.
+
+    **Почему ошибки возвращаются как наблюдения.** Когда инструмент падает или аргументы неверны, не роняйте прогон и не прячьте ошибку. Верните её модели как сообщение инструмента с `is_error: True`. Тогда модель прочитает «argument 'days' must be <= 7» и исправит вызов. Так агенты восстанавливаются после своих ошибок. В Anthropic API есть такой же флаг: `is_error` у результата инструмента. Кроме того, рантайм — это граница безопасности. Вывод модели — недоверенный текст: например, prompt injection на веб-странице может им управлять. Поэтому проверяйте аргументы в коде **до** запуска любого инструмента.
+
+    Не изменяйте входные данные.
+
+    1. `validate_args(schema, args)` → список строк с ошибками. `[]` значит, что аргументы корректны. Схема — небольшое подмножество JSON Schema, того формата, в котором описывают инструменты:
+
+       ```python
+       {"type": "object",
+        "properties": {"city": {"type": "string"},
+                       "units": {"type": "string", "enum": ["metric", "imperial"]},
+                       "days": {"type": "integer", "minimum": 1, "maximum": 7}},
+        "required": ["city"],
+        "additionalProperties": False}
+       ```
+
+       - Каждое имя из `required` должно быть в `args`.
+       - Типы: `"string"`, `"integer"`, `"number"` (int или float) и `"boolean"`.
+       - Ловушка с bool. В Python `bool` — подкласс `int`: `isinstance(True, int)` равно `True`, и `True == 1`. В JSON `true` и `1` — разные значения. Поэтому `True` не должно проходить как `"integer"` и `"number"`. Float вроде `3.5` — не целое. (Полная JSON Schema считает `3.0` целым. В тестах этого случая нет.)
+       - `enum`: значение должно быть в списке. `minimum` и `maximum` включают границу, как в JSON Schema.
+       - Ключ, которого нет в `properties`, — ошибка, только если `additionalProperties` равно `False`. Иначе он разрешён.
+       - Если тип неверный, сообщите одну эту ошибку и пропустите остальные проверки для этого аргумента. Иначе `"5" < 1` выбросит `TypeError`.
+       - Собирайте все ошибки, а не только первую. Каждая строка должна называть свой аргумент. Формулировка — на ваш выбор.
+    2. `run_agent(model, tools, schemas, task, max_steps=10)` → словарь с ключами `status`, `answer`, `messages` и `tool_calls`. `tools` сопоставляет имени функцию Python. `schemas` сопоставляет тому же имени его схему. `model(messages)` возвращает `{"tool": name, "args": {...}}` или `{"final": text}`. Формат сообщений строго такой:
+
+       | когда | сообщение |
+       |---|---|
+       | старт | `{"role": "user", "content": task}` |
+       | модель вызывает инструмент | `{"role": "assistant", "content": {"tool": name, "args": args}}` |
+       | инструмент вернул результат | `{"role": "tool", "content": result, "is_error": False}` |
+       | любая ошибка | `{"role": "tool", "content": "<текст ошибки>", "is_error": True}` |
+       | финальный ответ | `{"role": "assistant", "content": text}` |
+
+       На каждом шаге вызывайте `model(messages)` со всей историей.
+
+       - **Финальный ответ:** добавьте его и верните статус `"done"`, в `answer` — текст.
+       - **Вызов инструмента:** добавьте сообщение ассистента. Потом проверьте по порядку:
+         - **Проверка на зацикливание.** Если это 3-й одинаковый вызов подряд, остановитесь со статусом `"loop"`. Не запускайте его. «Одинаковый» — то же имя и те же аргументы. Сравнивайте `json.dumps({"tool": name, "args": args}, sort_keys=True)`, тогда порядок ключей не важен. Любой другой вызов сбрасывает счётчик. Невалидные вызовы тоже считаются: модель, которая трижды шлёт один и тот же сломанный вызов, застряла.
+         - **Неизвестный инструмент:** добавьте наблюдение-ошибку с именем инструмента. Ничего не запускается.
+         - **`validate_args` нашла проблемы:** добавьте наблюдение-ошибку со всеми строками ошибок. Инструмент **не** вызывается.
+         - **Иначе** запустите `tools[name](**args)` внутри `try` / `except Exception`. Добавьте результат как есть (настоящий рантайм превратил бы его в текст). Если инструмент выбросил исключение, добавьте его текст (`str(e)`) как наблюдение-ошибку и продолжайте.
+       - Если за `max_steps` вызовов модели финального ответа нет, остановитесь со статусом `"max_steps"`.
+       - `answer` равен `None`, если статус не `"done"`. `tool_calls` считает вызовы, которые дошли до функции инструмента, включая те, что упали с исключением.
+
+       Пример: модель бесконечно шлёт один и тот же корректный вызов. Инструмент запускается дважды. Прогон останавливается на 3-м вызове, сообщений 6: задача пользователя, дважды (вызов, результат), затем 3-й вызов. Зачем нужны лимиты: модель может бесконечно повторять один и тот же неудачный вызов, а каждый шаг стоит денег. Настоящие рантаймы ещё ограничивают общее число токенов и время работы.
+    3. `pass_at_k(n, c, k)` и `pass_hat_k(n, c, k)` → float. Задачу запустили $n$ раз, $c$ прогонов успешны.
+
+       $$
+       \text{pass@}k = 1 - \frac{\binom{n-c}{k}}{\binom{n}{k}}, \qquad \text{pass}^k = \frac{\binom{c}{k}}{\binom{n}{k}}
+       $$
+
+       Словами: выберите $k$ из $n$ прогонов случайно, без возвращения. pass@k — вероятность, что **хотя бы один** из них успешен. Дробь в формуле — вероятность, что все $k$ попали в $n - c$ неудачных прогонов. pass^k (читается «pass hat k») — вероятность, что успешны **все** $k$. pass@k пришла из генерации кода: там можно прогнать тесты и оставить любой рабочий вариант (Chen et al., 2021, статья про Codex). pass^k пришла из τ-bench (Yao et al., 2024) и измеряет надёжность. Агент поддержки, который решает задачу в 6 прогонах из 8, всё равно подводит каждого четвёртого клиента. В τ-bench gpt-4o решила меньше 50% задач, а её pass^8 в домене retail был ниже 25%.
+
+       Разобранный пример, $n = 8$, $c = 6$. pass@1 = pass^1 = 6/8 = 0,75. $\binom{8}{2} = 28$, поэтому pass@2 = 1 − 1/28 = 27/28 ≈ 0,964, а pass^2 = $\binom{6}{2}/28$ = 15/28 ≈ 0,536. pass^4 = $\binom{6}{4}/\binom{8}{4}$ = 15/70 ≈ 0,214, а pass@4 = 1, потому что неудачных прогонов всего два. В общем случае pass^k ≤ pass@1 ≤ pass@k.
+
+       - Используйте `math.comb`. Он возвращает точные целые числа, а `math.comb(a, k)` равен 0 при $k > a$. Python правильно делит два больших целых. Не считайте факториалы во float: $\binom{2000}{1000} \approx 2 \cdot 10^{600}$ переполняется, а тесты берут $n = 2000$.
+       - Не используйте $1 - (1 - c/n)^k$ или $(c/n)^k$. Это выбор с возвращением, и числа получаются другие: 0,9375 и 0,5625 в примере.
+       - Выбрасывайте `ValueError`, если не выполнено $0 \le c \le n$ и $1 \le k \le n$.
+       - На бенчмарке считайте эти величины по каждой задаче, а потом усредняйте по задачам.
+    4. `task_success(p, n)` → $p^n$, и `steps_for_target(p, target)` → наибольшее целое $n \ge 0$, при котором $p^n \ge \text{target}$.
+
+       Словами: если каждый шаг независимо успешен с вероятностью $p$, задача из $n$ шагов успешна, только если успешен каждый шаг. Поэтому ошибки накапливаются. 95% на шаг на 20 шагах дают $0{,}95^{20} \approx 0{,}358$. Даже при 99% на шаг можно сделать только 22 шага, если нужно, чтобы 80% задач заканчивались успешно: $0{,}99^{22} \approx 0{,}8016$, но $0{,}99^{23} \approx 0{,}7936$. Настоящие шаги не независимы: агент может заметить ошибку и исправить её. И всё же именно поэтому так важны короткие планы, проверки после шагов и восстановление после ошибок.
+
+       - `task_success` должна работать и с массивами numpy (`p ** n` это умеет).
+       - Подсказка: $n = \lfloor \log(\text{target}) / \log p \rfloor$, но округление float может сдвинуть ответ на единицу. Пример: $\log 0{,}81 / \log 0{,}9$ даёт $1{,}9999999999999998$, хотя `0.9 ** 2 >= 0.81` равно `True`. Проверьте ответ через `p ** n` и при необходимости сдвиньте на единицу.
+       - При $p = 1$ верните `math.inf`. Считайте, что $0 < p \le 1$ и $0 < \text{target} \le 1$.
+    5. `agent_input_tokens(prefix, added, cache_discount=None)` → сколько входных токенов прочитал один прогон. `prefix` — системный промпт, описания инструментов и задача. `added[i]` — то, что добавляет шаг $i$: его вызов инструмента и результат (у последнего шага — финальный ответ). Каждый вызов модели заново читает всю историю.
+
+       $$
+       \text{read}_i = \text{prefix} + \sum_{j<i} \text{added}_j, \qquad \text{total} = \sum_{i=0}^{n-1} \text{read}_i, \qquad n = \texttt{len(added)}
+       $$
+
+       Словами: шаг 0 читает только префикс, а последний кусок никто не читает. При постоянном куске $c$ сумма равна $n \cdot \text{prefix} + c \cdot n(n-1)/2$. То есть стоимость растёт как **квадрат** числа шагов. Пример: префикс 1000 и `added = [200, 300, 100]` дают $1000 + 1200 + 1500 = 3700$ токенов. Подсказка: `np.cumsum`.
+
+       - С `cache_discount` $d$ (от 0 до 1) закэшированный токен стоит $d$. Верните оплачиваемую сумму. Шаг 0 платит за весь префикс, потому что кэш холодный. На шаге $i \ge 1$ новый только `added[i-1]`. Всё, что перед ним, было в предыдущем запросе, поэтому оно в кэше:
+
+         $$
+         \text{bill}_0 = \text{prefix}, \qquad \text{bill}_i = d \cdot (\text{read}_i - \text{added}_{i-1}) + \text{added}_{i-1}
+         $$
+
+         Пример с $d = 0{,}1$: $1000 + (0{,}1 \cdot 1000 + 200) + (0{,}1 \cdot 1200 + 300) = 1720$. При $d = 0$ каждый токен оплачивается один раз, и стоимость становится линейной. При $d = 1$ сумма равна сумме без кэша.
+       - Это упрощённая модель, у реальных провайдеров всё по-разному. Например, Anthropic берёт за запись в кэш 1,25× от базовой цены входа (для стандартного 5-минутного кэша), а за большинство чтений из кэша — 0,1×. Промпты короче минимальной длины (от 512 до 4096 токенов, зависит от модели) не кэшируются. Запись живёт около 5 минут после последнего использования. Выходные токены оплачиваются отдельно и дороже. И кэш помогает, только если префикс остаётся точно таким же: ставьте стабильные части (системный промпт, описания инструментов) в начало и не редактируйте старую историю.
+
+    Скрытые тесты проверяют: корректные аргументы, включённые границы и int в роли number; пропущенные обязательные аргументы; неверные типы; ловушку с bool; ошибки enum и диапазона без падения на неверном типе; лишние ключи и сбор всех ошибок; счастливый путь с точным форматом сообщений; восстановление после исключения в инструменте; что невалидные аргументы не доходят до инструмента; неизвестный инструмент; модель, которая читает ошибку и исправляет вызов; обнаружение цикла ровно на 3-м одинаковом вызове (и для повторяющихся сломанных вызовов); что A A B A A — не цикл; `max_steps` и его границу; пример 6 из 8; крайние случаи и `ValueError`; порядок pass^k ≤ pass@1 ≤ pass@k и $n = 2000$; значения $p^n$; `steps_for_target` на границах округления float; суммы токенов вручную, квадратичную формулу и случаи с кэшем; что ни один вход не изменяется.
+
+    **Со звёздочкой (Senior):** модель получила pass@1 = 0,75 на бенчмарке для агентов (6 прогонов из 8 на задачу). В вашем продукте каждый клиент проходит сценарий один раз, а клиент, который пробует снова, должен получить тот же результат. Какую метрику вы покажете и почему pass@8 здесь не подходит? У прогона агента префикс 6000 токенов, и каждый шаг добавляет около 1500 токенов. Прогон из 40 шагов без кэша читает $40 \cdot 6000 + 1500 \cdot 40 \cdot 39 / 2 = 1\,410\,000$ входных токенов. Сколько выйдет с чтением из кэша по 0,1×? Что ещё вы бы поменяли: сжимать или выбрасывать старые результаты инструментов, возвращать более короткий вывод инструментов, ограничить число шагов?
+
+test.test_validate_valid: { en: "validate_args: valid arguments give []; optional ones may be left out; minimum/maximum are inclusive; a number accepts an int", ru: "validate_args: корректные аргументы дают []; необязательные можно не передавать; minimum/maximum включают границу; number принимает int" }
+test.test_validate_required: { en: "validate_args: each missing required argument gives one error that names it", ru: "validate_args: каждый пропущенный обязательный аргумент даёт одну ошибку с его именем" }
+test.test_validate_types: { en: "validate_args: wrong types are caught: 42 for a string, '3' or 3.5 for an integer, '1.5' for a number, 'true' or 1 for a boolean", ru: "validate_args: неверные типы ловятся: 42 вместо string, '3' или 3.5 вместо integer, '1.5' вместо number, 'true' или 1 вместо boolean" }
+test.test_validate_bool_trap: { en: "validate_args: True / False are NOT integers or numbers (bool is a subclass of int in Python); they are booleans", ru: "validate_args: True / False — НЕ integer и не number (в Python bool — подкласс int); это boolean" }
+test.test_validate_enum_range: { en: "validate_args: enum, minimum and maximum; a wrong type gives one error and no crash (no '5' < 1 comparison)", ru: "validate_args: enum, minimum и maximum; неверный тип даёт одну ошибку и не роняет код (нет сравнения '5' < 1)" }
+test.test_validate_additional: { en: "validate_args: unknown keys are rejected only when additionalProperties is False; all errors are collected, not just the first", ru: "validate_args: лишние ключи отклоняются, только если additionalProperties равно False; собираются все ошибки, а не только первая" }
+test.test_agent_happy_path: { en: "run_agent happy path: user → tool call → tool result → final answer; exact message format; the model sees the growing history", ru: "run_agent, счастливый путь: пользователь → вызов инструмента → результат → финальный ответ; точный формат сообщений; модель видит растущую историю" }
+test.test_agent_tool_exception: { en: "run_agent: a tool exception becomes an error observation (is_error True, the exception text); the agent retries and finishes", ru: "run_agent: исключение в инструменте становится наблюдением-ошибкой (is_error True, текст исключения); агент пробует снова и заканчивает" }
+test.test_agent_invalid_args: { en: "run_agent: invalid arguments never reach the tool (wrong type, True for an integer, out of range, unknown key, missing); each gets an error observation", ru: "run_agent: невалидные аргументы не доходят до инструмента (неверный тип, True вместо integer, вне диапазона, лишний ключ, пропуск); на каждый — наблюдение-ошибка" }
+test.test_agent_unknown_tool: { en: "run_agent: an unknown tool gives an error observation that names it; nothing is called and the agent continues", ru: "run_agent: неизвестный инструмент даёт наблюдение-ошибку с его именем; ничего не вызывается, агент продолжает" }
+test.test_agent_sees_errors: { en: "run_agent: the model reads the validation errors and fixes the named argument; one observation lists every problem", ru: "run_agent: модель читает ошибки проверки и исправляет названный аргумент; одно наблюдение перечисляет все проблемы" }
+test.test_agent_loop: { en: "run_agent loop detection: the 3rd identical call in a row (key order ignored) stops with 'loop' and is not executed; repeated bad calls too", ru: "run_agent, обнаружение цикла: 3-й одинаковый вызов подряд (порядок ключей не важен) останавливает прогон со статусом 'loop' и не выполняется; повторяющиеся сломанные вызовы тоже" }
+test.test_agent_loop_resets: { en: "run_agent: only calls in a row count: A A B A A is not a loop; two identical calls are fine", ru: "run_agent: считаются только вызовы подряд: A A B A A — не цикл; два одинаковых вызова — это нормально" }
+test.test_agent_max_steps: { en: "run_agent: stops after max_steps model calls (default 10) with 'max_steps'; a final answer on the last allowed step still counts", ru: "run_agent: останавливается после max_steps вызовов модели (по умолчанию 10) со статусом 'max_steps'; финальный ответ на последнем разрешённом шаге засчитывается" }
+test.test_pass_k_example: { en: "pass@k / pass^k, 6 of 8 trials pass: pass@1 = pass^1 = 0.75, pass@2 = 27/28, pass^2 = 15/28, pass^4 = 15/70, pass@4 = 1", ru: "pass@k / pass^k, успешны 6 прогонов из 8: pass@1 = pass^1 = 0.75, pass@2 = 27/28, pass^2 = 15/28, pass^4 = 15/70, pass@4 = 1" }
+test.test_pass_k_edges: { en: "pass@k / pass^k: all pass → 1, none pass → 0; ValueError unless 0 ≤ c ≤ n and 1 ≤ k ≤ n", ru: "pass@k / pass^k: все успешны → 1, ни одного → 0; ValueError, если не выполнено 0 ≤ c ≤ n и 1 ≤ k ≤ n" }
+test.test_pass_k_order: { en: "pass^k ≤ pass@1 ≤ pass@k for every n, c, k; pass@k grows and pass^k falls with k; n = 2000 works (exact integers, no overflow)", ru: "pass^k ≤ pass@1 ≤ pass@k для любых n, c, k; pass@k растёт, а pass^k падает с k; n = 2000 работает (точные целые, без переполнения)" }
+test.test_task_success: { en: "task_success = p^n: 0.95^20 ≈ 0.3585, 0.99^100 ≈ 0.3660, n = 0 gives 1; works on arrays", ru: "task_success = p^n: 0.95^20 ≈ 0.3585, 0.99^100 ≈ 0.3660, n = 0 даёт 1; работает с массивами" }
+test.test_steps_for_target: { en: "steps_for_target: p = 0.99, target 0.8 → 22 (0.99^22 ≈ 0.8016, 0.99^23 ≈ 0.7936); 0.95 / 0.5 → 13; target 1 → 0; p = 1 → inf; no off-by-one from rounding", ru: "steps_for_target: p = 0.99, цель 0.8 → 22 (0.99^22 ≈ 0.8016, 0.99^23 ≈ 0.7936); 0.95 / 0.5 → 13; цель 1 → 0; p = 1 → inf; без сдвига на единицу из-за округления" }
+test.test_tokens_hand: { en: "agent_input_tokens by hand: prefix 1000, added [200, 300, 100] → 1000 + 1200 + 1500 = 3700; with d = 0.1 → 1000 + 300 + 420 = 1720", ru: "agent_input_tokens вручную: префикс 1000, added [200, 300, 100] → 1000 + 1200 + 1500 = 3700; при d = 0.1 → 1000 + 300 + 420 = 1720" }
+test.test_tokens_quadratic: { en: "agent_input_tokens: constant chunk c over n steps = n·prefix + c·n(n − 1)/2 (quadratic in n); an empty list gives 0; numpy input works", ru: "agent_input_tokens: постоянный кусок c за n шагов = n·prefix + c·n(n − 1)/2 (квадратично по n); пустой список даёт 0; вход numpy работает" }
+test.test_tokens_cache: { en: "agent_input_tokens with cache: cheaper for d < 1; d = 1 equals no cache; d = 0 is linear: prefix + sum(added[:-1]); one step is a cold read", ru: "agent_input_tokens с кэшем: дешевле при d < 1; d = 1 равно сумме без кэша; d = 0 линейно: prefix + sum(added[:-1]); один шаг — холодное чтение" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет входы" }
