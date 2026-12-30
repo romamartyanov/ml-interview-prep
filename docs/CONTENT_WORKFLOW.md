@@ -51,7 +51,7 @@ This is the required process for every new topic (concept page, system-design ca
 
 ## Resume here
 
-**Priority queue set 2026-12-30** (the owner asked me to pick the most important topics and write them one by one; this counts as the go-ahead for the "New idea" rows below). One writer at a time; each topic is fact-checked with sources and published before the next one is called done. The fact-check of topic N may run while topic N+1 is being written.
+**Priority queue set 2026-12-30** (the owner asked me to pick the most important topics and write them one by one; this counts as the go-ahead for the "New idea" rows below). One writer at a time; each topic is fact-checked with sources and published before the next one is called done. **Owner's rule (2026-12-30): finish each topic completely (written, reviewed, fact-checked, published) and ask the owner before starting the next one.** Do not overlap the next writer with a fact-check any more.
 
 | # | slug | track/order | level | q prefix | drill | status |
 |---|---|---|---|---|---|---|
