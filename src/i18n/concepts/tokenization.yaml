@@ -1,0 +1,376 @@
+# Text of the tokenization concept page. Page structure: src/content/concepts/llm/tokenization.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Tokenization", ru: "Токенизация" }
+summary:
+  en: "How text becomes the integers a language model reads: BPE, WordPiece and SentencePiece, the vocabulary-size trade-off, and the bugs a tokenizer can cause."
+  ru: "Как текст превращается в целые числа, которые читает языковая модель: BPE, WordPiece и SentencePiece, выбор размера словаря и баги, которые приносит токенизатор."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A language model does not read letters or words. It reads **integers**. Each integer is the id of a **token**: a piece of text from a fixed list, the **vocabulary**. The **tokenizer** cuts text into tokens and maps each one to its id. The model then looks up one vector (an *embedding*) per id.
+
+    An everyday example. The text `unhappiness` might become three tokens: `un`, `happi`, `ness`. A common word like `the` is usually one token. A rare name may be split into many small pieces. The exact split depends on the tokenizer.
+
+    Why not use simpler units?
+
+    - **Characters.** The vocabulary is tiny, but sequences get long. A 1,000-word text becomes about 5,000–6,000 characters. Attention cost grows with sequence length, so this is slow and uses a lot of context.
+    - **Whole words.** Sequences are short, but the vocabulary explodes: every form of every word, every name, every typo. And a word not in the list becomes an "unknown" token, and its meaning is lost.
+
+    **Subword tokens** sit in the middle. Frequent words stay whole. Rare words are built from frequent pieces. Nothing is unknown, because in the worst case a word falls back to single characters or bytes.
+
+    For English, a rough rule (from OpenAI) is **one token ≈ 4 characters ≈ 0.75 words**.
+  ru: |
+    Языковая модель не читает буквы или слова. Она читает **целые числа**. Каждое число — это id **токена (token)**: куска текста из фиксированного списка, **словаря (vocabulary)**. **Токенизатор (tokenizer)** режет текст на токены и заменяет каждый его id. Потом модель берёт по id один вектор — embedding.
+
+    Пример. Слово `unhappiness` может стать тремя токенами: `un`, `happi`, `ness`. Частое слово вроде `the` обычно занимает один токен. Редкое имя может разбиться на много мелких кусков. Как именно режется текст, зависит от токенизатора.
+
+    Почему не взять единицы попроще?
+
+    - **Символы.** Словарь крошечный, но последовательности длинные. Текст из 1 000 слов — это примерно 5 000–6 000 символов. Стоимость attention растёт с длиной последовательности, так что это медленно и съедает контекст.
+    - **Целые слова.** Последовательности короткие, но словарь взрывается: все формы всех слов, все имена, все опечатки. А слово не из списка превращается в «неизвестный» токен (unknown), и его смысл теряется.
+
+    **Подсловные токены (subword tokens)** — золотая середина. Частые слова остаются целыми. Редкие собираются из частых кусков. Неизвестных слов нет: в худшем случае слово распадается на отдельные символы или байты.
+
+    Для английского есть грубое правило (от OpenAI): **один токен ≈ 4 символа ≈ 0,75 слова**.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+
+h.math: { en: "The algorithm: BPE and its cousins", ru: "Алгоритм: BPE и его родственники" }
+math.body:
+  en: |
+    **Byte Pair Encoding (BPE)** builds the vocabulary from data. Sennrich et al. (2016) brought it to machine translation, and most LLM tokenizers use a version of it.
+
+    **Training:**
+
+    1. Split every word in the training text into single symbols. These form the starting vocabulary.
+    2. Count every pair of neighbouring symbols, weighted by how often the word appears.
+    3. Merge the most frequent pair into one new symbol. Add it to the vocabulary and write down the merge.
+    4. Repeat steps 2–3 until the vocabulary reaches the size you want.
+
+    The output is a **list of merges in the order they were learned**. That list is the tokenizer.
+
+    **Worked example.** A tiny corpus with word counts: `low` ×5, `lower` ×2, `newest` ×6, `widest` ×3.
+
+    <div class="table-wrap">
+
+    | Step | Top pair counts | Merge | Words after the merge |
+    |---|---|---|---|
+    | 1 | `e s` = 6 + 3 = 9, `s t` = 9, `w e` = 2 + 6 = 8, `l o` = 7 | `e`+`s` → `es` | `n e w es t`, `w i d es t` |
+    | 2 | `es t` = 9, `l o` = 7, `o w` = 7 | `es`+`t` → `est` | `n e w est`, `w i d est` |
+    | 3 | `l o` = 5 + 2 = 7, `o w` = 7, `n e` = 6 | `l`+`o` → `lo` | `lo w`, `lo w e r` |
+    | 4 | `lo w` = 7, `n e` = 6, `w est` = 6 | `lo`+`w` → `low` | `low`, `low e r` |
+
+    </div>
+
+    In step 1, `e s` and `s t` tie at 9. Real implementations need a fixed tie-break rule; here the pair seen first wins.
+
+    **Encoding** new text: split it into symbols, then apply the merges **in the learned order**. The word `lowest` was never in the corpus. It goes `l o w e s t` → `l o w es t` → `l o w est` → `lo w est` → `low est`. Two tokens, both known.
+
+    **Byte-level BPE.** Start from the 256 possible byte values instead of characters. Any text in any language, emoji included, is a sequence of bytes, so nothing is ever unknown. GPT-2 uses byte-level BPE with a vocabulary of 50,257. OpenAI's `cl100k_base` (GPT-3.5, GPT-4) has about 100k tokens, and `o200k_base` (GPT-4o) about 200k. Llama 3 uses a tiktoken-based tokenizer with 128,256 tokens.
+
+    **WordPiece** (BERT, vocabulary about 30,522) also merges pairs, but it does not pick the most frequent pair. It picks the pair that most increases the likelihood of the training data: roughly, a pair whose parts appear together much more often than you would expect by chance. Pieces inside a word get a `##` prefix: `playing` → `play`, `##ing`.
+
+    **SentencePiece** is a library that works on raw text, without splitting into words first. It treats the space as a normal symbol and writes it as `▁`, so `Hello world` → `▁Hello`, `▁world`, and decoding gives back the exact text. It supports BPE (Llama 2: 32,000 tokens, with byte fallback for unknown characters) and **Unigram** (T5 uses SentencePiece with about 32k tokens). Unigram works the other way round: start from a big vocabulary and remove the pieces that hurt the data likelihood least, until the target size is reached. At encoding time it picks the most likely split.
+  ru: |
+    **Byte Pair Encoding (BPE)** строит словарь по данным. Sennrich и соавторы (2016) принесли его в машинный перевод, и большинство токенизаторов LLM используют ту или иную его версию.
+
+    **Обучение:**
+
+    1. Разбейте каждое слово обучающего текста на отдельные символы. Это начальный словарь.
+    2. Посчитайте все пары соседних символов с весом — сколько раз встречается слово.
+    3. Склейте (merge) самую частую пару в новый символ. Добавьте его в словарь и запишите это слияние.
+    4. Повторяйте шаги 2–3, пока словарь не дорастёт до нужного размера.
+
+    Результат — **список слияний в том порядке, в котором они выучены**. Этот список и есть токенизатор.
+
+    **Пример.** Крошечный корпус с частотами слов: `low` ×5, `lower` ×2, `newest` ×6, `widest` ×3.
+
+    <div class="table-wrap">
+
+    | Шаг | Самые частые пары | Слияние | Слова после слияния |
+    |---|---|---|---|
+    | 1 | `e s` = 6 + 3 = 9, `s t` = 9, `w e` = 2 + 6 = 8, `l o` = 7 | `e`+`s` → `es` | `n e w es t`, `w i d es t` |
+    | 2 | `es t` = 9, `l o` = 7, `o w` = 7 | `es`+`t` → `est` | `n e w est`, `w i d est` |
+    | 3 | `l o` = 5 + 2 = 7, `o w` = 7, `n e` = 6 | `l`+`o` → `lo` | `lo w`, `lo w e r` |
+    | 4 | `lo w` = 7, `n e` = 6, `w est` = 6 | `lo`+`w` → `low` | `low`, `low e r` |
+
+    </div>
+
+    На шаге 1 у `e s` и `s t` поровну — по 9. Реальной реализации нужно жёсткое правило для ничьих; здесь побеждает пара, встреченная первой.
+
+    **Кодирование (encoding)** нового текста: разбейте его на символы и применяйте слияния **в выученном порядке**. Слова `lowest` в корпусе не было. Оно проходит путь `l o w e s t` → `l o w es t` → `l o w est` → `lo w est` → `low est`. Два токена, оба известные.
+
+    **Byte-level BPE.** Начинаем не с символов, а с 256 возможных значений байта. Любой текст на любом языке, включая эмодзи, — это последовательность байтов, поэтому неизвестных токенов не бывает. GPT-2 использует byte-level BPE со словарём 50 257. У OpenAI `cl100k_base` (GPT-3.5, GPT-4) около 100k токенов, а `o200k_base` (GPT-4o) — около 200k. Llama 3 использует токенизатор на основе tiktoken со 128 256 токенами.
+
+    **WordPiece** (BERT, словарь около 30 522) тоже склеивает пары, но выбирает не самую частую. Он берёт пару, которая сильнее всего повышает правдоподобие (likelihood) обучающих данных: грубо говоря, пару, части которой встречаются вместе намного чаще, чем случайно. Куски внутри слова получают префикс `##`: `playing` → `play`, `##ing`.
+
+    **SentencePiece** — библиотека, которая работает с сырым текстом и не делит его заранее на слова. Пробел для неё — обычный символ, она пишет его как `▁`: `Hello world` → `▁Hello`, `▁world`, и декодирование возвращает точно исходный текст. Она поддерживает BPE (Llama 2: 32 000 токенов, с запасным вариантом через байты — byte fallback) и **Unigram** (T5 использует SentencePiece примерно с 32k токенами). Unigram идёт в обратную сторону: начинает с большого словаря и выкидывает куски, без которых правдоподобие данных падает меньше всего, пока не дойдёт до нужного размера. При кодировании он выбирает самое вероятное разбиение.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    BPE training and encoding in pure Python. It works on whole words, so merges never cross a word boundary.
+
+    ```python
+    from collections import Counter
+
+    def merge(syms, pair):
+        out, i = [], 0
+        while i < len(syms):
+            if syms[i:i + 2] == pair:
+                out.append(syms[i] + syms[i + 1]); i += 2
+            else:
+                out.append(syms[i]); i += 1
+        return tuple(out)
+
+    def train_bpe(word_counts, num_merges):
+        words = {tuple(w): c for w, c in word_counts.items()}   # "low" -> ('l','o','w')
+        merges = []
+        for _ in range(num_merges):
+            pairs = Counter()
+            for syms, c in words.items():
+                for a, b in zip(syms, syms[1:]):
+                    pairs[a, b] += c                             # count neighbouring pairs
+            if not pairs:
+                break
+            best = max(pairs, key=pairs.get)                     # most frequent pair
+            merges.append(best)
+            words = {merge(syms, best): c for syms, c in words.items()}
+        return merges
+
+    def encode(word, merges):
+        syms = tuple(word)
+        for pair in merges:                                      # same order as training
+            syms = merge(syms, pair)
+        return list(syms)
+
+    merges = train_bpe({"low": 5, "lower": 2, "newest": 6, "widest": 3}, 4)
+    print(merges)                    # [('e','s'), ('es','t'), ('l','o'), ('lo','w')]
+    print(encode("lowest", merges))  # ['low', 'est']
+    ```
+
+    Three things to notice:
+
+    - `encode` loops over the merges in training order. It does not search for the longest known piece.
+    - This encoder is slow: one pass per merge. Real tokenizers pick, at each step, the pair present in the text with the earliest merge rank. The result is the same.
+    - Real tokenizers work on bytes and first split text with a regular expression (words, numbers, punctuation). That is why merges never glue a word to the space or punctuation after it.
+  ru: |
+    Обучение и кодирование BPE на чистом Python. Код работает по целым словам, поэтому слияния никогда не переходят границу слова.
+
+    ```python
+    from collections import Counter
+
+    def merge(syms, pair):
+        out, i = [], 0
+        while i < len(syms):
+            if syms[i:i + 2] == pair:
+                out.append(syms[i] + syms[i + 1]); i += 2
+            else:
+                out.append(syms[i]); i += 1
+        return tuple(out)
+
+    def train_bpe(word_counts, num_merges):
+        words = {tuple(w): c for w, c in word_counts.items()}   # "low" -> ('l','o','w')
+        merges = []
+        for _ in range(num_merges):
+            pairs = Counter()
+            for syms, c in words.items():
+                for a, b in zip(syms, syms[1:]):
+                    pairs[a, b] += c                             # считаем соседние пары
+            if not pairs:
+                break
+            best = max(pairs, key=pairs.get)                     # самая частая пара
+            merges.append(best)
+            words = {merge(syms, best): c for syms, c in words.items()}
+        return merges
+
+    def encode(word, merges):
+        syms = tuple(word)
+        for pair in merges:                                      # тот же порядок, что при обучении
+            syms = merge(syms, pair)
+        return list(syms)
+
+    merges = train_bpe({"low": 5, "lower": 2, "newest": 6, "widest": 3}, 4)
+    print(merges)                    # [('e','s'), ('es','t'), ('l','o'), ('lo','w')]
+    print(encode("lowest", merges))  # ['low', 'est']
+    ```
+
+    На что обратить внимание:
+
+    - `encode` проходит по слияниям в порядке обучения. Он не ищет самый длинный известный кусок.
+    - Этот кодировщик медленный: один проход на каждое слияние. Реальные токенизаторы на каждом шаге берут ту пару из текста, у которой самый ранний номер слияния. Результат тот же.
+    - Реальные токенизаторы работают с байтами и сначала делят текст регулярным выражением (слова, числа, пунктуация). Поэтому слияния не склеивают слово с пробелом или знаком препинания после него.
+
+h.vocab: { en: "Vocabulary size and what it costs", ru: "Размер словаря и его цена" }
+vocab.intro:
+  en: |
+    The vocabulary size $V$ is a design choice with a price on both sides. A bigger vocabulary makes sequences shorter, but adds parameters and makes the output layer slower.
+  ru: |
+    Размер словаря $V$ — это проектное решение, и платить приходится с обеих сторон. Больший словарь делает последовательности короче, но добавляет параметры и замедляет выходной слой.
+vocab.teaser: { en: "parameter arithmetic, cost per language, numbers and code", ru: "арифметика параметров, цена разных языков, числа и код" }
+vocab.body:
+  en: |
+    This matters because the vocabulary decides how many tokens you pay for, how much text fits into the context, and how many parameters sit outside the transformer blocks.
+
+    **Parameters.** The input embedding is a $V \times d$ matrix: one row of length $d$ (the model width) per token. The output layer that turns the last hidden state into logits is another $d \times V$ matrix. If the two are separate (*untied*), together they hold:
+
+    $$
+    P_\text{vocab} = 2 \times V \times d
+    $$
+
+    In words: two matrices, each with one row of $d$ numbers per vocabulary entry.
+
+    - $V$ = 128,256, $d$ = 4,096: 2 × 128,256 × 4,096 = 1,050,673,152 ≈ **1.05B parameters**, about 2.1 GB in bf16.
+    - $V$ = 32,000, same $d$: 2 × 32,000 × 4,096 = 262,144,000 ≈ **0.26B**.
+
+    For an 8B-class model, going from 32k to 128k tokens adds roughly 0.8B parameters. For a 1B model the same change is a big share of all parameters, which is one reason small models often *tie* the two matrices (use one for both).
+
+    **Compute.** The output layer does $d \times V$ multiply-adds for every token, and the softmax runs over all $V$ entries. With a large vocabulary this layer becomes a visible part of each decode step and of training memory (the logits tensor is batch × sequence × $V$).
+
+    **Sequence length.** The payoff: a bigger vocabulary packs more text into each token. Fewer tokens means less attention cost, a smaller [KV cache](../kv-cache/), more text in the same context window, and fewer decode steps for the same answer.
+
+    **Cost per language.** A tokenizer trained mostly on English text has few merges for other languages. The same sentence in Russian, Hindi or Thai can take noticeably more tokens, roughly 1.5–3× in some tokenizers and worse for rare scripts. That user pays more per sentence, gets less text into the context, and waits longer for the answer. Larger multilingual vocabularies (like the move from `cl100k_base` to `o200k_base`) aim to reduce this gap.
+
+    **Numbers.** How digits are split changes arithmetic. If `1234` is one token and `1235` is two tokens `12`, `35`, the model sees no consistent digit positions. Some tokenizers split numbers into single digits; others group up to three digits. Neither is free: single digits make sequences longer.
+
+    **Whitespace and code.** Code has many spaces and tabs. A tokenizer without merges for runs of spaces spends one token per space of indentation. Tokenizers trained with code in the mix have tokens for common indentation runs, which makes code much cheaper.
+  ru: |
+    Это важно, потому что словарь решает, за сколько токенов вы платите, сколько текста влезает в контекст и сколько параметров лежит вне блоков трансформера.
+
+    **Параметры.** Входной embedding — это матрица $V \times d$: по одной строке длины $d$ (ширина модели) на каждый токен. Выходной слой, который превращает последнее скрытое состояние в логиты, — ещё одна матрица $d \times V$. Если они раздельные (*untied*), вместе в них:
+
+    $$
+    P_\text{vocab} = 2 \times V \times d
+    $$
+
+    Словами: две матрицы, в каждой по строке из $d$ чисел на каждый токен словаря.
+
+    - $V$ = 128 256, $d$ = 4 096: 2 × 128 256 × 4 096 = 1 050 673 152 ≈ **1,05B параметров**, около 2,1 GB в bf16.
+    - $V$ = 32 000, то же $d$: 2 × 32 000 × 4 096 = 262 144 000 ≈ **0,26B**.
+
+    Для модели класса 8B переход с 32k на 128k токенов добавляет примерно 0,8B параметров. Для модели на 1B то же изменение — большая доля всех параметров. Это одна из причин, почему маленькие модели часто *связывают* (tie) две матрицы — используют одну для обеих ролей.
+
+    **Вычисления.** Выходной слой делает $d \times V$ умножений-сложений на каждый токен, а softmax считается по всем $V$ элементам. При большом словаре этот слой становится заметной частью каждого шага decode и памяти при обучении (тензор логитов — batch × длина × $V$).
+
+    **Длина последовательности.** Выигрыш: больший словарь упаковывает в токен больше текста. Меньше токенов — дешевле attention, меньше [KV cache](../kv-cache/), больше текста в том же окне контекста и меньше шагов decode для того же ответа.
+
+    **Цена для разных языков.** У токенизатора, обученного в основном на английском, мало слияний для других языков. То же предложение на русском, хинди или тайском может занять заметно больше токенов — в некоторых токенизаторах примерно в 1,5–3 раза, а для редких алфавитов ещё больше. Такой пользователь платит больше за предложение, помещает меньше текста в контекст и дольше ждёт ответ. Большие многоязычные словари (как переход с `cl100k_base` на `o200k_base`) пытаются сократить этот разрыв.
+
+    **Числа.** То, как режутся цифры, влияет на арифметику. Если `1234` — один токен, а `1235` — два токена `12` и `35`, модель не видит устойчивых позиций разрядов. Одни токенизаторы режут числа на отдельные цифры, другие группируют до трёх цифр. Бесплатных вариантов нет: отдельные цифры удлиняют последовательность.
+
+    **Пробелы и код.** В коде много пробелов и табов. Токенизатор без слияний для серий пробелов тратит по токену на каждый пробел отступа. Токенизаторы, обученные с кодом в данных, имеют токены для частых отступов, и код становится намного дешевле.
+
+h.bugs: { en: "Bugs that come from the tokenizer", ru: "Баги, которые приносит токенизатор" }
+bugs.teaser: { en: "special tokens, chat templates, mismatched tokenizers and glitch tokens", ru: "special tokens, чат-шаблоны, не тот токенизатор и glitch tokens" }
+bugs.body:
+  en: |
+    Tokenizer bugs rarely crash. The model just gets worse, and the cause is hard to see because the text looks fine.
+
+    - **Special tokens.** Tokens like `<|begin_of_text|>`, `<|eot_id|>`, `[CLS]` or `</s>` mark structure: start, end of turn, padding. If the end-of-sequence token is missing during fine-tuning, the model never learns to stop. If user text that contains the string `<|eot_id|>` is turned into the special token, a user can fake a turn boundary (a prompt-injection risk). Encode user text with special tokens disabled.
+    - **Chat templates.** An instruct model was trained with an exact format: role markers, newlines, special tokens. A small difference (a missing newline, a wrong role name, a double BOS token) can noticeably hurt quality. Use the template shipped with the model (in Hugging Face, `tokenizer.apply_chat_template`).
+    - **Tokenizer–model mismatch.** Token ids are just row numbers in the embedding matrix. With the wrong tokenizer, id 1,000 means one word to the tokenizer and another to the model. The output is fluent nonsense or garbage, with no error. This happens after swapping a base model, after adding tokens, or when serving code loads the tokenizer from a different path than the weights.
+    - **Boundaries and spaces.** `"Hello"` and `" Hello"` are usually different tokens. Prompt endings with a trailing space can push the model to an unusual token. Concatenating token lists is not the same as concatenating strings and then encoding.
+    - **Glitch tokens.** Some tokens are in the vocabulary but almost never appeared in the model's training data, so their embeddings are barely trained. The best-known example is `SolidGoldMagikarp`, a single token in the GPT-2/GPT-3 tokenizer: early models could not repeat it and answered strangely. The cause: the tokenizer and the model were trained on different data. Check for tokens with unusually small embedding norms.
+  ru: |
+    Баги токенизатора редко роняют программу. Модель просто становится хуже, а причину трудно заметить, потому что текст выглядит нормально.
+
+    - **Специальные токены (special tokens).** Токены вроде `<|begin_of_text|>`, `<|eot_id|>`, `[CLS]` или `</s>` размечают структуру: начало, конец реплики, padding. Если при fine-tuning нет токена конца последовательности, модель не научится останавливаться. Если текст пользователя со строкой `<|eot_id|>` превратится в специальный токен, пользователь сможет подделать границу реплики (риск prompt injection). Кодируйте текст пользователя с выключенными специальными токенами.
+    - **Чат-шаблоны (chat templates).** Instruct-модель обучали на точном формате: метки ролей, переводы строк, специальные токены. Маленькое отличие (нет перевода строки, не то имя роли, двойной BOS) может заметно ухудшить качество. Используйте шаблон, который идёт с моделью (в Hugging Face — `tokenizer.apply_chat_template`).
+    - **Токенизатор не от той модели.** Id токена — это просто номер строки в матрице embedding. С чужим токенизатором id 1 000 для токенизатора значит одно слово, а для модели — другое. На выходе гладкая бессмыслица или мусор, и никакой ошибки. Такое бывает после смены базовой модели, после добавления токенов или когда сервер грузит токенизатор не из той папки, что веса.
+    - **Границы и пробелы.** `"Hello"` и `" Hello"` обычно разные токены. Промпт с пробелом в конце может толкнуть модель к необычному токену. Склеить списки токенов — не то же самое, что склеить строки и потом закодировать.
+    - **Glitch tokens.** Некоторые токены есть в словаре, но почти не встречались в данных обучения модели, поэтому их embeddings почти не обучены. Самый известный пример — `SolidGoldMagikarp`, один токен в токенизаторе GPT-2/GPT-3: ранние модели не могли его повторить и отвечали странно. Причина — токенизатор и модель обучали на разных данных. Ищите токены с необычно маленькой нормой embedding.
+
+h.domain: { en: "Choosing and changing a tokenizer", ru: "Выбор и замена токенизатора" }
+domain.teaser: { en: "extending a tokenizer for a new language or domain, and what it really costs", ru: "как расширить токенизатор под новый язык или домен и сколько это реально стоит" }
+domain.body:
+  en: |
+    This matters because the tokenizer is fixed once pretraining starts. Every later decision about languages, domains and cost has to live with it, or pay to change it.
+
+    **Extending an existing tokenizer** for a new language or domain (medical terms, a programming language, a script the model rarely saw):
+
+    1. Train a tokenizer on your domain data and pick new tokens that are frequent there and missing from the old vocabulary.
+    2. Add them, then resize the embedding and output matrices to the new $V$.
+    3. Initialise each new row as the **mean of the embeddings of the sub-tokens** the old tokenizer used for that string. Random rows start far from anything the model knows, and early training is unstable.
+    4. **Continue training** on domain text. New rows mean nothing until the model has seen them in context. Often you train the embeddings first, then the whole model.
+
+    The gain: fewer tokens per document, so lower cost, more context and faster generation in that domain. The risk: you can hurt the old languages if the data mix shifts too far, so keep some original-style data in the mix.
+
+    **Replacing the tokenizer** entirely is much more expensive. All token ids change, so the embedding and output matrices no longer match, and the learned behaviour is tied to the old pieces. In practice this means a large amount of continued pretraining, close to training a new model. Teams usually decide on the tokenizer before pretraining and keep it across model versions.
+
+    **Tokenizer-free models** are an open research direction. They read raw bytes, so there is nothing to choose or extend. ByT5 is a known example of a byte-level model. The cost is much longer sequences, so they need architecture changes to stay efficient.
+  ru: |
+    Это важно, потому что токенизатор фиксируется в момент начала предобучения. Все дальнейшие решения о языках, доменах и стоимости живут с ним — или платят за его замену.
+
+    **Расширение существующего токенизатора** под новый язык или домен (медицинские термины, язык программирования, алфавит, который модель почти не видела):
+
+    1. Обучите токенизатор на данных домена и отберите новые токены, которые там частые и которых нет в старом словаре.
+    2. Добавьте их и увеличьте матрицы embedding и выходного слоя до нового $V$.
+    3. Инициализируйте каждую новую строку как **среднее embeddings тех кусков**, на которые старый токенизатор резал эту строку. Случайные строки далеки от всего, что модель знает, и начало обучения идёт нестабильно.
+    4. **Продолжите обучение** на текстах домена. Новые строки ничего не значат, пока модель не увидит их в контексте. Часто сначала обучают только embeddings, потом всю модель.
+
+    Выигрыш: меньше токенов на документ, значит дешевле, больше контекста и быстрее генерация в этом домене. Риск: можно испортить старые языки, если смесь данных сильно сдвинется, поэтому оставляйте в смеси часть исходных данных.
+
+    **Полная замена токенизатора** намного дороже. Меняются все id токенов, матрицы embedding и выходного слоя перестают подходить, а выученное поведение привязано к старым кускам. На практике это большой объём дообучения, близкий к обучению новой модели. Обычно команда выбирает токенизатор до предобучения и сохраняет его между версиями модели.
+
+    **Модели без токенизатора (tokenizer-free)** — открытое направление исследований. Они читают сырые байты, так что выбирать и расширять нечего. Известный пример byte-level модели — ByT5. Цена — намного более длинные последовательности, поэтому таким моделям нужны изменения архитектуры, чтобы оставаться эффективными.
+eval.teaser: { en: "how to compare tokenizers on your own data", ru: "как сравнить токенизаторы на своих данных" }
+eval.body:
+  en: |
+    Do not trust a tokenizer's reputation. Measure it on the text your product will actually see.
+
+    **Compression** is the main number: how much text one token carries.
+
+    $$
+    \text{bytes per token} = \frac{\text{UTF-8 bytes of the text}}{\text{number of tokens}}
+    $$
+
+    Higher is better: fewer tokens for the same text. Characters per token works too, but bytes are fairer across languages, because one character can be 1 to 4 bytes in UTF-8.
+
+    How to run the comparison:
+
+    - Take a sample per language and per content type (chat, code, documents, numbers, tables).
+    - Compute bytes per token for each candidate tokenizer on each slice. Look at the worst slice, not only the average.
+    - Turn it into money and context: tokens per typical request × price per token, and how many typical documents fit in the window.
+    - Check round-trip: `decode(encode(text)) == text` on odd inputs (emoji, mixed scripts, unusual whitespace).
+
+    Compression is not quality. A tokenizer can compress well and still split numbers badly. When you can, confirm the choice with small models trained with each tokenizer and compare them on downstream tasks.
+  ru: |
+    Не верьте репутации токенизатора. Измерьте его на тех текстах, которые реально увидит ваш продукт.
+
+    **Степень сжатия (compression)** — главное число: сколько текста несёт один токен.
+
+    $$
+    \text{bytes per token} = \frac{\text{UTF-8 bytes of the text}}{\text{number of tokens}}
+    $$
+
+    Чем больше, тем лучше: меньше токенов на тот же текст. Можно считать и символы на токен, но байты честнее для разных языков: один символ в UTF-8 занимает от 1 до 4 байт.
+
+    Как сравнивать:
+
+    - Возьмите выборку по каждому языку и типу контента (чат, код, документы, числа, таблицы).
+    - Посчитайте байты на токен для каждого токенизатора-кандидата на каждом срезе. Смотрите на худший срез, а не только на среднее.
+    - Переведите это в деньги и контекст: токены на типичный запрос × цена токена, и сколько типичных документов влезает в окно.
+    - Проверьте обратимость: `decode(encode(text)) == text` на странных входах (эмодзи, смесь алфавитов, необычные пробелы).
+
+    Сжатие — это не качество. Токенизатор может хорошо сжимать и при этом плохо резать числа. Когда есть возможность, подтвердите выбор маленькими моделями, обученными с каждым токенизатором, и сравните их на целевых задачах.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "One token is one word." A token is a piece of text from the vocabulary. In English it is about 0.75 words on average, and a rare word can take many tokens.
+    - "To estimate cost, count words." Price and context limits are in tokens. Run the real tokenizer, especially for non-English text and code, which can take many more tokens per word.
+    - "BPE encoding takes the longest known piece first." BPE applies the learned merges in training order. Greedy longest match is a different algorithm and can give a different split.
+    - "A bigger vocabulary is free." Each extra token adds a row to the embedding and to the output matrix (2 × d parameters when untied) and makes the output softmax larger.
+    - "Any tokenizer works with any model." Token ids are row numbers in the model's embedding matrix. The tokenizer must be the exact one the model was trained with, special tokens and chat template included.
+    - "The limit is 8,000 tokens, so 8,000 characters fit." Characters and tokens are different units. In English 8,000 tokens is roughly 32,000 characters; in other languages it can be far fewer.
+    - "Byte-level BPE has no unknown tokens, so every token is well trained." Tokens that were rare in the model's training data can have almost untrained embeddings (glitch tokens).
+  ru: |
+    - «Один токен — это одно слово». Токен — кусок текста из словаря. В английском это в среднем около 0,75 слова, а редкое слово может занять много токенов.
+    - «Чтобы оценить стоимость, посчитаем слова». Цена и лимит контекста считаются в токенах. Запустите настоящий токенизатор, особенно для неанглийского текста и кода: там на слово может уходить намного больше токенов.
+    - «BPE при кодировании берёт самый длинный известный кусок». BPE применяет выученные слияния в порядке обучения. Жадный поиск самого длинного совпадения (greedy longest match) — другой алгоритм, и он может дать другое разбиение.
+    - «Больший словарь — это бесплатно». Каждый новый токен добавляет строку в embedding и в выходную матрицу (2 × d параметров, если они раздельные) и увеличивает выходной softmax.
+    - «Любой токенизатор подойдёт к любой модели». Id токенов — номера строк в матрице embedding модели. Токенизатор должен быть ровно тот, с которым модель обучали, вместе со специальными токенами и чат-шаблоном.
+    - «Лимит 8 000 токенов, значит влезет 8 000 символов». Символы и токены — разные единицы. В английском 8 000 токенов — это примерно 32 000 символов, а в других языках может быть намного меньше.
+    - «У byte-level BPE нет неизвестных токенов, значит все токены хорошо обучены». Токены, редкие в данных обучения модели, могут иметь почти необученные embeddings (glitch tokens).
