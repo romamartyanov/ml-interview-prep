@@ -8,6 +8,7 @@ This is the required process for every new topic (concept page, system-design ca
 - Set the topic's **level** (Mid, Senior or Lead). A topic does not have to start at Mid: hard topics that matter only for Senior or Lead roles are written in full and clearly marked with their level. Such a page may skip the basics and link to the pages that cover them; its questions start at its level.
   - Concept pages have no page-level `level` field yet (only Senior/Lead depth-gated blocks and per-question levels). Before the first Senior- or Lead-only page, add one to the concept schema in `src/content.config.ts` and show it as a badge on the page and in the menu; until then, state the level in the page's opening text.
 - Ask the owner only when a choice is really theirs (for example, which topics come next).
+- **Quality over speed (owner's rule, 2026-12-30).** The owner prepares for real interviews with these pages. Never give writers or fact-checkers tight time limits, and never publish a topic whose fact-check relied on memory instead of sources. If time runs out, keep the work merged locally and publish after a proper fact-check.
 
 ## 2. Write (one agent per topic, in parallel)
 - One git worktree and branch per topic:
@@ -60,7 +61,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 | # | slug | track/order | q prefix | drill | status |
 |---|---|---|---|---|---|
 | 1 | optimizers | core/30 | opt- | optimizers-numpy | done (fact-checked 2026-12-17) |
-| 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | queued |
+| 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | merged 2026-12-30, sourced fact-check in progress |
 | 3 | object-detection | cv/25 | det- | anchors-numpy | queued |
 | 4 | distributed-training | llm/70 | dist- | (optional) | queued |
 | 5 | moe | llm/55 | moe- | moe-router-numpy | queued |

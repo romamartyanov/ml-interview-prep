@@ -18,7 +18,7 @@ You are an independent technical fact-checker for a private ML-engineer intervie
 - **Both languages:** the Russian text must say the same thing as the English. A correct English sentence with a wrong Russian one is an error.
 
 ## How
-- Claims about papers, models, libraries, defaults and hardware: verify with web sources. Load the web tools with ToolSearch (`select:WebSearch`; mode "standard" first) and read primary sources (arXiv papers, official docs) with WebFetch or the `web-fetch` agent.
+- Claims about papers, models, libraries, defaults and hardware: verify with web sources. **Memory is not a source:** a claim you could not open a primary source for goes in "unverifiable" (and is softened), not in "confirmed". Give a source URL for every fix and every confirmed risky claim. Load the web tools with ToolSearch (`select:WebSearch`; mode "standard" first) and read primary sources (arXiv papers, official docs) with WebFetch or the `web-fetch` agent.
 - Recompute every worked number (python/node one-liner) and check the arithmetic shown. Run `logic.ts` functions to confirm captions such as "at threshold 0.2 the two people merge".
 - Severity: **error** (wrong fact, number or formula; misleading advice), **imprecise** (true but could mislead in an interview, e.g. a missing condition or an absolute claim), **unverifiable** (cannot confirm; soften or remove).
 - Fix errors and imprecisions in both `en` and `ru`, in the existing plain style (`docs/STYLE.md`). Keep edits minimal and local. If a `logic.ts` formula is wrong, fix it and its test. Do not restructure pages, rename keys or rewrite correct text.
