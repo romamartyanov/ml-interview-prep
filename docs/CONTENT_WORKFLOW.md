@@ -50,6 +50,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-30 | object-detection | done (sourced): 3 errors (playground step 5 contradicted its own logic; RF-DETR licence split; ru ≠ en in det-task) + 8 imprecisions (AGPL network clause, ONNX vs TensorRT NMS outputs, RT-DETR exports deformable attention via grid_sample, SimOTA candidate region, mosaic origin, tiling overlap condition, INT8 and open-vocabulary practice claims softened) |
 | 2026-12-30 | classic-ml | done (sourced): 1 error (ridge was introduced for ill-conditioned X'X with correlated features, not for d > n) + 11 imprecisions (scikit-learn 1.10 deprecates LogisticRegression C for alpha = 1/C, SVC probability deprecated; Gauss–Markov wording; double descent in deep nets is Nakkiran et al.; prior-correction shift exact only asymptotically and only for the intercept; ECOA principal reasons; AUC-difference SE; two caption numbers matched to the seeded toy). Lead re-checked the scikit-learn deprecations against the official docs |
 | 2026-12-30 | gradient-boosting | done (sourced): 1 error (XGBoost's code computes the split gain without the paper's ½, so at γ = 1 the library does split — verified by running XGBoost 3.5.0) + 9 imprecisions (Extra-Trees: K random cut-points and no bootstrap by default; original AdaBoost weights; min_child_weight is a Hessian sum; 2^{k−1} − 1 partitions; CatBoost Plain is the CPU default; XGBoost gain importance is a per-split average; LightGBM num_leaves advice; Treelite compiler moved to TL2cgen; node-size estimate) + Russian plural wording fixed |
+| 2026-12-30 | llm-evaluation | done (sourced): 0 errors + 8 imprecisions (GPT-3 contamination n-gram is 8–13 by dataset; BT-recovery claim matched to 300-seed simulation; Zheng names four judge limits; RAGAS context precision is rank-aware; ~4,600 votes = 50% power, ~9,500 for 80%; Arena prompts ~77% English; significance vs power in the CI-gate answer; FastChat rating offset/anchor) |
 
 ## Resume here
 
@@ -60,7 +61,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 1 | object-detection | cv/25 | mid | det- | anchors-numpy | done (fact-checked and published 2026-12-30) |
 | 2 | classic-ml | core/5 | mid | cml- | linreg-logreg-numpy | done (fact-checked and published 2026-12-30) |
 | 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | done (fact-checked and published 2026-12-30) |
-| 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | merged, sourced fact-check in progress |
+| 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | done (fact-checked and published 2026-12-30) |
 | 4a | training-eval | core/46 | senior | teval- | (optional) | next (owner chose 2026-12-30: own page, right after llm-evaluation) |
 | 5 | debugging-training | core/45 | senior | dbg- | (optional) | queued |
 | 6 | distributed-training | llm/70 | senior | dist- | (optional) | queued |

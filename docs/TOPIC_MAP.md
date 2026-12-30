@@ -70,8 +70,8 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Model merging and continual learning | Weight averaging, task arithmetic, catastrophic forgetting, continued pretraining on new domains | Senior | New idea |
 | Quantization | Number formats, GPTQ/AWQ, fp8, what breaks | Senior | Published |
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
-| RAG evaluation | Retrieval recall@k and MRR, faithfulness, LLM-as-judge, test sets | Senior | Queued (#4, inside llm-evaluation) |
-| LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | Queued (#4, with RAG evaluation) |
+| RAG evaluation | Retrieval recall@k and MRR, faithfulness, LLM-as-judge, test sets | Senior | Part of a page (`llm-evaluation`) |
+| LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | Published (`llm-evaluation`, 2026-12-30) |
 | Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | Queued (#7) |
 | Safety and robustness | Hallucination, prompt injection, jailbreaks, guardrails, red-teaming | Senior | New idea |
 | Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | New idea |
