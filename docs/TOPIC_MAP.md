@@ -24,8 +24,8 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 
 | Topic | What it covers | Level | Status |
 | --- | --- | --- | --- |
-| Classic ML basics | Bias–variance, linear and logistic regression, regularisation (L1/L2), k-NN, SVM in one paragraph each | Mid | New idea |
-| Trees and gradient boosting | Decision trees, random forest, XGBoost/LightGBM, when boosting beats a neural net on tables | Mid | New idea |
+| Classic ML basics | Bias–variance, linear and logistic regression, regularisation (L1/L2), k-NN, SVM in one paragraph each | Mid | Queued (#2) |
+| Trees and gradient boosting | Decision trees, random forest, XGBoost/LightGBM, when boosting beats a neural net on tables | Mid | Queued (#3) |
 | Backprop | Computational graph, chain rule, gradient checkpointing | Mid | Published |
 | Normalization | BatchNorm, LayerNorm, RMSNorm, which axes, train vs eval | Mid | Published |
 | Optimizers | SGD, momentum, Adam/AdamW, LR schedules, warmup | Mid | Published |
@@ -36,7 +36,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | New idea |
 | Imbalanced and noisy data | Resampling, class weights, hard-negative mining, label noise, active learning | Senior | New idea |
 | Mixed precision and numerics | fp32/fp16/bf16/fp8 ranges, loss scaling, where NaNs come from | Senior | Part of a page |
-| Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | New idea |
+| Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | Queued (#5) |
 | Scaling laws | Kaplan vs Chinchilla, compute-optimal size vs data, when to stop scaling | Lead | Part of a page |
 | Training stability at scale | Loss spikes in large runs, QK-norm, z-loss, logit soft-capping, μP and hyperparameter transfer, rollback and restart policy | Lead | Part of a page |
 | New optimizers and low-precision training | Shampoo/SOAP, Muon, Lion vs AdamW; FP8 and MXFP4 training, what breaks and how it is checked | Lead | Published (`new-optimizers-fp8`, 2026-12-26) |
@@ -69,9 +69,9 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Model merging and continual learning | Weight averaging, task arithmetic, catastrophic forgetting, continued pretraining on new domains | Senior | New idea |
 | Quantization | Number formats, GPTQ/AWQ, fp8, what breaks | Senior | Published |
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
-| RAG evaluation | Retrieval recall@k and MRR, faithfulness, LLM-as-judge, test sets | Senior | Later |
-| LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | New idea |
-| Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | New idea |
+| RAG evaluation | Retrieval recall@k and MRR, faithfulness, LLM-as-judge, test sets | Senior | Queued (#4, inside llm-evaluation) |
+| LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | Queued (#4, with RAG evaluation) |
+| Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | Queued (#7) |
 | Safety and robustness | Hallucination, prompt injection, jailbreaks, guardrails, red-teaming | Senior | New idea |
 | Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | New idea |
 | Long context at scale | Context and sequence parallelism, ring attention, memory and cost for 1M-token contexts | Lead | New idea |
@@ -89,11 +89,11 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Topic | What it covers | Level | Status |
 | --- | --- | --- | --- |
 | Convolution and receptive field | Kernels, stride, padding, dilation, receptive field growth | Mid | Published |
-| CNN architectures | ResNet, depthwise separable convs, MobileNet, EfficientNet, ConvNeXt; CNN vs ViT trade-offs | Mid | New idea |
+| CNN architectures | ResNet, depthwise separable convs, MobileNet, EfficientNet, ConvNeXt; CNN vs ViT trade-offs | Mid | Queued (#10) |
 | ViT patching | Patches to tokens, position embeddings, CLS token | Mid | Published |
 | Data augmentation | Flips and crops, colour jitter, mixup, CutMix, mosaic, RandAugment, test-time augmentation | Mid | New idea |
 | IoU and NMS | IoU variants, NMS, Soft-NMS | Mid | Published |
-| Object detection | Two-stage, one-stage, anchors vs anchor-free, DETR | Mid | Queued |
+| Object detection | Two-stage, one-stage, anchors vs anchor-free, DETR | Mid | Queued (#1, writing 2026-12-30) |
 | Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM | Mid | Queued |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
 | Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |

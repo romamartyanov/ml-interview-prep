@@ -50,6 +50,24 @@ This is the required process for every new topic (concept page, system-design ca
 
 ## Resume here
 
+**Priority queue set 2026-12-30** (the owner asked me to pick the most important topics and write them one by one; this counts as the go-ahead for the "New idea" rows below). One writer at a time; each topic is fact-checked with sources and published before the next one is called done. The fact-check of topic N may run while topic N+1 is being written.
+
+| # | slug | track/order | level | q prefix | drill | status |
+|---|---|---|---|---|---|---|
+| 1 | object-detection | cv/25 | mid | det- | anchors-numpy | writing |
+| 2 | classic-ml | core/5 | mid | cml- | linreg-logreg-numpy | queued |
+| 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | queued |
+| 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | queued (includes RAG evaluation) |
+| 5 | debugging-training | core/45 | senior | dbg- | (optional) | queued |
+| 6 | distributed-training | llm/70 | senior | dist- | (optional) | queued |
+| 7 | agents | llm/90 | senior | agent- | (optional) | queued |
+| 8 | moe | llm/55 | senior | moe- | moe-router-numpy | queued |
+| 9 | vector-search | llm/80 | mid | vs- | ann-numpy | queued |
+| 10 | cnn-architectures | cv/15 | mid | cnn- | (optional) | queued |
+| 11 | segmentation | cv/35 | mid | seg- | (optional) | queued |
+
+**Vault index on the Mac:** this machine's vault is older than the one the committed `src/data/vault-index.json` (4,710 notes) was built from. Build here with `VAULT_DIR=/nonexistent npm run build` (the index script then keeps the committed file), and never commit an index rebuilt from this vault.
+
 `tokenization` (llm/5, Mid, `tok-`, `bpe-numpy`) and `loss-functions` (core/25, Mid, `loss-`, `losses-numpy`, from TOPIC_MAP Batch 5) were written and fact-checked on 2026-12-30. To save time, each topic was written by four parallel agents in one worktree (text, viz, questions, drill; each touching only its own files), then merged and fact-checked by a separate agent as usual. `contrastive-clip` (cv/40, Senior, `clip-`, `infonce-numpy`) followed the same day with a fully sourced fact-check; both earlier topics got a sourced re-check. Next: the rest of the Batch 4 queue (object-detection first), then Batch 5 from TOPIC_MAP.
 
 `new-optimizers-fp8` (core/35, Lead, q prefix `nopt-`, drill `muon-fp8-numpy`) and `metrics` (core/40, Mid, q prefix `met-`, drill `metrics-numpy`, owner asked for wider coverage: 18 questions, 3 labs) are fact-checked and published (2026-12-26). Next: the Batch 4 queue below (contrastive-clip).
