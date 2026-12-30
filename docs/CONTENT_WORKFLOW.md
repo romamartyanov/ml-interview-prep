@@ -58,7 +58,7 @@ This is the required process for every new topic (concept page, system-design ca
 |---|---|---|---|---|---|---|
 | 1 | object-detection | cv/25 | mid | det- | anchors-numpy | done (fact-checked and published 2026-12-30) |
 | 2 | classic-ml | core/5 | mid | cml- | linreg-logreg-numpy | done (fact-checked and published 2026-12-30) |
-| 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | queued |
+| 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | writing (`concept/gradient-boosting`); owner: stop before the fact-check (usage limit) |
 | 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | queued (includes RAG evaluation) |
 | 5 | debugging-training | core/45 | senior | dbg- | (optional) | queued |
 | 6 | distributed-training | llm/70 | senior | dist- | (optional) | queued |
