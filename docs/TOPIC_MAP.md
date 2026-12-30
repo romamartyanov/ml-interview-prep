@@ -72,7 +72,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
 | RAG evaluation | Retrieval recall@k and MRR, faithfulness, LLM-as-judge, test sets | Senior | Part of a page (`llm-evaluation`) |
 | LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | Published (`llm-evaluation`, 2026-12-30) |
-| Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | Queued (#7) |
+| Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | Published |
 | Safety and robustness | Hallucination, prompt injection, jailbreaks, guardrails, red-teaming | Senior | New idea |
 | Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | New idea |
 | Long context at scale | Context and sequence parallelism, ring attention, memory and cost for 1M-token contexts | Lead | New idea |
