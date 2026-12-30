@@ -51,6 +51,8 @@ export const VIZ = [
   "BpeMerges",
   "LossCurves",
   "ClipSimilarity",
+  "AnchorMatching",
+  "DetrMatching",
 ] as const;
 
 export type Block =

@@ -1,0 +1,1042 @@
+# Text of the object detection page. Page structure: src/content/concepts/cv/object-detection.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Object detection", ru: "Детекция объектов" }
+summary:
+  en: "How a detector finds every object in an image: two-stage and one-stage detectors, anchors and how they are matched to objects, box encoding, feature pyramids, anchor-free heads and DETR. Also: label assignment, class imbalance, small objects, export and deployment, silent bugs, choosing a detector and planning data and evaluation."
+  ru: "Как детектор находит все объекты на картинке: двухстадийные и одностадийные детекторы, anchors и их сопоставление с объектами, кодирование боксов, пирамиды признаков, детекторы без anchors и DETR. А ещё: назначение меток, дисбаланс классов, маленькие объекты, экспорт и деплой, тихие баги, выбор детектора и план данных и оценки."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A classifier answers "what is in this image?". A **detector** answers "what is where?". For every object it returns a **box**, a **class** and a **score** (how confident the model is). After post-processing, the output is a list like this:
+
+    ```
+    [x1, y1, x2, y2, class, score]
+    [ 24, 150, 152, 210, "car",    0.94]
+    [182,  72, 222, 172, "person", 0.88]
+    ```
+
+    The list can have any length, including zero. Inside the model there are thousands of candidate boxes; post-processing keeps the good ones.
+
+    Detection is harder than classification for five reasons:
+
+    1. **Unknown count.** The image may hold 0 objects or 50.
+    2. **Very different sizes.** A bird of 10 pixels and a bus that fills the frame must be found by the same network.
+    3. **Location.** The model must also predict four numbers per object, and small errors matter.
+    4. **Imbalance.** Almost every candidate place is background. Only a few contain objects.
+    5. **Matching.** During training you must decide which prediction learns which object. Most of this page is about that question.
+
+    An everyday example. You take stock in a warehouse. You must list every item and say where it is. You do not know how many items there are, some are tiny, and you must not count one box twice.
+
+    Three families of detectors answer the matching question in different ways:
+
+    - **Two-stage** (Faster R-CNN): first propose regions that may hold an object, then classify and refine each one.
+    - **One-stage** (SSD, YOLO, RetinaNet, FCOS): predict a class and a box at every location of a feature map in one pass. With or without *anchors* (fixed reference boxes).
+    - **Set prediction** (DETR): predict a fixed set of boxes and match them to the objects one-to-one.
+
+    Two tools appear everywhere below. **IoU** measures how much two boxes overlap, from 0 to 1. **NMS** removes duplicate boxes: it keeps the box with the highest score and removes boxes that overlap it more than a threshold. Both are explained on [IoU and NMS](../iou-nms/); **mAP**, the standard detection metric, is on [metrics](../../core/metrics/).
+  ru: |
+    Классификатор отвечает на вопрос «что на картинке?». **Детектор** отвечает на вопрос «что и где?». Для каждого объекта он выдаёт **бокс** (bounding box), **класс** и **score** — насколько модель уверена. После постпроцессинга выход — это список такого вида:
+
+    ```
+    [x1, y1, x2, y2, class, score]
+    [ 24, 150, 152, 210, "car",    0.94]
+    [182,  72, 222, 172, "person", 0.88]
+    ```
+
+    Длина списка любая, в том числе ноль. Внутри модели тысячи боксов-кандидатов, а постпроцессинг оставляет хорошие.
+
+    Детекция труднее классификации по пяти причинам:
+
+    1. **Неизвестное количество.** На картинке может быть 0 объектов или 50.
+    2. **Очень разные размеры.** Птицу в 10 пикселей и автобус на весь кадр должна найти одна и та же сеть.
+    3. **Положение.** Модель должна ещё и предсказать четыре числа на объект, и маленькие ошибки важны.
+    4. **Дисбаланс.** Почти каждое место-кандидат — это фон. Объекты есть лишь в немногих.
+    5. **Сопоставление (matching).** При обучении надо решить, какое предсказание учит какой объект. Большая часть этой страницы — про этот вопрос.
+
+    Пример из жизни. Вы проводите инвентаризацию на складе. Нужно перечислить каждый товар и сказать, где он лежит. Вы не знаете, сколько всего товаров, некоторые совсем маленькие, и одну коробку нельзя посчитать дважды.
+
+    Три семейства детекторов отвечают на вопрос сопоставления по-разному:
+
+    - **Двухстадийные (two-stage)**, например Faster R-CNN: сначала предложить области, где может быть объект, потом классифицировать и уточнить каждую.
+    - **Одностадийные (one-stage)**: SSD, YOLO, RetinaNet, FCOS. Класс и бокс предсказываются в каждой точке карты признаков за один проход. С *anchors* (фиксированными опорными боксами) или без них.
+    - **Предсказание множества (set prediction)**, DETR: предсказать фиксированный набор боксов и сопоставить их с объектами один-к-одному.
+
+    Ниже везде встречаются два инструмента. **IoU** измеряет, насколько два бокса перекрываются, от 0 до 1. **NMS** убирает боксы-дубли: оставляет бокс с наибольшим score и удаляет боксы, которые перекрывают его сильнее порога. Оба подробно разобраны на странице [IoU и NMS](../iou-nms/); **mAP**, стандартная метрика детекции, — на странице [метрик](../../core/metrics/).
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.body:
+  en: |
+    Below is a toy image with a car, a person and a small ball. Anchors sit on a grid. Each one is labelled positive, negative or ignored by its best IoU with an object. Try this:
+
+    1. Start with the defaults (stride 32, three sizes, three ratios, RetinaNet thresholds). The car and the person get a positive anchor each. The ball gets one only through the ★ rule.
+    2. Turn the ★ rule off. Now the ball has **no** positive, so nothing in the loss teaches the model to find it.
+    3. Turn the rule back on and add size 16. The ball now gets a real positive.
+    4. Switch to the Faster R-CNN RPN thresholds (0.7 / 0.3). Fewer anchors pass on their own, and more are ignored.
+    5. Switch to stride 16. There are 4× more anchors, and the car and the person get several positives each.
+    6. Click a cell, pick a green anchor and read its box target: four numbers, worked out step by step.
+  ru: |
+    Ниже игрушечная картинка: машина, человек и маленький мяч. Anchors стоят на сетке. Каждый получает метку «позитив», «негатив» или «игнор» по своему лучшему IoU с объектом. Попробуйте:
+
+    1. Начните с настроек по умолчанию (stride 32, три размера, три пропорции, пороги RetinaNet). У машины и у человека по одному позитивному anchor. Мяч получает его только благодаря правилу ★.
+    2. Выключите правило ★. Теперь у мяча **нет** позитивов, и ничто в лоссе не учит модель его находить.
+    3. Включите правило обратно и добавьте размер 16. Теперь у мяча есть настоящий позитив.
+    4. Переключитесь на пороги RPN из Faster R-CNN (0.7 / 0.3). Сами по себе порог проходят меньше anchors, и больше становится игнорируемых.
+    5. Поставьте stride 16. Anchors в 4 раза больше, а у машины и человека теперь по несколько позитивов.
+    6. Кликните клетку, выберите зелёный anchor и посмотрите на его цель для бокса: четыре числа, посчитанные по шагам.
+
+h.families: { en: "Two-stage and one-stage detectors", ru: "Двухстадийные и одностадийные детекторы" }
+families.body:
+  en: |
+    **Two-stage: the R-CNN family.** Each version removed the slowest part of the one before.
+
+    - **R-CNN** (Girshick et al., 2014). A classic algorithm (*selective search*) proposes about 2,000 regions. Each region is cropped, resized and passed through a CNN on its own. Then per-class SVMs classify it. It works, but running the CNN 2,000 times per image is very slow.
+    - **Fast R-CNN** (Girshick, 2015). Run the CNN **once** on the whole image. For each proposal, **RoI pooling** cuts its piece out of the feature map and turns it into a fixed 7 × 7 grid. One head then classifies the region and refines its box. Selective search, which still runs on the CPU, is now the slowest part.
+    - **Faster R-CNN** (Ren et al., 2015). A small **Region Proposal Network** (RPN) on the same feature map proposes the regions. Now the whole detector is one network, at about 5 frames per second with VGG-16 in the paper.
+
+    How Faster R-CNN works today:
+
+    1. **Stage 1, the RPN.** For every anchor, predict "object or not" and four box corrections. Decode, run NMS and keep the top proposals (torchvision keeps 1,000 at test time).
+    2. **Stage 2, the head.** **RoI Align** (from Mask R-CNN, He et al., 2017) cuts a 7 × 7 feature patch for each proposal. A small head predicts one of K + 1 classes (K classes plus "background") and a refined box for each class.
+
+    **RoI pooling vs RoI Align.** RoI pooling rounds the proposal to the feature grid, then rounds again when it splits the region into 7 × 7 bins. At stride 16, one feature cell is 16 pixels. Rounding to the nearest cell alone can shift the crop by up to 8 pixels, which is a lot for a 40-pixel object. RoI Align does no rounding. It samples the feature map at exact points with bilinear interpolation. This matters most for masks and small objects.
+
+    **One-stage.** Skip the proposals. Predict a class and a box at every location of the feature map, in one pass.
+
+    - **YOLO** (Redmon et al., 2016): a 7 × 7 grid. Each cell predicts 2 boxes and class probabilities, so for 20 classes the output is 7 × 7 × 30. It ran at 45 frames per second.
+    - **SSD** (Liu et al., 2016): anchors ("default boxes") on six feature maps of different resolution. SSD300 has 8,732 of them.
+    - **RetinaNet** (Lin et al., 2017): a feature pyramid, 9 anchors per location and the **focal loss**. It was the first one-stage detector to beat the accuracy of the two-stage detectors of its time.
+
+    <div class="table-wrap">
+
+    | | Two-stage (Faster R-CNN) | One-stage (SSD, YOLO, RetinaNet, FCOS) |
+    |---|---|---|
+    | Passes | proposals, then a head per region | one dense pass |
+    | Imbalance | handled by the RPN and by sampling regions | must be handled in the loss (focal loss) or the assignment |
+    | Speed | slower; the cost grows with the number of proposals | faster and steady |
+    | Strengths | strong, well-understood baseline; easy to add masks (Mask R-CNN) | real-time use, simple export |
+
+    </div>
+
+    Today the line is blurred. Real-time systems mostly use one-stage detectors (the YOLO family) or real-time DETRs. Faster and Mask R-CNN remain a common baseline.
+  ru: |
+    **Двухстадийные: семейство R-CNN.** Каждая версия убирала самую медленную часть предыдущей.
+
+    - **R-CNN** (Girshick et al., 2014). Классический алгоритм (*selective search*) предлагает около 2000 областей. Каждую область вырезают, приводят к одному размеру и отдельно прогоняют через CNN. Потом её классифицируют SVM по классам. Это работает, но 2000 проходов CNN на картинку — очень медленно.
+    - **Fast R-CNN** (Girshick, 2015). CNN запускается **один раз** на всю картинку. Для каждой предложенной области **RoI pooling** вырезает её кусок из карты признаков и превращает в фиксированную сетку 7 × 7. Одна голова классифицирует область и уточняет её бокс. Самой медленной частью становится selective search, который всё ещё работает на CPU.
+    - **Faster R-CNN** (Ren et al., 2015). Области предлагает маленькая **сеть предложения регионов** (Region Proposal Network, RPN) на той же карте признаков. Теперь весь детектор — одна сеть, в статье около 5 кадров в секунду с VGG-16.
+
+    Как Faster R-CNN устроен сегодня:
+
+    1. **Стадия 1, RPN.** Для каждого anchor предсказать «объект или нет» и четыре поправки к боксу. Декодировать, запустить NMS и оставить лучшие предложения (torchvision на инференсе оставляет 1000).
+    2. **Стадия 2, голова.** **RoI Align** (из Mask R-CNN, He et al., 2017) вырезает для каждого предложения кусок признаков 7 × 7. Маленькая голова предсказывает один из K + 1 классов (K классов плюс «фон») и уточнённый бокс для каждого класса.
+
+    **RoI pooling и RoI Align.** RoI pooling округляет область до сетки признаков, а потом округляет ещё раз, когда делит её на 7 × 7 ячеек. При stride 16 одна клетка признаков — это 16 пикселей. Одно только округление до ближайшей клетки может сдвинуть вырезку на 8 пикселей, а для объекта в 40 пикселей это очень много. RoI Align ничего не округляет. Он берёт значения карты признаков в точных точках через билинейную интерполяцию. Это важнее всего для масок и маленьких объектов.
+
+    **Одностадийные.** Без предложений. Класс и бокс предсказываются в каждой точке карты признаков за один проход.
+
+    - **YOLO** (Redmon et al., 2016): сетка 7 × 7. Каждая клетка предсказывает 2 бокса и вероятности классов, поэтому для 20 классов выход — 7 × 7 × 30. Работал со скоростью 45 кадров в секунду.
+    - **SSD** (Liu et al., 2016): anchors («default boxes») на шести картах признаков разного разрешения. У SSD300 их 8732.
+    - **RetinaNet** (Lin et al., 2017): пирамида признаков, 9 anchors на точку и **focal loss**. Первый одностадийный детектор, который обошёл по точности двухстадийные детекторы своего времени.
+
+    <div class="table-wrap">
+
+    | | Двухстадийные (Faster R-CNN) | Одностадийные (SSD, YOLO, RetinaNet, FCOS) |
+    |---|---|---|
+    | Проходы | предложения, потом голова на каждую область | один плотный проход |
+    | Дисбаланс | решают RPN и сэмплирование областей | надо решать в лоссе (focal loss) или в назначении меток |
+    | Скорость | медленнее; стоимость растёт с числом предложений | быстрее и стабильнее |
+    | Сильные стороны | сильный и хорошо изученный baseline; легко добавить маски (Mask R-CNN) | реальное время, простой экспорт |
+
+    </div>
+
+    Сегодня граница размыта. Системы реального времени в основном используют одностадийные детекторы (семейство YOLO) или DETR реального времени. Faster и Mask R-CNN остаются частым baseline.
+
+h.anchors: { en: "Anchors: sizes, matching and box encoding", ru: "Anchors: размеры, сопоставление и кодирование боксов" }
+anchors.body:
+  en: |
+    An **anchor** is a fixed reference box. Every location of a feature map holds a few of them, of different sizes and shapes. The network never draws a box from nothing. For each anchor it predicts two things: a class score, and how to shift and stretch that anchor to fit the object.
+
+    **Sizes and ratios.** The ratio here is height / width.
+
+    - Faster R-CNN (one feature map, stride 16): 3 sizes (128, 256, 512 pixels) × 3 ratios (0.5, 1, 2) = 9 anchors per location.
+    - With a feature pyramid (next section), each level gets one size: 32 pixels on the finest level up to 512 on the coarsest. RetinaNet uses 3 sizes per level (the base size × $2^0$, $2^{1/3}$, $2^{2/3}$) × 3 ratios = 9 per location.
+    - An anchor of size $s$ and ratio $r$ has area $s^2$: width $s/\sqrt r$, height $s\sqrt r$. For $s = 64$, $r = 2$: $45.3 \times 90.5$.
+
+    **How many anchors.** Count the locations, then multiply by the anchors per location.
+
+    - Faster R-CNN on a 1000 × 600 image at stride 16: about $63 \times 38 \approx 2{,}400$ locations × 9 ≈ 21,500 anchors. The paper says "roughly 20,000".
+    - RetinaNet on 640 × 640, levels with strides 8 to 128: $80^2 + 40^2 + 20^2 + 10^2 + 5^2 = 8{,}525$ locations × 9 = **76,725 anchors**.
+    - A typical photo has a handful of objects. So more than 99.9% of the anchors are background.
+
+    **Matching anchors to objects.** Compute the IoU of every anchor with every ground-truth box: an $A \times G$ table. For each anchor, take its best object:
+
+    - IoU ≥ positive threshold → **positive**. Learn that object's class and box.
+    - IoU < negative threshold → **negative**. Learn "background". No box loss.
+    - In between → **ignored**. No loss at all. An anchor that half-covers an object is ambiguous; calling it background would teach the model a confusing signal.
+    - **The best anchor of each object is positive**, even below the threshold. Otherwise an object that no anchor fits well, such as a tiny ball, gets no positive and is never learned. torchvision calls this `allow_low_quality_matches`.
+
+    Faster R-CNN's RPN uses 0.7 / 0.3. RetinaNet uses 0.5 / 0.4. The second stage of Faster R-CNN treats proposals with IoU ≥ 0.5 as objects and the rest as background.
+
+    **Box encoding.** Do not regress raw pixels. Write the anchor and the object as centre, width and height: $(x_a, y_a, w_a, h_a)$ and $(x, y, w, h)$. The targets are:
+
+    $$
+    d_x = \frac{x - x_a}{w_a}, \qquad d_y = \frac{y - y_a}{h_a}, \qquad d_w = \ln\frac{w}{w_a}, \qquad d_h = \ln\frac{h}{h_a}
+    $$
+
+    In words: the centre shift measured in anchor widths and heights, and the size change as a log ratio.
+
+    - **Why divide by the anchor size?** So the targets do not depend on scale. A 10-pixel shift of a 32-pixel anchor and a 40-pixel shift of a 128-pixel anchor give the same $d_x = 0.31$.
+    - **Why the log?** Width is positive and changes by multiplication. With the log, "twice as wide" is $+0.69$ and "half as wide" is $-0.69$: symmetric. And decoding with $e^{d_w}$ can never give a negative width.
+
+    **Decoding** turns predicted deltas back into a box: $x = x_a + d_x w_a$, $w = w_a e^{d_w}$, and the same for $y$ and $h$.
+
+    **Worked example.** Anchor: centre (32, 32), 64 × 64. Object, in xyxy: (24, 20, 104, 60), so centre (64, 40), width 80, height 40.
+
+    - $d_x = (64 - 32) / 64 = 0.5$
+    - $d_y = (40 - 32) / 64 = 0.125$
+    - $d_w = \ln(80 / 64) = \ln 1.25 = 0.223$
+    - $d_h = \ln(40 / 64) = \ln 0.625 = -0.470$
+    - Decode back: $x = 32 + 0.5 \times 64 = 64$, $w = 64 \times e^{0.223} = 80$. ✓
+
+    <div class="table-wrap">
+
+    | Array | Shape | Meaning |
+    |---|---|---|
+    | anchors | `(A, 4)` | xyxy, the same for every image of this size |
+    | ground truth | `(G, 4)` | xyxy boxes of one image |
+    | IoU | `(A, G)` | every anchor against every object |
+    | labels | `(A,)` | 1 positive, 0 negative, −1 ignored |
+    | matched | `(A,)` | object index of each positive |
+    | box targets | `(A, 4)` | $d_x, d_y, d_w, d_h$; used only where label = 1 |
+
+    </div>
+
+    Two details from real code. torchvision clamps $d_w$ and $d_h$ at $\ln(1000/16) \approx 4.1$ before the exponent, so one bad prediction cannot blow up to an infinite box. And the second stage of Faster R-CNN multiplies the targets by weights (10, 10, 5, 5): its refinements are small, and the weights bring them to a larger numeric range.
+  ru: |
+    **Anchor** — фиксированный опорный бокс. В каждой точке карты признаков их несколько, разных размеров и форм. Сеть никогда не рисует бокс с нуля. Для каждого anchor она предсказывает две вещи: score класса и то, как сдвинуть и растянуть этот anchor, чтобы он лёг на объект.
+
+    **Размеры и пропорции.** Пропорция (ratio) здесь — это высота / ширина.
+
+    - Faster R-CNN (одна карта признаков, stride 16): 3 размера (128, 256, 512 пикселей) × 3 пропорции (0.5, 1, 2) = 9 anchors на точку.
+    - С пирамидой признаков (следующий раздел) у каждого уровня свой размер: 32 пикселя на самом подробном уровне и до 512 на самом грубом. В RetinaNet на каждом уровне 3 размера (базовый размер × $2^0$, $2^{1/3}$, $2^{2/3}$) × 3 пропорции = 9 на точку.
+    - У anchor размера $s$ с пропорцией $r$ площадь $s^2$: ширина $s/\sqrt r$, высота $s\sqrt r$. Для $s = 64$, $r = 2$: $45.3 \times 90.5$.
+
+    **Сколько всего anchors.** Считаем точки и умножаем на число anchors в точке.
+
+    - Faster R-CNN на картинке 1000 × 600 при stride 16: около $63 \times 38 \approx 2400$ точек × 9 ≈ 21 500 anchors. В статье — «примерно 20 000».
+    - RetinaNet на 640 × 640, уровни со stride от 8 до 128: $80^2 + 40^2 + 20^2 + 10^2 + 5^2 = 8525$ точек × 9 = **76 725 anchors**.
+    - На обычной фотографии всего несколько объектов. Значит, больше 99.9% anchors — фон.
+
+    **Сопоставление anchors с объектами.** Посчитайте IoU каждого anchor с каждым истинным боксом (ground truth): таблица $A \times G$. Для каждого anchor возьмите его лучший объект:
+
+    - IoU ≥ порога позитива → **позитив (positive)**. Учит класс и бокс этого объекта.
+    - IoU < порога негатива → **негатив (negative)**. Учит «фон». Лосса для бокса нет.
+    - Между порогами → **игнор (ignored)**. Лосса нет совсем. Anchor, который наполовину накрывает объект, неоднозначен: если назвать его фоном, модель получит путаный сигнал.
+    - **Лучший anchor каждого объекта — позитив**, даже ниже порога. Иначе объект, на который не ложится ни один anchor (например, крошечный мяч), не получит ни одного позитива и никогда не выучится. В torchvision это называется `allow_low_quality_matches`.
+
+    RPN в Faster R-CNN использует пороги 0.7 / 0.3. RetinaNet — 0.5 / 0.4. Вторая стадия Faster R-CNN считает объектами предложения с IoU ≥ 0.5, остальные — фоном.
+
+    **Кодирование бокса (box encoding).** Сырые пиксели не регрессируют. Запишите anchor и объект через центр, ширину и высоту: $(x_a, y_a, w_a, h_a)$ и $(x, y, w, h)$. Цели такие:
+
+    $$
+    d_x = \frac{x - x_a}{w_a}, \qquad d_y = \frac{y - y_a}{h_a}, \qquad d_w = \ln\frac{w}{w_a}, \qquad d_h = \ln\frac{h}{h_a}
+    $$
+
+    Словами: сдвиг центра в ширинах и высотах anchor, а изменение размера — как логарифм отношения.
+
+    - **Зачем делить на размер anchor?** Чтобы цели не зависели от масштаба. Сдвиг на 10 пикселей у anchor в 32 пикселя и сдвиг на 40 пикселей у anchor в 128 пикселей дают одно и то же $d_x = 0.31$.
+    - **Зачем логарифм?** Ширина положительна и меняется умножением. С логарифмом «вдвое шире» — это $+0.69$, а «вдвое уже» — $-0.69$: симметрично. А декодирование через $e^{d_w}$ никогда не даст отрицательную ширину.
+
+    **Декодирование (decoding)** превращает предсказанные дельты обратно в бокс: $x = x_a + d_x w_a$, $w = w_a e^{d_w}$, и так же для $y$ и $h$.
+
+    **Посчитаем.** Anchor: центр (32, 32), 64 × 64. Объект в xyxy: (24, 20, 104, 60), то есть центр (64, 40), ширина 80, высота 40.
+
+    - $d_x = (64 - 32) / 64 = 0.5$
+    - $d_y = (40 - 32) / 64 = 0.125$
+    - $d_w = \ln(80 / 64) = \ln 1.25 = 0.223$
+    - $d_h = \ln(40 / 64) = \ln 0.625 = -0.470$
+    - Обратно: $x = 32 + 0.5 \times 64 = 64$, $w = 64 \times e^{0.223} = 80$. ✓
+
+    <div class="table-wrap">
+
+    | Массив | Размерность (shape) | Смысл |
+    |---|---|---|
+    | anchors | `(A, 4)` | xyxy, одни и те же для всех картинок этого размера |
+    | истинные боксы | `(G, 4)` | боксы xyxy одной картинки |
+    | IoU | `(A, G)` | каждый anchor с каждым объектом |
+    | labels | `(A,)` | 1 позитив, 0 негатив, −1 игнор |
+    | matched | `(A,)` | индекс объекта для каждого позитива |
+    | цели для боксов | `(A, 4)` | $d_x, d_y, d_w, d_h$; используются только там, где label = 1 |
+
+    </div>
+
+    Две детали из настоящего кода. torchvision обрезает $d_w$ и $d_h$ сверху числом $\ln(1000/16) \approx 4.1$ перед экспонентой, чтобы одно плохое предсказание не превратилось в бесконечный бокс. А вторая стадия Faster R-CNN умножает цели на веса (10, 10, 5, 5): её поправки маленькие, и веса растягивают их до большего диапазона чисел.
+
+h.fpn: { en: "Feature pyramids: one detector for all sizes", ru: "Пирамиды признаков: один детектор для всех размеров" }
+fpn.body:
+  en: |
+    **The problem.** Deep feature maps (stride 32) know a lot about *what* is there, but they are coarse: a 20 × 20 object covers less than one cell. Shallow maps (stride 8) are detailed but know little. You want both at once.
+
+    **FPN** (Feature Pyramid Network, Lin et al., 2017) builds that:
+
+    1. Take the backbone's maps at several strides (8, 16, 32).
+    2. **Top-down path:** upsample the deepest map 2× and add a 1 × 1-conv version of the next shallower map (a *lateral connection*). Repeat down to stride 8. A 3 × 3 conv smooths each result.
+    3. The outputs P3, P4, P5 (strides 8, 16, 32; often plus P6, P7 for large objects) all have strong features and the same width, usually 256 channels.
+
+    **Each level handles one range of sizes.** Small objects go to the detailed P3, large ones to P5–P7. In RetinaNet the base anchor size goes from 32 on P3 to 512 on P7. In Faster R-CNN with FPN, a proposal of size $w \times h$ is cropped from level
+
+    $$
+    k = \left\lfloor 4 + \log_2\left(\sqrt{wh} / 224\right) \right\rfloor
+    $$
+
+    In words: a 224 × 224 region uses P4, and every halving of the size moves one level down. A 112 × 112 region uses P3.
+
+    **The cost sits on the fine levels.** At 640 × 640, P3 has $80 \times 80 = 6{,}400$ locations out of 8,525, which is 75%. Most head compute and most NMS candidates come from the level for small objects.
+  ru: |
+    **Проблема.** Глубокие карты признаков (stride 32) много знают о том, *что* на картинке, но они грубые: объект 20 × 20 занимает меньше одной клетки. Неглубокие карты (stride 8) подробные, но знают мало. Хочется и то и другое сразу.
+
+    **FPN** (Feature Pyramid Network, Lin et al., 2017) это строит:
+
+    1. Берём карты backbone на нескольких stride (8, 16, 32).
+    2. **Путь сверху вниз (top-down):** увеличиваем самую глубокую карту в 2 раза и складываем с более подробной картой после свёртки 1 × 1 (*боковая связь*, lateral connection). Повторяем до stride 8. Свёртка 3 × 3 сглаживает каждый результат.
+    3. Выходы P3, P4, P5 (stride 8, 16, 32; часто ещё P6, P7 для больших объектов) — все с сильными признаками и одной шириной, обычно 256 каналов.
+
+    **Каждый уровень отвечает за свой диапазон размеров.** Маленькие объекты идут на подробный P3, большие — на P5–P7. В RetinaNet базовый размер anchor растёт от 32 на P3 до 512 на P7. В Faster R-CNN с FPN предложение размера $w \times h$ вырезают с уровня
+
+    $$
+    k = \left\lfloor 4 + \log_2\left(\sqrt{wh} / 224\right) \right\rfloor
+    $$
+
+    Словами: область 224 × 224 берётся с P4, и каждое уменьшение размера вдвое опускает её на уровень ниже. Область 112 × 112 берётся с P3.
+
+    **Стоимость сидит на подробных уровнях.** При 640 × 640 у P3 $80 \times 80 = 6400$ точек из 8525, это 75%. Большая часть вычислений голов и большинство кандидатов для NMS приходят с уровня для маленьких объектов.
+
+h.anchorfree: { en: "Anchor-free detectors", ru: "Детекторы без anchors" }
+anchorfree.body:
+  en: |
+    Anchors bring many settings (sizes, ratios, two thresholds) that must fit your data. Most anchors are negatives anyway. Anchor-free detectors predict boxes from points instead.
+
+    **FCOS** (Tian et al., 2019). Every location on every FPN level predicts a class score and four distances $(l, t, r, b)$ from the location to the left, top, right and bottom sides of the box.
+
+    - A location is **positive** if it lies inside an object's box (later versions use only a region near the centre) and the object's size fits the level. On P3 the largest distance must be at most 64 pixels, on P4 between 64 and 128, and so on.
+    - If a location lies inside two boxes, it takes the smaller one.
+    - **Centre-ness** is a third output. It is 1 at the centre of the box and falls towards 0 at the edges:
+
+    $$
+    \text{centerness} = \sqrt{\frac{\min(l, r)}{\max(l, r)} \cdot \frac{\min(t, b)}{\max(t, b)}}
+    $$
+
+    For a location with $l = 10$, $r = 30$, $t = b = 20$: $\sqrt{(10/30) \cdot 1} = 0.58$. At test time the class score is multiplied by centre-ness. Boxes from edge locations, which tend to be poor, then rank lower in NMS. FCOS still needs NMS.
+
+    **CenterNet** ("Objects as Points", Zhou et al., 2019). Predict a **heatmap** per class at stride 4. Each object is one peak at its centre. Two more outputs give the width and height, and a small offset that undoes the rounding to the grid. Training targets are small Gaussian bumps around the centres. At inference, a 3 × 3 max-pool finds the local peaks. This cheap step replaces NMS.
+
+    **YOLO went anchor-free too.** YOLOX predicts the box centre offset and size from each grid cell. YOLOv8 and later versions predict the distances to the four sides, like FCOS.
+
+    "Anchor-free" does not remove the matching problem. The model still has to decide which locations are positives for which object. Assignment rules (FCOS's size ranges, SimOTA, TAL) are covered in the Senior section below.
+  ru: |
+    Anchors приносят много настроек (размеры, пропорции, два порога), которые должны подходить к вашим данным. А большинство anchors всё равно негативы. Детекторы без anchors (anchor-free) предсказывают боксы из точек.
+
+    **FCOS** (Tian et al., 2019). Каждая точка на каждом уровне FPN предсказывает score класса и четыре расстояния $(l, t, r, b)$ от точки до левой, верхней, правой и нижней стороны бокса.
+
+    - Точка — **позитив**, если она лежит внутри бокса объекта (в поздних версиях — только в области у центра) и размер объекта подходит этому уровню. На P3 наибольшее расстояние не больше 64 пикселей, на P4 — от 64 до 128, и так далее.
+    - Если точка внутри двух боксов, она берёт меньший.
+    - **Centre-ness** — третий выход. Он равен 1 в центре бокса и падает к 0 у краёв:
+
+    $$
+    \text{centerness} = \sqrt{\frac{\min(l, r)}{\max(l, r)} \cdot \frac{\min(t, b)}{\max(t, b)}}
+    $$
+
+    Для точки с $l = 10$, $r = 30$, $t = b = 20$: $\sqrt{(10/30) \cdot 1} = 0.58$. На инференсе score класса умножают на centre-ness. Тогда боксы из точек у края, обычно плохие, ниже в очереди NMS. FCOS всё равно нужен NMS.
+
+    **CenterNet** («Objects as Points», Zhou et al., 2019). Предсказываем **тепловую карту (heatmap)** для каждого класса при stride 4. Каждый объект — один пик в его центре. Ещё два выхода дают ширину и высоту и маленький сдвиг, который исправляет округление до сетки. Цели при обучении — маленькие гауссовы «холмики» вокруг центров. На инференсе max-pool 3 × 3 находит локальные пики. Этот дешёвый шаг заменяет NMS.
+
+    **YOLO тоже ушёл от anchors.** YOLOX предсказывает из каждой клетки сдвиг центра и размер бокса. YOLOv8 и более поздние версии предсказывают расстояния до четырёх сторон, как FCOS.
+
+    «Без anchors» не значит «без проблемы сопоставления». Модели всё равно нужно решить, какие точки — позитивы и для какого объекта. Правила назначения (диапазоны размеров в FCOS, SimOTA, TAL) разобраны в разделе Senior ниже.
+
+h.losses: { en: "Losses and post-processing", ru: "Лоссы и постпроцессинг" }
+losses.body:
+  en: |
+    **The training loss** is a classification part plus a box part: $L = L_\text{cls} + \lambda L_\text{box}$. Some detectors add a third term (objectness, centre-ness or a predicted IoU).
+
+    **Classification.**
+
+    - The second stage of Faster R-CNN uses softmax cross-entropy over K + 1 classes, where class 0 is "background". The RPN only answers "object or not".
+    - One-stage detectors usually use K independent sigmoids, one per class. Background is "all K are 0". RetinaNet adds the **focal loss** ([loss functions](../../core/loss-functions/)): $\text{FL} = -\alpha_t (1 - p_t)^\gamma \ln p_t$ with $\gamma = 2$, $\alpha = 0.25$. Here $p_t$ is the probability of the correct answer. An easy background anchor with $p_t = 0.99$ has its loss multiplied by $(1 - 0.99)^2 = 0.0001$.
+    - RetinaNet divides the summed loss by the **number of positive anchors**, not by all 76,725. Almost all anchors are easy negatives with a loss near 0, so dividing by all of them would make the loss tiny.
+
+    **Box regression**, only for positives:
+
+    - **Smooth L1** (Huber) or plain L1 on the deltas $d_x, d_y, d_w, d_h$, as in Fast and Faster R-CNN.
+    - **IoU-based losses** (GIoU, DIoU, CIoU) on the decoded boxes. They match the metric and do not depend on scale. See [IoU and NMS](../iou-nms/#losses). Many modern detectors combine an L1-type loss with an IoU loss.
+
+    **Post-processing at inference:**
+
+    1. Decode the deltas into boxes and clip them to the image.
+    2. Drop boxes with a score below a low threshold (torchvision's Faster R-CNN uses 0.05).
+    3. Keep the top k by score.
+    4. Run NMS per class (torchvision's box head uses IoU 0.5).
+    5. Keep at most 100 detections per image (torchvision's default; COCO evaluation also counts at most 100 per image).
+
+    For mAP, evaluate with a low score threshold. A high one cuts off part of the precision–recall curve. The details are on [IoU and NMS](../iou-nms/) and [metrics](../../core/metrics/).
+  ru: |
+    **Лосс при обучении** — это часть для классификации плюс часть для боксов: $L = L_\text{cls} + \lambda L_\text{box}$. Некоторые детекторы добавляют третье слагаемое (objectness, centre-ness или предсказанный IoU).
+
+    **Классификация.**
+
+    - Вторая стадия Faster R-CNN использует softmax cross-entropy по K + 1 классам, где класс 0 — «фон». RPN отвечает только «объект или нет».
+    - Одностадийные детекторы обычно используют K независимых sigmoid, по одной на класс. Фон — это «все K равны 0». RetinaNet добавляет **focal loss** ([функции потерь](../../core/loss-functions/)): $\text{FL} = -\alpha_t (1 - p_t)^\gamma \ln p_t$, где $\gamma = 2$, $\alpha = 0.25$. Здесь $p_t$ — вероятность правильного ответа. У лёгкого фонового anchor с $p_t = 0.99$ лосс умножается на $(1 - 0.99)^2 = 0.0001$.
+    - RetinaNet делит сумму лоссов на **число позитивных anchors**, а не на все 76 725. Почти все anchors — лёгкие негативы с лоссом около 0, и деление на всех сделало бы лосс крошечным.
+
+    **Регрессия боксов**, только для позитивов:
+
+    - **Smooth L1** (Huber) или обычный L1 по дельтам $d_x, d_y, d_w, d_h$, как в Fast и Faster R-CNN.
+    - **Лоссы на основе IoU** (GIoU, DIoU, CIoU) по декодированным боксам. Они совпадают с метрикой и не зависят от масштаба. См. [IoU и NMS](../iou-nms/#losses). Многие современные детекторы сочетают лосс типа L1 с IoU-лоссом.
+
+    **Постпроцессинг на инференсе:**
+
+    1. Декодировать дельты в боксы и обрезать их по границам картинки.
+    2. Выбросить боксы со score ниже низкого порога (в Faster R-CNN из torchvision — 0.05).
+    3. Оставить top-k по score.
+    4. Запустить NMS по классам (голова боксов в torchvision использует IoU 0.5).
+    5. Оставить не больше 100 детекций на картинку (по умолчанию в torchvision; оценка COCO тоже учитывает не больше 100 на картинку).
+
+    Для mAP оценивайте с низким порогом score. Высокий порог отрезает часть кривой precision–recall. Подробности — на страницах [IoU и NMS](../iou-nms/) и [метрик](../../core/metrics/).
+
+h.detr: { en: "DETR: detection as set prediction", ru: "DETR: детекция как предсказание множества" }
+detr.body:
+  en: |
+    **DETR** (DEtection TRansformer, Carion et al., 2020) drops anchors and NMS. It treats detection as predicting a **set**.
+
+    1. A CNN backbone (ResNet-50 in the paper) gives a stride-32 feature map. Each cell becomes a token, with a positional encoding.
+    2. A transformer **encoder** mixes the tokens with self-attention.
+    3. A **decoder** takes N = 100 learned vectors, the **object queries**. Each query looks at the image through cross-attention and at the other queries through self-attention.
+    4. Each query outputs one class (K classes plus **∅, "no object"**) and one box as normalised (cx, cy, w, h).
+
+    **Training needs a matching.** There are 100 predictions and, say, 3 objects. Which prediction should learn which object? DETR finds the **one-to-one** assignment with the lowest total cost. The cost of giving object $g$ to prediction $i$ is
+
+    $$
+    C(i, g) = -\hat p_i(c_g) + 5 \lVert b_i - b_g \rVert_1 - 2\, \mathrm{GIoU}(b_i, b_g)
+    $$
+
+    In words: cheap when the prediction gives the object's class a high probability, its box is close in L1, and its GIoU with the object is high. The weights 1, 5 and 2 are the defaults in the DETR code. The **Hungarian algorithm** finds the best assignment exactly. For a 100 × 3 table it takes almost no time on the CPU (`scipy.optimize.linear_sum_assignment`).
+
+    **The loss after matching:**
+
+    - Every query gets a cross-entropy loss on its target: the matched object's class, or ∅ for the 97 unmatched queries. The ∅ class is down-weighted by 0.1, because it is so frequent.
+    - Matched queries also get L1 + GIoU on their boxes.
+    - The same loss is applied after each of the 6 decoder layers (*auxiliary losses*). This helps training.
+
+    **Why there is no NMS.** In one-to-one matching, only one query may claim an object. A second query on the same object must say ∅, and it is punished if it says "cat". The queries also see each other through self-attention, so they learn to split the objects between them. The model learns not to produce duplicates.
+  ru: |
+    **DETR** (DEtection TRansformer, Carion et al., 2020) обходится без anchors и без NMS. Он рассматривает детекцию как предсказание **множества**.
+
+    1. CNN backbone (в статье ResNet-50) даёт карту признаков со stride 32. Каждая клетка становится токеном, с позиционным кодированием.
+    2. **Энкодер** трансформера смешивает токены через self-attention.
+    3. **Декодер** берёт N = 100 обучаемых векторов — **object queries**. Каждый query смотрит на картинку через cross-attention и на другие queries через self-attention.
+    4. Каждый query выдаёт один класс (K классов плюс **∅, «нет объекта»**) и один бокс в нормированных (cx, cy, w, h).
+
+    **Для обучения нужно сопоставление.** Предсказаний 100, а объектов, скажем, 3. Какое предсказание учит какой объект? DETR находит сопоставление **один-к-одному** с наименьшей суммарной стоимостью. Стоимость отдать объект $g$ предсказанию $i$:
+
+    $$
+    C(i, g) = -\hat p_i(c_g) + 5 \lVert b_i - b_g \rVert_1 - 2\, \mathrm{GIoU}(b_i, b_g)
+    $$
+
+    Словами: дёшево, если предсказание даёт классу объекта высокую вероятность, его бокс близок по L1 и GIoU с объектом высокий. Веса 1, 5 и 2 — значения по умолчанию в коде DETR. **Венгерский алгоритм (Hungarian algorithm)** находит лучшее сопоставление точно. Для таблицы 100 × 3 это почти мгновенно на CPU (`scipy.optimize.linear_sum_assignment`).
+
+    **Лосс после сопоставления:**
+
+    - Каждый query получает cross-entropy по своей цели: класс сопоставленного объекта или ∅ для 97 несопоставленных. Класс ∅ идёт с весом 0.1, потому что он слишком частый.
+    - Сопоставленные queries получают ещё L1 + GIoU для боксов.
+    - Тот же лосс считается после каждого из 6 слоёв декодера (*вспомогательные лоссы*, auxiliary losses). Это помогает обучению.
+
+    **Почему не нужен NMS.** При сопоставлении один-к-одному объект может забрать только один query. Второй query на том же объекте должен ответить ∅, и его наказывают, если он отвечает «кот». Queries ещё и видят друг друга через self-attention, поэтому учатся делить объекты между собой. Модель учится не выдавать дубли.
+detr.after:
+  en: |
+    Step through the matching above. In the last step, switch between one-to-one and one-to-many and watch the duplicate on the dog, P6.
+
+    **The price of the original DETR.**
+
+    - **Slow training:** 500 epochs on COCO in the paper. A Faster R-CNN baseline needs only tens of epochs.
+    - **Weaker on small objects.** It uses one stride-32 map, and global attention cost grows with the square of the token count. An 800 × 1216 image gives $25 \times 38 = 950$ tokens. At stride 8 it would be $100 \times 152 = 15{,}200$ tokens: 16× more tokens and $16^2 = 256$× more attention pairs.
+
+    Later DETRs fixed most of this (Senior section below). The NMS-free idea also moved into the YOLO family: see [IoU and NMS](../iou-nms/).
+  ru: |
+    Пройдите сопоставление выше по шагам. На последнем шаге переключайтесь между «один-к-одному» и «один-ко-многим» и следите за дублем на собаке, P6.
+
+    **Цена исходного DETR.**
+
+    - **Медленное обучение:** 500 эпох на COCO в статье. Baseline Faster R-CNN хватает нескольких десятков эпох.
+    - **Слабее на маленьких объектах.** Он использует одну карту со stride 32, а стоимость глобального attention растёт как квадрат числа токенов. Картинка 800 × 1216 даёт $25 \times 38 = 950$ токенов. При stride 8 было бы $100 \times 152 = 15\,200$ токенов: в 16 раз больше токенов и в $16^2 = 256$ раз больше пар для attention.
+
+    Следующие версии DETR исправили большую часть этого (раздел Senior ниже). Идея «без NMS» перешла и в семейство YOLO: см. [IoU и NMS](../iou-nms/).
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    **Faster R-CNN in torchvision.** Targets are pixel xyxy boxes and int64 labels, where 0 is reserved for background:
+
+    ```python
+    import torch
+    from torchvision.models.detection import fasterrcnn_resnet50_fpn
+    from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+
+    model = fasterrcnn_resnet50_fpn(weights="DEFAULT")                 # COCO-pretrained
+    in_f = model.roi_heads.box_predictor.cls_score.in_features
+    model.roi_heads.box_predictor = FastRCNNPredictor(in_f, 1 + 5)     # background + 5 classes
+
+    images = [torch.rand(3, 480, 640)]
+    targets = [{"boxes": torch.tensor([[24., 150., 152., 210.]]),       # (G, 4) xyxy pixels; (0, 4) = no objects
+                "labels": torch.tensor([3])}]                           # (G,) int64, 1..5
+    model.train()
+    losses = model(images, targets)   # loss_classifier, loss_box_reg, loss_objectness, loss_rpn_box_reg
+    sum(losses.values()).backward()
+
+    model.eval()
+    with torch.no_grad():
+        out = model(images)[0]        # "boxes" (K, 4) xyxy, "labels" (K,), "scores" (K,), after NMS
+    ```
+
+    **DETR's matcher** for one image, in a few lines:
+
+    ```python
+    from scipy.optimize import linear_sum_assignment
+    from torchvision.ops import box_convert, generalized_box_iou
+
+    def detr_match(logits, boxes, gt_labels, gt_boxes):     # (Q, K+1), (Q, 4) cxcywh in [0, 1]; (G,), (G, 4)
+        prob = logits.softmax(-1)
+        cost_cls = -prob[:, gt_labels]                       # (Q, G): the probability, not its log
+        cost_l1 = torch.cdist(boxes, gt_boxes, p=1)          # (Q, G)
+        cost_giou = -generalized_box_iou(box_convert(boxes, "cxcywh", "xyxy"),
+                                         box_convert(gt_boxes, "cxcywh", "xyxy"))
+        C = 1 * cost_cls + 5 * cost_l1 + 2 * cost_giou
+        q, g = linear_sum_assignment(C.detach().cpu().numpy())
+        return q, g                                          # query q[k] learns object g[k]; all others learn ∅
+    ```
+
+    Anchor generation, encoding, decoding and IoU matching from scratch are the drill for this page.
+  ru: |
+    **Faster R-CNN в torchvision.** Цели — боксы xyxy в пикселях и метки int64, где 0 занят под фон:
+
+    ```python
+    import torch
+    from torchvision.models.detection import fasterrcnn_resnet50_fpn
+    from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+
+    model = fasterrcnn_resnet50_fpn(weights="DEFAULT")                 # предобучен на COCO
+    in_f = model.roi_heads.box_predictor.cls_score.in_features
+    model.roi_heads.box_predictor = FastRCNNPredictor(in_f, 1 + 5)     # фон + 5 классов
+
+    images = [torch.rand(3, 480, 640)]
+    targets = [{"boxes": torch.tensor([[24., 150., 152., 210.]]),       # (G, 4) xyxy в пикселях; (0, 4) = нет объектов
+                "labels": torch.tensor([3])}]                           # (G,) int64, 1..5
+    model.train()
+    losses = model(images, targets)   # loss_classifier, loss_box_reg, loss_objectness, loss_rpn_box_reg
+    sum(losses.values()).backward()
+
+    model.eval()
+    with torch.no_grad():
+        out = model(images)[0]        # "boxes" (K, 4) xyxy, "labels" (K,), "scores" (K,), уже после NMS
+    ```
+
+    **Matcher из DETR** для одной картинки, в несколько строк:
+
+    ```python
+    from scipy.optimize import linear_sum_assignment
+    from torchvision.ops import box_convert, generalized_box_iou
+
+    def detr_match(logits, boxes, gt_labels, gt_boxes):     # (Q, K+1), (Q, 4) cxcywh в [0, 1]; (G,), (G, 4)
+        prob = logits.softmax(-1)
+        cost_cls = -prob[:, gt_labels]                       # (Q, G): сама вероятность, не её логарифм
+        cost_l1 = torch.cdist(boxes, gt_boxes, p=1)          # (Q, G)
+        cost_giou = -generalized_box_iou(box_convert(boxes, "cxcywh", "xyxy"),
+                                         box_convert(gt_boxes, "cxcywh", "xyxy"))
+        C = 1 * cost_cls + 5 * cost_l1 + 2 * cost_giou
+        q, g = linear_sum_assignment(C.detach().cpu().numpy())
+        return q, g                                          # query q[k] учит объект g[k]; все остальные учат ∅
+    ```
+
+    Генерация anchors, кодирование, декодирование и сопоставление по IoU с нуля — это упражнение (drill) к этой странице.
+
+h.assign: { en: "Label assignment and class imbalance", ru: "Назначение меток и дисбаланс классов" }
+assign.intro:
+  en: "*Label assignment* is the rule that decides which predictions are positives for which object. It sounds like a detail, but it changes accuracy as much as the architecture does."
+  ru: "*Назначение меток (label assignment)* — это правило, которое решает, какие предсказания будут позитивами и для какого объекта. Звучит как деталь, но на точность оно влияет не меньше архитектуры."
+assign.teaser: { en: "fixed IoU thresholds, ATSS, SimOTA and TAL: what each one changes", ru: "фиксированные пороги IoU, ATSS, SimOTA и TAL: что меняет каждый" }
+assign.body:
+  en: |
+    Senior interviewers ask this because most accuracy gains in modern detectors come from assignment and losses, not from new backbones.
+
+    **The key finding.** The ATSS paper (Zhang et al., CVPR 2020) compared RetinaNet (with anchors) and FCOS (without). It found that the gap between them comes mostly from **how positives and negatives are defined**, not from having anchors. With the same assignment, they perform about the same.
+
+    **1. Fixed IoU thresholds** (Faster R-CNN, SSD, RetinaNet). Simple and predictable. Problems:
+
+    - One threshold for every object size and shape. Small and thin objects get few positives, or only the forced one.
+    - Results depend a lot on the anchor design.
+
+    **2. ATSS** (Adaptive Training Sample Selection). For each object:
+
+    1. On each FPN level, take the $k = 9$ anchors whose centres are closest to the object's centre.
+    2. Compute their IoUs with the object. Set the threshold to **mean + standard deviation** of these IoUs.
+    3. Positives are the candidates with IoU ≥ that threshold whose centre lies inside the object.
+
+    Example: the candidate IoUs have mean 0.30 and standard deviation 0.12, so the threshold is 0.42. An object that many anchors fit well gets a high threshold; an object that fits badly gets a lower one. There is one setting, $k$, and one anchor per location is enough.
+
+    **3. Dynamic assignment**: use the model's current predictions to choose the positives.
+
+    - **SimOTA** (YOLOX, Ge et al., 2021), a simpler form of OTA. Candidates are the locations inside the object's box or near its centre. The cost of each candidate is its classification loss + 3 × its IoU loss ($-\ln \mathrm{IoU}$). Each object gets $k$ positives, where $k$ is the sum of its 10 best IoUs, rounded down, at least 1. If the top IoUs add up to 3.6, the object gets the 3 cheapest candidates. A prediction claimed by two objects goes to the cheaper one.
+    - **TAL** (task-aligned learning, from TOOD, Feng et al., 2021). Score each anchor inside the object with $t = s^\alpha \cdot u^\beta$, where $s$ is the predicted score for the object's class and $u$ is the IoU of the predicted box with the object. The top $m$ anchors become positives, and $t$ (normalised) is also the soft classification target. TOOD uses $\alpha = 1$, $\beta = 6$, $m = 13$; the Ultralytics YOLO trainers use $\alpha = 0.5$, $\beta = 6$. A large $\beta$ means box quality decides most of the choice.
+
+    **Trade-offs.**
+
+    <div class="table-wrap">
+
+    | Rule | Good | Bad |
+    |---|---|---|
+    | Fixed IoU | simple, the same every step, easy to debug | ignores object size and shape; depends on anchors |
+    | ATSS | adapts per object; almost no tuning | still a geometric rule; does not look at the model's quality |
+    | SimOTA / TAL | picks the predictions that are already good; usually the most accurate | positives change as the model learns; noisy early in training; more compute per step; harder to debug |
+
+    </div>
+
+    **Not every detector matches by IoU.** YOLOv5 matches an object to an anchor when their widths and heights are within 4× of each other (`anchor_t = 4.0`). It also uses the two nearest neighbouring cells as positives, which gives more positives per object.
+
+    **How to check assignment from the outside.** Log the number of positives per object, split by object size. A size bucket with almost no positives cannot be learned, whatever the architecture.
+  ru: |
+    Senior-интервьюеры спрашивают это потому, что большая часть роста точности в современных детекторах приходит от назначения меток и лоссов, а не от новых backbone.
+
+    **Главный вывод.** В статье ATSS (Zhang et al., CVPR 2020) сравнили RetinaNet (с anchors) и FCOS (без них). Оказалось, что разница между ними в основном в том, **как определяются позитивы и негативы**, а не в наличии anchors. С одинаковым назначением меток они работают примерно одинаково.
+
+    **1. Фиксированные пороги IoU** (Faster R-CNN, SSD, RetinaNet). Просто и предсказуемо. Проблемы:
+
+    - Один порог для любого размера и формы объекта. Маленькие и тонкие объекты получают мало позитивов или только принудительный.
+    - Результат сильно зависит от устройства anchors.
+
+    **2. ATSS** (Adaptive Training Sample Selection, адаптивный выбор обучающих примеров). Для каждого объекта:
+
+    1. На каждом уровне FPN берём $k = 9$ anchors, центры которых ближе всего к центру объекта.
+    2. Считаем их IoU с объектом. Порог — **среднее + стандартное отклонение** этих IoU.
+    3. Позитивы — кандидаты с IoU ≥ этого порога, центр которых лежит внутри объекта.
+
+    Пример: у кандидатов среднее IoU 0.30, стандартное отклонение 0.12, значит порог 0.42. Объект, на который хорошо ложатся многие anchors, получает высокий порог; объект, на который они ложатся плохо, — пониже. Настройка одна, $k$, и достаточно одного anchor на точку.
+
+    **3. Динамическое назначение (dynamic assignment)**: позитивы выбираются по текущим предсказаниям модели.
+
+    - **SimOTA** (YOLOX, Ge et al., 2021) — упрощённая версия OTA. Кандидаты — точки внутри бокса объекта или около его центра. Стоимость кандидата — его лосс классификации + 3 × его IoU-лосс ($-\ln \mathrm{IoU}$). Каждый объект получает $k$ позитивов, где $k$ — сумма его 10 лучших IoU, округлённая вниз, но не меньше 1. Если лучшие IoU в сумме дают 3.6, объект получает 3 самых дешёвых кандидата. Предсказание, на которое претендуют два объекта, достаётся тому, для кого оно дешевле.
+    - **TAL** (task-aligned learning, из TOOD, Feng et al., 2021). Каждый anchor внутри объекта получает оценку $t = s^\alpha \cdot u^\beta$, где $s$ — предсказанный score для класса объекта, а $u$ — IoU предсказанного бокса с объектом. Лучшие $m$ anchors становятся позитивами, а $t$ (нормированное) — ещё и мягкой целью для классификации. В TOOD $\alpha = 1$, $\beta = 6$, $m = 13$; в тренерах Ultralytics YOLO $\alpha = 0.5$, $\beta = 6$. Большое $\beta$ значит, что выбор в основном решает качество бокса.
+
+    **Компромиссы (trade-offs).**
+
+    <div class="table-wrap">
+
+    | Правило | Плюсы | Минусы |
+    |---|---|---|
+    | Фиксированный IoU | просто, одинаково на каждом шаге, легко отлаживать | не учитывает размер и форму объекта; зависит от anchors |
+    | ATSS | подстраивается под каждый объект; почти нечего настраивать | всё ещё геометрическое правило; не смотрит на качество модели |
+    | SimOTA / TAL | выбирает предсказания, которые уже хороши; обычно самое точное | позитивы меняются по мере обучения; шумно в начале; больше вычислений на шаг; сложнее отлаживать |
+
+    </div>
+
+    **Не все детекторы сопоставляют по IoU.** YOLOv5 сопоставляет объект с anchor, если их ширины и высоты отличаются не больше чем в 4 раза (`anchor_t = 4.0`). Ещё он делает позитивами две ближайшие соседние клетки, и у объекта получается больше позитивов.
+
+    **Как проверить назначение снаружи.** Логируйте число позитивов на объект с разбивкой по размеру объекта. Группу размеров почти без позитивов модель не выучит, какой бы ни была архитектура.
+
+imbalance.teaser: { en: "why 76,000 easy negatives drown 10 objects, and four fixes with numbers", ru: "почему 76 000 лёгких негативов заглушают 10 объектов, и четыре решения с цифрами" }
+imbalance.body:
+  en: |
+    This is the classic dense-detector failure: training "works", but the model learns to say "background" everywhere.
+
+    **The numbers.** RetinaNet at 640 × 640 has 76,725 anchors. Say 10 objects give about 50 positives, which is 0.07% of all anchors. An easy negative with $p_\text{bg} = 0.99$ has a small cross-entropy, $-\ln 0.99 = 0.01$. But 76,700 of them add up to about 770. One hard positive with $p = 0.1$ costs only $-\ln 0.1 = 2.3$. The easy background owns the gradient.
+
+    **Four fixes:**
+
+    1. **Sampling** (two-stage). The RPN samples 256 anchors per image, at most half of them positive. The second stage samples 512 proposals with up to 25% positives (torchvision defaults).
+    2. **Hard negative mining** (SSD). Keep only the negatives with the highest loss, at most 3 per positive. OHEM is a similar idea for two-stage heads.
+    3. **Focal loss** (RetinaNet). Keep every anchor, but scale its loss by $(1 - p_t)^\gamma$. With $\gamma = 2$, the easy negative drops from 0.01 to $0.01 \times 0.0001 = 10^{-6}$. All 76,700 of them now add up to about 0.08. The hard positive keeps $0.9^2 = 81\%$ of its loss: $2.3 \times 0.81 \approx 1.9$, or 0.47 after $\alpha = 0.25$. Now the hard examples dominate.
+    4. **Prior initialisation.** Set the bias of the last classification layer so that every anchor starts with $p = 0.01$: $b = -\ln\frac{1 - 0.01}{0.01} = -\ln 99 \approx -4.6$. With the default start of $p = 0.5$, every anchor has a cross-entropy of $\ln 2 = 0.69$, so the background alone gives $76{,}725 \times 0.69 \approx 53{,}000$ at step 1. The RetinaNet paper uses this initialisation for training stability.
+
+    Also normalise by the number of positives (see Losses above). Two-stage detectors are naturally less imbalanced: the RPN cuts about 20,000 anchors down to about 1,000–2,000 proposals before the second stage samples from them.
+  ru: |
+    Это классический провал плотного (dense) детектора: обучение «идёт», но модель учится везде отвечать «фон».
+
+    **Цифры.** У RetinaNet на 640 × 640 76 725 anchors. Пусть 10 объектов дают около 50 позитивов — это 0.07% всех anchors. У лёгкого негатива с $p_\text{фон} = 0.99$ маленькая cross-entropy: $-\ln 0.99 = 0.01$. Но 76 700 таких в сумме дают около 770. А один трудный позитив с $p = 0.1$ стоит всего $-\ln 0.1 = 2.3$. Градиентом владеет лёгкий фон.
+
+    **Четыре решения:**
+
+    1. **Сэмплирование** (двухстадийные). RPN берёт 256 anchors на картинку, позитивов не больше половины. Вторая стадия берёт 512 предложений, позитивов до 25% (значения по умолчанию в torchvision).
+    2. **Hard negative mining** (SSD). Оставляем только негативы с самым большим лоссом, не больше 3 на один позитив. OHEM — похожая идея для голов двухстадийных детекторов.
+    3. **Focal loss** (RetinaNet). Оставляем все anchors, но умножаем лосс каждого на $(1 - p_t)^\gamma$. При $\gamma = 2$ лёгкий негатив падает с 0.01 до $0.01 \times 0.0001 = 10^{-6}$. Все 76 700 вместе дают теперь около 0.08. Трудный позитив сохраняет $0.9^2 = 81\%$ своего лосса: $2.3 \times 0.81 \approx 1.9$, или 0.47 после $\alpha = 0.25$. Теперь преобладают трудные примеры.
+    4. **Инициализация через prior.** Задайте bias последнего слоя классификации так, чтобы каждый anchor стартовал с $p = 0.01$: $b = -\ln\frac{1 - 0.01}{0.01} = -\ln 99 \approx -4.6$. При обычном старте с $p = 0.5$ у каждого anchor cross-entropy $\ln 2 = 0.69$, и один только фон даёт $76\,725 \times 0.69 \approx 53\,000$ на первом шаге. В статье RetinaNet эту инициализацию используют для стабильности обучения.
+
+    И нормируйте на число позитивов (см. «Лоссы» выше). Двухстадийные детекторы от природы меньше страдают от дисбаланса: RPN сокращает около 20 000 anchors до 1000–2000 предложений, и уже из них сэмплирует вторая стадия.
+
+h.small: { en: "Small objects and augmentations", ru: "Маленькие объекты и аугментации" }
+small.teaser: { en: "why AP on small objects is the lowest number, and five levers with their cost", ru: "почему AP на маленьких объектах — самое низкое число, и пять рычагов с их ценой" }
+small.body:
+  en: |
+    "Our detector misses small things" is the most common detection complaint. In COCO, "small" means an area under 32² pixels, and about 41% of all objects are small. AP on small objects is usually a detector's lowest number.
+
+    **Why small objects are hard:**
+
+    - **Few pixels, weak features.** At stride 32, a 20 × 20 object is less than one cell. Downsampling has mixed it with the background.
+    - **Anchors may not fit.** A 12 × 12 object inside a 32 × 32 anchor has IoU at most $144 / 1024 = 0.14$. It never passes a 0.5 threshold.
+    - **IoU is harsh on small boxes.** A 1-pixel shift of a 10 × 10 box already drops IoU to 0.82 ([IoU and NMS](../iou-nms/)).
+    - **Labels are noisier.** Annotators draw small boxes less consistently.
+
+    **Levers, with their cost:**
+
+    1. **A finer pyramid level** (P2, stride 4) or smaller anchors on P3. P2 has 4× the locations of P3, so the head and NMS cost grow a lot.
+    2. **A larger input.** Convolution cost grows with the number of pixels: 640 → 1280 is 4× the compute.
+    3. **Tiling** (the SAHI library is one example). Cut a large image into overlapping tiles at full resolution, run the detector on each tile, shift the boxes back, then run NMS or box fusion across tiles. The overlap (often about 20%) makes sure an object on a tile edge is whole in at least one tile. Cost: a 3840 × 2160 frame in 640 × 640 tiles with a 512-pixel step needs $8 \times 4 = 32$ forward passes.
+    4. **Anchors and assignment that fit the data.** Choose anchor sizes from your boxes, for example with k-means on box sizes using $1 - \mathrm{IoU}$ as the distance (YOLOv2 did this). Or use ATSS, or an anchor-free detector with dynamic assignment.
+    5. **Data.** Copy-paste small objects into more images, or oversample images that contain them.
+
+    Measure the effect with AP for small objects and recall per size bucket, not only overall mAP.
+  ru: |
+    «Наш детектор пропускает мелочь» — самая частая жалоба в детекции. В COCO «маленький» (small) значит площадь меньше 32² пикселей, и таких объектов около 41%. AP на маленьких объектах обычно самое низкое число у детектора.
+
+    **Почему маленькие объекты трудные:**
+
+    - **Мало пикселей, слабые признаки.** При stride 32 объект 20 × 20 меньше одной клетки. Уменьшение разрешения уже смешало его с фоном.
+    - **Anchors могут не подходить.** У объекта 12 × 12 внутри anchor 32 × 32 IoU не больше $144 / 1024 = 0.14$. Порог 0.5 он не пройдёт никогда.
+    - **IoU суров к маленьким боксам.** Сдвиг бокса 10 × 10 на 1 пиксель уже роняет IoU до 0.82 ([IoU и NMS](../iou-nms/)).
+    - **Разметка шумнее.** Разметчики рисуют маленькие боксы менее согласованно.
+
+    **Рычаги и их цена:**
+
+    1. **Более подробный уровень пирамиды** (P2, stride 4) или меньшие anchors на P3. У P2 в 4 раза больше точек, чем у P3, поэтому стоимость головы и NMS сильно растёт.
+    2. **Больше вход.** Стоимость свёрток растёт с числом пикселей: 640 → 1280 — это в 4 раза больше вычислений.
+    3. **Тайлинг (tiling)**, например библиотека SAHI. Режем большую картинку на перекрывающиеся тайлы в полном разрешении, запускаем детектор на каждом, сдвигаем боксы обратно и запускаем NMS или слияние боксов (box fusion) по всем тайлам. Перекрытие (часто около 20%) гарантирует, что объект на краю тайла целиком попадёт хотя бы в один тайл. Цена: кадр 3840 × 2160 в тайлах 640 × 640 с шагом 512 пикселей — это $8 \times 4 = 32$ прохода сети.
+    4. **Anchors и назначение меток под данные.** Подберите размеры anchors по своим боксам, например k-means по размерам боксов с расстоянием $1 - \mathrm{IoU}$ (так делал YOLOv2). Или ATSS, или детектор без anchors с динамическим назначением.
+    5. **Данные.** Вклеивайте маленькие объекты в другие картинки (copy-paste) или чаще показывайте картинки, где они есть (oversampling).
+
+    Измеряйте эффект по AP на маленьких объектах и recall по группам размеров, а не только по общему mAP.
+
+augment.teaser: { en: "what changes when augmentations must move boxes too: flips, crops, multi-scale, mosaic", ru: "что меняется, когда аугментации должны двигать и боксы: отражения, кропы, multi-scale, mosaic" }
+augment.body:
+  en: |
+    In detection every geometric augmentation must move the boxes too. A wrong box transform is a silent bug: training runs, and accuracy is just lower.
+
+    - **Horizontal flip:** $x_1' = W - x_2$, $x_2' = W - x_1$. Swap the two, or the box gets negative width.
+    - **Crop:** clip the boxes to the crop. Drop boxes that became tiny or are mostly cut off. Otherwise the model learns "an object" from a few pixels of its edge.
+    - **Multi-scale training:** a random input size each step. For example, detectron2's RetinaNet config picks the short side from 640 to 800 in steps of 32.
+    - **Mosaic** (YOLOv4; on by default in Ultralytics YOLO): four images in a 2 × 2 grid around a random centre. Each sample has more objects, more context and smaller objects. Mosaic images do not look like real ones, so it is usually turned off for the last epochs (YOLOX: the last 15; Ultralytics: `close_mosaic=10`).
+    - **MixUp, copy-paste and colour jitter** are also common. Colour changes do not touch the boxes.
+    - **Rotation:** the axis-aligned box of a rotated object is larger than the object. Keep angles small, or use rotated-box labels.
+  ru: |
+    В детекции каждая геометрическая аугментация должна двигать и боксы. Неверное преобразование боксов — тихий баг: обучение идёт, просто точность ниже.
+
+    - **Горизонтальное отражение (flip):** $x_1' = W - x_2$, $x_2' = W - x_1$. Поменяйте их местами, иначе у бокса будет отрицательная ширина.
+    - **Кроп (crop):** обрежьте боксы по кропу. Выбросьте боксы, которые стали крошечными или почти целиком срезаны. Иначе модель учит «объект» по нескольким пикселям его края.
+    - **Multi-scale обучение:** случайный размер входа на каждом шаге. Например, конфиг RetinaNet в detectron2 выбирает короткую сторону от 640 до 800 с шагом 32.
+    - **Mosaic** (YOLOv4; включён по умолчанию в Ultralytics YOLO): четыре картинки в сетке 2 × 2 вокруг случайного центра. В каждом примере больше объектов, больше контекста и больше мелких объектов. Картинки mosaic не похожи на настоящие, поэтому в последние эпохи его обычно выключают (YOLOX — последние 15; Ultralytics — `close_mosaic=10`).
+    - **MixUp, copy-paste и цветовые искажения** тоже частые. Изменение цвета боксы не трогает.
+    - **Поворот (rotation):** бокс по осям вокруг повёрнутого объекта больше самого объекта. Держите углы маленькими или используйте разметку повёрнутыми боксами.
+
+h.detrfix: { en: "Why DETR trains slowly, and how later DETRs fixed it", ru: "Почему DETR обучается медленно и как это исправили" }
+detrfix.teaser: { en: "Deformable DETR, query boxes, denoising, one-to-many helpers, RT-DETR", ru: "Deformable DETR, queries как боксы, denoising, вспомогательное один-ко-многим, RT-DETR" }
+detrfix.body:
+  en: |
+    DETR-style detectors are now among the most accurate and also run in real time. Interviewers ask what changed since the 500-epoch original.
+
+    **Why the original is slow:**
+
+    1. **Attention starts flat.** At the start, every query attends almost equally to all ~1,000 image tokens. It must slowly learn to look at a small region.
+    2. **The matching is unstable early.** A query can be matched to different objects in consecutive steps, so its target keeps jumping.
+    3. **Few positives.** One-to-one matching gives exactly one positive per object. An anchor-based detector gives several.
+    4. **One coarse feature map** (stride 32), which also hurts small objects.
+
+    **The fixes:**
+
+    - **Deformable DETR** (Zhu et al., ICLR 2021). Each query attends only to a few sampled points (4 per head per level) around a reference point, on several feature levels. The cost no longer grows with the square of the token count, so multi-scale features fit. It beat DETR, especially on small objects, with 10× fewer epochs (50 instead of 500).
+    - **Queries as boxes** (DAB-DETR and others). Each query carries an explicit box (x, y, w, h) that each decoder layer refines. The query now has a clear meaning: "look here".
+    - **Denoising** (DN-DETR, CVPR 2022). Add noisy copies of the true boxes and labels as extra queries during training. Their targets are known (the original objects), so they need no matching. They teach box refinement directly and make training more stable. **DINO** (Zhang et al., 2022) adds contrastive denoising: copies with larger noise must answer ∅, which teaches the model to reject near-duplicates.
+    - **One-to-many helpers** (Group DETR, H-DETR, Co-DETR). During training only, add extra queries or heads with one-to-many assignment to get more positive signal. At inference only the one-to-one part runs, so there is still no NMS. YOLOv10's two heads use the same idea.
+    - **RT-DETR** (Zhao et al., Baidu; CVPR 2024). A real-time DETR. Its hybrid encoder uses attention only on the coarsest level and mixes scales with cheaper convolution-style fusion. It picks the starting queries from the encoder's best-scoring features. You can drop decoder layers at inference to trade accuracy for speed without retraining. Later real-time DETRs include D-FINE and RF-DETR.
+  ru: |
+    Детекторы в стиле DETR сейчас среди самых точных и работают ещё и в реальном времени. Интервьюеры спрашивают, что изменилось со времён исходной версии на 500 эпох.
+
+    **Почему исходный DETR медленный:**
+
+    1. **Attention стартует ровным.** В начале каждый query смотрит почти одинаково на все ~1000 токенов картинки. Ему нужно долго учиться смотреть на маленькую область.
+    2. **Сопоставление нестабильно в начале.** Query на соседних шагах может сопоставляться с разными объектами, и его цель всё время прыгает.
+    3. **Мало позитивов.** Один-к-одному даёт ровно один позитив на объект. Детектор с anchors даёт несколько.
+    4. **Одна грубая карта признаков** (stride 32), что бьёт ещё и по маленьким объектам.
+
+    **Исправления:**
+
+    - **Deformable DETR** (Zhu et al., ICLR 2021). Каждый query смотрит только на несколько выбранных точек (4 на голову на уровень) около опорной точки, на нескольких уровнях признаков. Стоимость больше не растёт как квадрат числа токенов, поэтому влезают многомасштабные признаки. Он обошёл DETR, особенно на маленьких объектах, за в 10 раз меньше эпох (50 вместо 500).
+    - **Queries как боксы** (DAB-DETR и другие). Каждый query несёт явный бокс (x, y, w, h), который уточняет каждый слой декодера. У query появляется понятный смысл: «смотри сюда».
+    - **Denoising** (DN-DETR, CVPR 2022). При обучении добавляем зашумлённые копии истинных боксов и меток как дополнительные queries. Их цели известны (исходные объекты), сопоставление им не нужно. Они напрямую учат уточнять боксы и делают обучение стабильнее. **DINO** (Zhang et al., 2022) добавляет contrastive denoising: копии с более сильным шумом должны ответить ∅, и модель учится отвергать почти-дубли.
+    - **Вспомогательное один-ко-многим** (Group DETR, H-DETR, Co-DETR). Только при обучении добавляем дополнительные queries или головы с назначением один-ко-многим, чтобы получить больше позитивного сигнала. На инференсе работает только часть один-к-одному, поэтому NMS по-прежнему не нужен. Две головы YOLOv10 используют ту же идею.
+    - **RT-DETR** (Zhao et al., Baidu; CVPR 2024). DETR реального времени. Его гибридный энкодер использует attention только на самом грубом уровне и смешивает масштабы более дешёвым свёрточным слиянием. Стартовые queries он выбирает из признаков энкодера с лучшими score. Слои декодера можно убирать на инференсе, меняя точность на скорость без переобучения. Более поздние DETR реального времени — D-FINE и RF-DETR.
+
+h.speed: { en: "Speed vs accuracy, export and deployment", ru: "Скорость и точность, экспорт и деплой" }
+speed.teaser: { en: "the knobs, why FLOPs are not latency, ONNX/TensorRT, NMS inside the graph, INT8", ru: "ручки, почему FLOPs — не latency, ONNX/TensorRT, NMS внутри графа, INT8" }
+speed.body:
+  en: |
+    A detector that is accurate but misses the frame budget is useless. Senior candidates are expected to know where the time goes.
+
+    **The knobs:**
+
+    - **Backbone size.** Most families ship n / s / m / l / x variants.
+    - **Input size.** Compute grows with the pixels: 640 → 960 is $1.5^2 = 2.25$×.
+    - **Candidates and NMS:** the score threshold, top-k before NMS, max detections. See [IoU and NMS](../iou-nms/).
+    - **Decoder layers** in DETR-style models.
+    - **Precision:** FP16, INT8 ([quantization](../../llm/quantization/)).
+
+    **FLOPs are not latency.** Two models with the same FLOPs can differ 2× in speed.
+
+    - Depthwise and grouped convolutions have few FLOPs but read a lot of memory per FLOP. The GPU waits for memory.
+    - Reshape, concat, upsample and many small layers cost time but almost no FLOPs.
+    - At batch size 1 the GPU is under-used.
+    - Pre-processing (decode, resize, letterbox, normalise), post-processing (decoding, NMS) and copies between CPU and GPU often run outside the model, sometimes on the CPU.
+
+    Measure end to end on the target device, after warm-up, and report p50 / p95 / p99.
+
+    **Export.** PyTorch → ONNX → an engine for the device: TensorRT (NVIDIA), OpenVINO (Intel), Core ML (Apple), TFLite (Android). Things to check:
+
+    - **Unsupported or slow ops.** For example, deformable attention usually needs a custom kernel or plugin.
+    - **NMS inside the graph.** ONNX has a `NonMaxSuppression` op, and TensorRT has NMS plugins such as EfficientNMS. Otherwise NMS runs on the CPU, and you pay for copying thousands of boxes. In-graph NMS usually returns a fixed-size, padded output plus a count of valid detections.
+    - **Dynamic vs fixed input shapes.** Fixed shapes are faster; dynamic ones are more flexible.
+
+    **INT8.** Post-training quantization with a calibration set of a few hundred representative images, or quantization-aware training. The box regression and the last layers are usually more sensitive than the backbone, and small objects suffer first. Check AP by object size after quantizing. If needed, keep the sensitive layers in FP16.
+
+    **Check the exported model.** Run the same images through PyTorch and the engine. Compare the matched boxes (their IoU should be close to 1), the scores and the mAP on the validation set.
+  ru: |
+    Точный детектор, который не укладывается в бюджет кадра, бесполезен. От Senior ждут, что он знает, куда уходит время.
+
+    **Ручки:**
+
+    - **Размер backbone.** У большинства семейств есть варианты n / s / m / l / x.
+    - **Размер входа.** Вычисления растут с числом пикселей: 640 → 960 — это $1.5^2 = 2.25$×.
+    - **Кандидаты и NMS:** порог score, top-k перед NMS, максимум детекций. См. [IoU и NMS](../iou-nms/).
+    - **Слои декодера** в моделях в стиле DETR.
+    - **Точность чисел:** FP16, INT8 ([квантизация](../../llm/quantization/)).
+
+    **FLOPs — это не latency.** Две модели с одинаковыми FLOPs могут отличаться по скорости в 2 раза.
+
+    - У depthwise и групповых свёрток мало FLOPs, но они читают много памяти на один FLOP. GPU ждёт память.
+    - Reshape, concat, upsample и множество маленьких слоёв стоят времени, но почти не дают FLOPs.
+    - При batch size 1 GPU загружен не полностью.
+    - Препроцессинг (декодирование картинки, ресайз, letterbox, нормализация), постпроцессинг (декодирование боксов, NMS) и копирование между CPU и GPU часто идут вне модели, иногда на CPU.
+
+    Меряйте целиком (end to end) на целевом устройстве, после прогрева, и показывайте p50 / p95 / p99.
+
+    **Экспорт.** PyTorch → ONNX → движок для устройства: TensorRT (NVIDIA), OpenVINO (Intel), Core ML (Apple), TFLite (Android). Что проверить:
+
+    - **Неподдерживаемые или медленные операции.** Например, deformable attention обычно требует своего ядра или плагина.
+    - **NMS внутри графа.** В ONNX есть операция `NonMaxSuppression`, в TensorRT — NMS-плагины, например EfficientNMS. Иначе NMS работает на CPU, и вы платите за копирование тысяч боксов. NMS в графе обычно возвращает выход фиксированного размера, дополненный пустыми строками, плюс число настоящих детекций.
+    - **Динамический или фиксированный размер входа.** Фиксированный быстрее, динамический гибче.
+
+    **INT8.** Квантизация после обучения (post-training quantization) с калибровочным набором из нескольких сотен типичных картинок или обучение с учётом квантизации (quantization-aware training). Регрессия боксов и последние слои обычно чувствительнее backbone, и первыми страдают маленькие объекты. После квантизации проверьте AP по размерам объектов. Если нужно, оставьте чувствительные слои в FP16.
+
+    **Проверьте экспортированную модель.** Прогоните одни и те же картинки через PyTorch и через движок. Сравните сопоставленные боксы (их IoU должен быть близок к 1), score и mAP на валидации.
+
+h.bugs: { en: "Silent bugs and how to find them", ru: "Тихие баги и как их найти" }
+bugs.teaser: { en: "box formats, augmentations, anchors that do not fit, empty images, class-id offsets, resize mismatch", ru: "форматы боксов, аугментации, неподходящие anchors, пустые картинки, сдвиг id классов, разный ресайз" }
+bugs.body:
+  en: |
+    Most "the model does not learn" tickets in detection are data and pipeline bugs. Nothing crashes; mAP is just low.
+
+    1. **Box format.** xyxy vs xywh vs cxcywh, and normalised (0–1) vs pixels. Symptom: the loss falls, but mAP is near 0. Check: **draw the boxes from the data loader's output**, after augmentation, on the image. It is the most useful ten minutes in detection.
+    2. **Augmentations that do not move the boxes**, or move them wrong (a flip without swapping x1 and x2, a resize of the image only). Check: draw after augmentation, for each augmentation alone.
+    3. **Anchors that do not fit the data.** For example, objects of 8–16 pixels with a smallest anchor of 32. Check: for every object, its best IoU with any anchor. Plot the histogram, and count the share below the positive threshold. Fix: anchor sizes from the data, a finer level, or ATSS.
+    4. **Images with no objects.** Some pipelines crash on an empty `(0, 4)` box tensor, or drop such images quietly. Then the model never sees pure background and gives more false positives in production. torchvision's detection models accept empty targets. Check: count empty images in the dataset and in what the loader actually yields.
+    5. **Class-id offsets.** torchvision's Faster R-CNN reserves 0 for background, so `num_classes = K + 1` and labels start at 1. COCO category ids run from 1 to 90 with gaps, for 80 classes. YOLO label files use 0-based ids. Symptom: every class is shifted by one ("cars detected as bicycles"). Check: the confusion matrix shows a shifted diagonal.
+    6. **Train/inference pre-processing mismatch.** Training used a letterbox (keep the aspect ratio, pad), but inference stretches the image. Or the size, BGR vs RGB, or the normalisation mean/std differ. Boxes come out shifted or squashed; AP75 drops much more than AP50. Check: run the training pre-processing on one validation image and compare the outputs.
+    7. **Undoing the letterbox wrongly.** Subtract the padding first, then divide by the scale. In the other order the boxes are offset.
+    8. **Degenerate boxes.** After clipping, $x_2 \le x_1$ gives $\ln(w) = -\infty$ and a NaN loss. torchvision raises an error for such boxes during training. Filter boxes smaller than 1–2 pixels in the loader.
+    9. **EXIF rotation.** Phone photos are often stored rotated, with an EXIF tag. If the labelling tool applied the tag and your loader does not, every box is wrong. Check a few portrait photos.
+
+    **Debug order:** draw the ground truth → overfit 10 images (train AP should get close to 100%) → check positives per object → only then tune the model.
+  ru: |
+    Большинство тикетов «модель не учится» в детекции — это баги данных и пайплайна. Ничего не падает, просто mAP низкий.
+
+    1. **Формат боксов.** xyxy, xywh или cxcywh, нормированные (0–1) или в пикселях. Симптом: лосс падает, а mAP около 0. Проверка: **нарисуйте боксы из выхода загрузчика данных**, после аугментаций, прямо на картинке. Это самые полезные десять минут в детекции.
+    2. **Аугментации, которые не двигают боксы**, или двигают неправильно (отражение без перестановки x1 и x2, ресайз только картинки). Проверка: рисуйте после аугментации, для каждой аугментации отдельно.
+    3. **Anchors не подходят к данным.** Например, объекты 8–16 пикселей, а самый маленький anchor — 32. Проверка: для каждого объекта его лучший IoU с каким-нибудь anchor. Постройте гистограмму и посчитайте долю ниже порога позитива. Исправление: размеры anchors по данным, более подробный уровень или ATSS.
+    4. **Картинки без объектов.** Некоторые пайплайны падают на пустом тензоре боксов `(0, 4)` или тихо выбрасывают такие картинки. Тогда модель никогда не видит чистый фон и в продакшене даёт больше ложных срабатываний. Модели детекции из torchvision принимают пустые цели. Проверка: посчитайте пустые картинки в датасете и в том, что реально выдаёт загрузчик.
+    5. **Сдвиг id классов.** Faster R-CNN из torchvision занимает 0 под фон, поэтому `num_classes = K + 1`, а метки начинаются с 1. Id категорий COCO идут от 1 до 90 с пропусками, на 80 классов. Файлы разметки YOLO используют id с 0. Симптом: каждый класс сдвинут на один («машины детектируются как велосипеды»). Проверка: в матрице ошибок (confusion matrix) диагональ сдвинута.
+    6. **Разный препроцессинг на обучении и инференсе.** На обучении был letterbox (пропорции сохранены, поля добавлены), а на инференсе картинку растягивают. Или отличаются размер, BGR и RGB, среднее и std нормализации. Боксы выходят сдвинутыми или сплющенными; AP75 падает намного сильнее, чем AP50. Проверка: прогоните препроцессинг обучения на одной картинке из валидации и сравните выходы.
+    7. **Неправильно отменённый letterbox.** Сначала вычтите поля, потом разделите на масштаб. В обратном порядке боксы сдвинуты.
+    8. **Вырожденные боксы.** После обрезки $x_2 \le x_1$ даёт $\ln(w) = -\infty$ и NaN в лоссе. torchvision при обучении выдаёт ошибку на таких боксах. Отфильтруйте в загрузчике боксы меньше 1–2 пикселей.
+    9. **Поворот по EXIF.** Фото с телефона часто хранятся повёрнутыми, с тегом EXIF. Если инструмент разметки применил тег, а ваш загрузчик нет, все боксы неверны. Проверьте несколько вертикальных фото.
+
+    **Порядок отладки:** нарисовать истинные боксы → переобучить модель на 10 картинках (AP на обучении должен подойти близко к 100%) → проверить число позитивов на объект → и только потом настраивать модель.
+
+h.choose: { en: "Choosing a detector, data and evaluation", ru: "Выбор детектора, данные и оценка" }
+choose.intro:
+  en: "At Lead level the question is not \"which architecture is best\" but \"what will work for this product, on this hardware, with this budget and these licences\"."
+  ru: "На уровне Lead вопрос не «какая архитектура лучше», а «что сработает для этого продукта, на этом железе, с этим бюджетом и с этими лицензиями»."
+choose.teaser: { en: "latency budget, closed-set vs open-vocabulary, labelling cost and licences", ru: "бюджет latency, закрытый набор классов или open-vocabulary, стоимость разметки и лицензии" }
+choose.body:
+  en: |
+    The choice of network matters less than the data and the constraints. Start from the constraints.
+
+    **1. The constraints, written as numbers.**
+
+    - Latency on the target hardware, end to end. At 30 FPS a frame has 33 ms for everything.
+    - The classes: how many, fixed or changing, how rare.
+    - Object sizes and scenes (small objects, crowds, night).
+    - Labelled data you have and can afford.
+    - Export path (TensorRT, an NPU, a phone) and the licence the product can accept.
+
+    **2. Closed-set vs open-vocabulary.**
+
+    - A **closed-set** detector knows a fixed list of classes from its training labels. It is fast and accurate on those classes.
+    - An **open-vocabulary** detector takes class names as text prompts, using CLIP-style text embeddings ([contrastive learning and CLIP](../contrastive-clip/)). Examples: OWL-ViT and OWLv2, Grounding DINO, YOLO-World. Pros: no labels needed to start; a new class is a new prompt. Cons: usually slower, less accurate than a model fine-tuned on your narrow classes, sensitive to wording ("forklift" vs "fork-lift truck"), and scores mean different things for different prompts.
+    - **A common pattern:** pre-label your images with an open-vocabulary model, let humans correct the labels, then train a small closed-set detector for production.
+
+    **3. Labelling cost.** Boxes are much cheaper than masks. Polygon masks take several times longer per object. Ask whether the product needs masks at all.
+
+    **4. Licences: check the code and the weights separately.** From the GitHub repositories, checked in December 2026:
+
+    <div class="table-wrap">
+
+    | Code | Licence |
+    |---|---|
+    | Ultralytics (YOLOv5, YOLOv8, YOLO11) | AGPL-3.0, or a paid enterprise licence |
+    | YOLOv10 (THU-MIG) | AGPL-3.0 |
+    | YOLOv7, YOLOv9 (WongKinYiu), YOLO-World | GPL-3.0 |
+    | YOLOX, detectron2, MMDetection, DETR, Deformable DETR, RT-DETR, Grounding DINO | Apache-2.0 |
+    | torchvision | BSD-3-Clause |
+    | RF-DETR | Apache-2.0 for most sizes; some sizes under Roboflow's own platform licence |
+
+    </div>
+
+    AGPL-3.0 can require you to publish your application's source code, also when users only reach it over a network. Pretrained weights can carry their own terms, and datasets too: COCO's annotations are CC BY 4.0, while its images keep their Flickr terms. Licences change, so check again and ask your legal team before shipping.
+
+    **5. Decide with an experiment.** Shortlist 2–3 candidates. Fine-tune each on your data. Compare them on your own validation set (per class and per object size) and on the target device (p99 latency, after export and quantization). Add the engineering cost: export support, licence, and the team's experience.
+  ru: |
+    Выбор сети важен меньше, чем данные и ограничения. Начните с ограничений.
+
+    **1. Ограничения, записанные числами.**
+
+    - Latency на целевом железе, целиком. При 30 FPS у кадра 33 мс на всё.
+    - Классы: сколько, фиксированные или меняются, насколько редкие.
+    - Размеры объектов и сцены (мелкие объекты, толпы, ночь).
+    - Сколько размеченных данных есть и сколько вы можете себе позволить.
+    - Путь экспорта (TensorRT, NPU, телефон) и лицензия, которую может принять продукт.
+
+    **2. Закрытый набор классов или open-vocabulary.**
+
+    - Детектор с **закрытым набором (closed-set)** знает фиксированный список классов из своей разметки. Он быстрый и точный на этих классах.
+    - Детектор с **открытым словарём (open-vocabulary)** принимает названия классов как текстовые промпты и использует текстовые эмбеддинги в стиле CLIP ([contrastive learning и CLIP](../contrastive-clip/)). Примеры: OWL-ViT и OWLv2, Grounding DINO, YOLO-World. Плюсы: для старта не нужна разметка; новый класс — это новый промпт. Минусы: обычно медленнее, менее точен, чем модель, дообученная на ваших узких классах, чувствителен к формулировке («forklift» или «fork-lift truck»), а score значат разное для разных промптов.
+    - **Частый подход:** разметить картинки заранее моделью open-vocabulary, дать людям исправить разметку и обучить маленький детектор с закрытым набором для продакшена.
+
+    **3. Стоимость разметки.** Боксы намного дешевле масок. Маска-полигон занимает в несколько раз больше времени на объект. Спросите, нужны ли продукту маски вообще.
+
+    **4. Лицензии: проверяйте код и веса отдельно.** По репозиториям на GitHub, проверено в декабре 2026:
+
+    <div class="table-wrap">
+
+    | Код | Лицензия |
+    |---|---|
+    | Ultralytics (YOLOv5, YOLOv8, YOLO11) | AGPL-3.0 или платная корпоративная лицензия |
+    | YOLOv10 (THU-MIG) | AGPL-3.0 |
+    | YOLOv7, YOLOv9 (WongKinYiu), YOLO-World | GPL-3.0 |
+    | YOLOX, detectron2, MMDetection, DETR, Deformable DETR, RT-DETR, Grounding DINO | Apache-2.0 |
+    | torchvision | BSD-3-Clause |
+    | RF-DETR | Apache-2.0 для большинства размеров; некоторые размеры — под собственной платформенной лицензией Roboflow |
+
+    </div>
+
+    AGPL-3.0 может потребовать опубликовать исходный код вашего приложения, даже если пользователи обращаются к нему только по сети. У предобученных весов могут быть свои условия, и у датасетов тоже: разметка COCO — под CC BY 4.0, а картинки сохраняют условия Flickr. Лицензии меняются, поэтому перепроверьте и спросите юристов до выпуска.
+
+    **5. Решайте экспериментом.** Отберите 2–3 кандидата. Дообучите каждого на своих данных. Сравните на своей валидации (по классам и по размерам объектов) и на целевом устройстве (p99 latency, после экспорта и квантизации). Добавьте инженерную стоимость: поддержку экспорта, лицензию и опыт команды.
+
+data.teaser: { en: "a labelling guide, missing labels, pre-labelling, active learning and splits", ru: "инструкция для разметки, пропущенные метки, предразметка, active learning и разбиение данных" }
+data.body:
+  en: |
+    In detection, label quality limits accuracy more than the model does. A Lead owns the data plan.
+
+    1. **Write the labelling guide first.** Define each class with examples and edge cases. Occluded objects: box the visible part or the full extent? Objects cut by the image edge? Groups and crowds? The smallest size to label? Reflections and pictures of objects? Unclear rules cost more AP than the model choice.
+    2. **Pilot.** Have 2–3 annotators label the same few hundred images. Measure how well they agree: the IoU between their boxes and the objects one of them missed. Fix the guide, then scale up.
+    3. **Missing labels hurt a lot.** An unlabelled object becomes background in training. The model is punished for finding it, and it is counted as a false positive in evaluation. To find missing labels, run the model on the training set and review confident detections that have no ground truth.
+    4. **Pre-label to save time.** Let your current model or an open-vocabulary model draw boxes, and have humans correct them. Watch for bias: annotators tend to accept wrong boxes.
+    5. **Active learning.** Label first the images where the model is unsure, where two model versions disagree, from new cameras or sites, and with rare classes.
+    6. **Count instances, not images.** A long-tail class needs targeted collection.
+    7. **Split by scene, camera or video, not by frame.** Neighbouring frames are near-duplicates. A random split leaks the test set into training and makes the numbers look better than they are.
+    8. **Version the data and audit it.** Every model version points to a dataset version. Re-check a random sample of labels regularly.
+  ru: |
+    В детекции качество разметки ограничивает точность сильнее, чем модель. Lead отвечает за план данных.
+
+    1. **Сначала напишите инструкцию для разметки.** Определите каждый класс с примерами и пограничными случаями. Перекрытые объекты: бокс по видимой части или по полному объекту? Объекты, обрезанные краем картинки? Группы и толпы? Минимальный размер для разметки? Отражения и изображения объектов? Нечёткие правила стоят больше AP, чем выбор модели.
+    2. **Пилот.** Пусть 2–3 разметчика разметят одни и те же несколько сотен картинок. Измерьте, насколько они согласны: IoU между их боксами и объекты, которые кто-то из них пропустил. Исправьте инструкцию и только потом масштабируйте.
+    3. **Пропущенные метки сильно вредят.** Неразмеченный объект на обучении становится фоном. Модель наказывают за то, что она его нашла, а в оценке он считается ложным срабатыванием. Чтобы найти пропуски, прогоните модель по обучающему набору и просмотрите уверенные детекции, у которых нет истинного бокса.
+    4. **Предразметка экономит время.** Пусть текущая модель или модель open-vocabulary нарисует боксы, а люди их исправят. Следите за смещением: разметчики склонны принимать неверные боксы.
+    5. **Active learning.** Сначала размечайте картинки, где модель не уверена, где две версии модели не согласны, с новых камер или площадок и с редкими классами.
+    6. **Считайте объекты, а не картинки.** Редкому классу из «длинного хвоста» нужен целевой сбор данных.
+    7. **Делите по сценам, камерам или видео, а не по кадрам.** Соседние кадры — почти дубли. Случайное разбиение протекает тестом в обучение, и числа выглядят лучше, чем есть.
+    8. **Версионируйте и проверяйте данные.** Каждая версия модели ссылается на версию датасета. Регулярно перепроверяйте случайную выборку разметки.
+
+eval.teaser: { en: "metrics by class, size and condition; error breakdown; online tests and monitoring without labels", ru: "метрики по классам, размерам и условиям; разбор ошибок; онлайн-тесты и мониторинг без разметки" }
+eval.body:
+  en: |
+    One mAP number picks a model. It does not tell you whether the product works. A Lead designs the evaluation that does.
+
+    **Offline:**
+
+    - **COCO AP** ([metrics](../../core/metrics/)) to compare models, plus **per class**, **per object size** (small / medium / large, or pixel bins that fit your product) and **per condition** (night, rain, crowd, each camera).
+    - **AP50 vs AP75.** A big gap between them points to localisation problems, not detection problems.
+    - **Error breakdown** with a tool such as TIDE: classification, localisation, both, duplicate, background and missed errors. It tells you what to fix next.
+    - **The product metric at an operating point:** recall at a fixed precision for each class, or false alarms per hour or per 1,000 frames.
+    - **Confidence intervals.** Many slices have only a few dozen objects; report the uncertainty.
+    - **Latency on the device**, p99, on the most crowded frames.
+
+    **Online:**
+
+    - Run the new model in **shadow mode** next to the old one and compare outputs. Then a canary or an A/B test.
+    - Send a sample of outputs to **human review** every week. Add every production failure to a regression set.
+
+    **Monitoring without labels.** In production you have no ground truth, so watch proxies:
+
+    - inputs: brightness, resolution, camera id;
+    - outputs: detections per frame, class mix, score histograms, box size distribution, the share of low-confidence detections.
+
+    Alert on sudden shifts: a camera was moved, a lens is dirty, a new site came online. Back them with regular labelled audit samples. Keep a fixed "golden" test set and a rolling set of recent data, and test every retrained model on both.
+  ru: |
+    Одно число mAP помогает выбрать модель. Но оно не говорит, работает ли продукт. Lead проектирует оценку, которая это показывает.
+
+    **Офлайн:**
+
+    - **COCO AP** ([метрики](../../core/metrics/)) для сравнения моделей, плюс **по классам**, **по размерам объектов** (small / medium / large или группы по пикселям под ваш продукт) и **по условиям** (ночь, дождь, толпа, каждая камера).
+    - **AP50 и AP75.** Большой разрыв между ними указывает на проблемы локализации, а не детекции.
+    - **Разбор ошибок** инструментом вроде TIDE: ошибки классификации, локализации, обе сразу, дубли, фон и пропуски. Он говорит, что чинить дальше.
+    - **Продуктовая метрика в рабочей точке:** recall при фиксированной precision для каждого класса или ложные тревоги в час или на 1000 кадров.
+    - **Доверительные интервалы.** Во многих срезах всего несколько десятков объектов; показывайте неопределённость.
+    - **Latency на устройстве**, p99, на самых плотных кадрах.
+
+    **Онлайн:**
+
+    - Запустите новую модель в **shadow mode** рядом со старой и сравнивайте выходы. Потом canary или A/B-тест.
+    - Каждую неделю отправляйте выборку выходов на **ручную проверку**. Каждую ошибку из продакшена добавляйте в регрессионный набор.
+
+    **Мониторинг без разметки.** В продакшене истинных боксов нет, поэтому следите за косвенными признаками:
+
+    - входы: яркость, разрешение, id камеры;
+    - выходы: число детекций на кадр, доли классов, гистограммы score, распределение размеров боксов, доля детекций с низкой уверенностью.
+
+    Ставьте алерты на резкие сдвиги: камеру передвинули, объектив загрязнился, подключилась новая площадка. Подкрепляйте их регулярными размеченными выборками для проверки. Держите фиксированный «золотой» тестовый набор и скользящий набор свежих данных и проверяйте каждую переобученную модель на обоих.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Ignored anchors are negatives." Ignored anchors get no loss at all. Only anchors below the negative threshold learn "background".
+    - "Anchor-free detectors have no assignment problem." They still decide which locations are positives for which object: FCOS by box and size range, YOLOX by SimOTA, YOLOv8 by TAL.
+    - Regressing the raw width, or $w/w_a - 1$. The standard target is $\ln(w / w_a)$: symmetric for growing and shrinking, and $e^{d_w}$ never gives a negative width.
+    - "DETR is YOLO with a transformer." What removes NMS is the one-to-one Hungarian matching. A transformer trained with one-to-many assignment still needs NMS.
+    - "Focal loss's α = 0.25 gives the rare objects more weight." It gives them the *smaller* weight; $\gamma$ already removes most of the easy background loss.
+    - "More anchors per location is always better." More anchors mean more negatives, more compute and more tuning. ATSS works with one anchor per location.
+    - "Doubling the input size costs a bit more." Convolution cost grows with the pixels: 2× the side is 4× the compute.
+  ru: |
+    - «Игнорируемые anchors — это негативы». У игнорируемых anchors нет лосса вообще. «Фон» учат только anchors ниже порога негатива.
+    - «У детекторов без anchors нет проблемы назначения меток». Им всё равно нужно решать, какие точки — позитивы и для какого объекта: FCOS — по боксу и диапазону размеров, YOLOX — через SimOTA, YOLOv8 — через TAL.
+    - Регрессировать сырую ширину или $w/w_a - 1$. Стандартная цель — $\ln(w / w_a)$: симметрична для увеличения и уменьшения, а $e^{d_w}$ никогда не даёт отрицательную ширину.
+    - «DETR — это YOLO с трансформером». NMS убирает сопоставление один-к-одному венгерским алгоритмом. Трансформеру, обученному с назначением один-ко-многим, NMS всё равно нужен.
+    - «α = 0.25 в focal loss даёт редким объектам больший вес». Он даёт им *меньший* вес; $\gamma$ и так убирает большую часть лосса лёгкого фона.
+    - «Чем больше anchors на точку, тем лучше». Больше anchors — больше негативов, вычислений и настройки. ATSS работает с одним anchor на точку.
+    - «Удвоить размер входа — немного дороже». Стоимость свёрток растёт с числом пикселей: сторона в 2 раза больше — вычислений в 4 раза больше.
