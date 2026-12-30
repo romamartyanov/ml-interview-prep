@@ -66,7 +66,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 10 | cnn-architectures | cv/15 | mid | cnn- | (optional) | queued |
 | 11 | segmentation | cv/35 | mid | seg- | (optional) | queued |
 
-**Vault index on the Mac:** this machine's vault is older than the one the committed `src/data/vault-index.json` (4,710 notes) was built from. Build here with `VAULT_DIR=/nonexistent npm run build` (the index script then keeps the committed file), and never commit an index rebuilt from this vault.
+**Vault index (checked 2026-12-30):** the vault on the Mac is the sync-7 knowledge graph and matches the latest Telegram backup (`uv run tgkg backup status` → vault unchanged). The index committed from the Linux machine came from an older vault layout (33 notes have since moved into family hubs), so it was rebuilt from the Mac vault (4,660 notes; every page's vault picks still resolve). Before rebuilding the index on any machine, run `uv run tgkg backup status` / `backup pull` in `ml_knowledge_graph_sync/` so the vault is the newest one.
 
 `tokenization` (llm/5, Mid, `tok-`, `bpe-numpy`) and `loss-functions` (core/25, Mid, `loss-`, `losses-numpy`, from TOPIC_MAP Batch 5) were written and fact-checked on 2026-12-30. To save time, each topic was written by four parallel agents in one worktree (text, viz, questions, drill; each touching only its own files), then merged and fact-checked by a separate agent as usual. `contrastive-clip` (cv/40, Senior, `clip-`, `infonce-numpy`) followed the same day with a fully sourced fact-check; both earlier topics got a sourced re-check. Next: the rest of the Batch 4 queue (object-detection first), then Batch 5 from TOPIC_MAP.
 
