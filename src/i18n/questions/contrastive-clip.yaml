@@ -109,14 +109,14 @@ clip-temperature.answer:
     - **Small τ** makes the softmax sharp. Most of the gradient goes to the hardest negatives, the ones most similar to the positive. Too small and training becomes unstable and overconfident.
     - **Large τ** spreads the gradient over all negatives evenly. The signal is weak.
 
-    Hand-tuning $\tau$ is expensive at CLIP scale, so CLIP learns it. It is stored as $\log(1/\tau)$ to keep it positive, initialised at $\tau = 0.07$ (scale $1/0.07 \approx 14.3$). During training the scale grows; CLIP clips it at 100 ($\tau = 0.01$) so it cannot blow up and destabilise training.
+    Hand-tuning $\tau$ is expensive at CLIP scale, so CLIP learns it. It is stored as $\log(1/\tau)$ to keep it positive, initialised at $\tau = 0.07$ (scale $1/0.07 \approx 14.3$). During training the scale grows; CLIP clips it at 100 ($\tau = 0.01$) so it cannot blow up and destabilise training. In the released CLIP models the scale sits exactly at this cap: the official code returns cosines × 100.
   ru: |
     После нормировки каждый логит — косинус в $[-1, 1]$. Softmax по N таким числам почти равномерный, loss почти не меняется, обучение идёт медленно. Деление на temperature $\tau$ растягивает диапазон до $[-1/\tau, 1/\tau]$.
 
     - **Маленькая τ** делает softmax острым. Почти весь градиент идёт в самые трудные негативы — те, что ближе всего к позитиву. Если τ слишком маленькая, обучение становится нестабильным, модель излишне уверена.
     - **Большая τ** размазывает градиент по всем негативам поровну. Сигнал слабый.
 
-    Подбирать $\tau$ вручную в масштабе CLIP дорого, поэтому её обучают. Хранят $\log(1/\tau)$, чтобы значение оставалось положительным; начальное $\tau = 0.07$ (масштаб $1/0.07 \approx 14.3$). Во время обучения масштаб растёт, и CLIP ограничивает его значением 100 ($\tau = 0.01$), чтобы он не улетел и не сломал обучение.
+    Подбирать $\tau$ вручную в масштабе CLIP дорого, поэтому её обучают. Хранят $\log(1/\tau)$, чтобы значение оставалось положительным; начальное $\tau = 0.07$ (масштаб $1/0.07 \approx 14.3$). Во время обучения масштаб растёт, и CLIP ограничивает его значением 100 ($\tau = 0.01$), чтобы он не улетел и не сломал обучение. В опубликованных моделях CLIP масштаб стоит ровно на этом потолке: официальный код возвращает косинусы × 100.
 clip-temperature.follow_ups:
   en: ["Why parametrise it as log(1/τ) rather than τ directly?", "Does the temperature matter at zero-shot inference time if you only take the argmax?"]
   ru: ["Зачем параметризовать через log(1/τ), а не напрямую τ?", "Важна ли temperature на zero-shot инференсе, если берём только argmax?"]
@@ -129,13 +129,13 @@ clip-logit-memory.key_points:
     - "Nobody builds it on one GPU: each GPU all-gathers the embeddings (cheap) and computes only its own rows"
     - "With 256 GPUs: 128 local rows × 32,768 columns × 4 bytes = 16 MiB per direction"
     - "All-gather of embeddings: 32,768 × 512 × 2 bytes (fp16) = 32 MiB per modality, tiny compared to activations"
-    - "Gradients must flow back through the gathered embeddings (gather with gradient, or local-loss tricks)"
+    - "Gradients must flow back through the gathered embeddings (a differentiable all-gather); with detached copies the column terms computed on other GPUs are lost"
   ru:
     - "32 768² × 4 байта = 4 294 967 296 байт = ровно 4 GiB, и градиент по ней — ещё столько же"
     - "На одном GPU её не строят: каждый GPU делает all-gather embedding (дёшево) и считает только свои строки"
     - "На 256 GPU: 128 локальных строк × 32 768 столбцов × 4 байта = 16 MiB на направление"
     - "All-gather embedding: 32 768 × 512 × 2 байта (fp16) = 32 MiB на модальность, мелочь по сравнению с активациями"
-    - "Градиент должен пройти обратно через собранные embedding (gather с градиентом или трюки с локальным loss)"
+    - "Градиент должен пройти обратно через собранные embedding (дифференцируемый all-gather); с отсоединёнными копиями теряются слагаемые по столбцам, посчитанные на других GPU"
 clip-logit-memory.answer:
   en: |
     **Full matrix.** $32{,}768^2 = 1{,}073{,}741{,}824$ entries. In fp32 that is $\times 4 = 4{,}294{,}967{,}296$ bytes, exactly 4 GiB. The backward pass needs a gradient of the same shape, so 8 GiB in total, before counting the softmax intermediates. The cost grows as $N^2$.
@@ -227,6 +227,9 @@ clip-false-negatives.answer:
     - **Masking.** Remove known duplicates (same caption, same product ID) from the softmax denominator.
     - **Multi-positive targets.** Spread the target mass over all matches in the row.
     - **Better text.** Add attributes (brand, size, title) so captions are more unique.
+    - **Softer loss.** Label smoothing, soft targets from a teacher's similarities, a not-too-small τ, or a sigmoid loss reduce the damage. They do not remove it.
+
+    The problem grows with batch size: a bigger batch from a narrow catalogue holds more duplicates per row. So here a bigger batch can hurt instead of help.
   ru: |
     Loss считает, что в строке $i$ правилен только столбец $i$. В каталоге товаров многие подписи совпадают или значат одно и то же: "black cotton t-shirt" может встретиться пять раз в batch из 4 096. Для каждой такой пары остальные четыре помечены как негативы. Модель не может получить низкий loss, и её толкают разделять то, что на самом деле одинаково. Этот шум портит и embedding: модель учится цепляться за мелкие детали, которые отличают дубли, а не за смысл.
 
@@ -237,6 +240,9 @@ clip-false-negatives.answer:
     - **Маскирование.** Убирать известные дубли (та же подпись, тот же ID товара) из знаменателя softmax.
     - **Несколько позитивов.** Распределить target по всем совпадениям в строке.
     - **Лучший текст.** Добавить атрибуты (бренд, размер, название), чтобы подписи стали уникальнее.
+    - **Более мягкий loss.** Label smoothing, мягкие targets из похожестей модели-учителя, не слишком маленькое τ или sigmoid loss уменьшают вред. Но проблему они не убирают.
+
+    Проблема растёт с размером batch: в большом batch из узкого каталога больше дублей на строку. Поэтому здесь больший batch может навредить, а не помочь.
 clip-false-negatives.follow_ups:
   en: ["Why does the problem grow with batch size, even though bigger batches usually help contrastive learning?", "Is this an issue for web-scale CLIP training too?"]
   ru: ["Почему проблема растёт с batch, хотя обычно большой batch помогает контрастивному обучению?", "Есть ли эта проблема при обучении CLIP на данных из интернета?"]
@@ -263,7 +269,7 @@ clip-siglip.answer:
 
     **Practical differences.**
     - No normalisation across the batch. A device can compute the loss on blocks of the matrix and pass text embeddings around in chunks instead of gathering everything, so memory is lower.
-    - At small and medium batch sizes SigLIP gives better models than softmax in the paper. At very large batches the two get close, and the paper reports that returns from a larger batch flatten out at roughly 32k.
+    - At small and medium batch sizes (below about 16k) SigLIP gives better models than softmax in the paper. At very large batches the two get close, and the paper reports that returns from a larger batch flatten out at roughly 32k.
     - A pair's score has an absolute meaning (probability of a match), not only a rank inside the batch.
 
     **Pick SigLIP** when you cannot afford huge batches, when you want simpler sharding, or when you need a per-pair match score. Stay with InfoNCE when you reproduce or fine-tune a CLIP checkpoint that was trained with it.
@@ -274,7 +280,7 @@ clip-siglip.answer:
 
     **Отличия на практике.**
     - Нет нормировки по batch. Устройство может считать loss по блокам матрицы и передавать текстовые embedding по кускам, а не собирать всё сразу, поэтому памяти нужно меньше.
-    - На маленьких и средних batch SigLIP в статье даёт модели лучше, чем softmax. На очень больших batch они сближаются, и в статье выигрыш от роста batch выходит на плато примерно на 32k.
+    - На маленьких и средних batch (меньше примерно 16k) SigLIP в статье даёт модели лучше, чем softmax. На очень больших batch они сближаются, и в статье выигрыш от роста batch выходит на плато примерно на 32k.
     - Оценка пары имеет абсолютный смысл (вероятность совпадения), а не только ранг внутри batch.
 
     **SigLIP выбирают**, когда огромный batch не по карману, когда нужно простое шардирование или нужна оценка совпадения для отдельной пары. InfoNCE оставляют, когда воспроизводят или дообучают чекпоинт CLIP, обученный с ним.
