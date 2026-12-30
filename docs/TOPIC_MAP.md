@@ -29,7 +29,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Backprop | Computational graph, chain rule, gradient checkpointing | Mid | Published |
 | Normalization | BatchNorm, LayerNorm, RMSNorm, which axes, train vs eval | Mid | Published |
 | Optimizers | SGD, momentum, Adam/AdamW, LR schedules, warmup | Mid | Published |
-| Loss functions | Cross-entropy, label smoothing, focal loss, regression losses, contrastive and ranking losses, which loss for which task | Mid | New idea |
+| Loss functions | Cross-entropy, label smoothing, focal loss, regression losses, contrastive and ranking losses, which loss for which task | Mid | Published (`loss-functions`, 2026-12-30) |
 | Initialisation, activations, residuals | Xavier/He init, ReLU/GELU/SwiGLU, why residual connections fix deep nets, vanishing and exploding gradients | Mid | New idea |
 | Regularisation in deep learning | Dropout, weight decay, data augmentation, early stopping, double descent | Mid | New idea |
 | Metrics | Precision/recall/F1, ROC-AUC vs PR-AUC, calibration, mAP, ranking metrics | Mid | Published (`metrics`, 2026-12-26) |
@@ -49,7 +49,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 
 | Topic | What it covers | Level | Status |
 | --- | --- | --- | --- |
-| Tokenization | BPE, WordPiece, SentencePiece, vocabulary size, byte fallback, cost per language | Mid | Queued |
+| Tokenization | BPE, WordPiece, SentencePiece, vocabulary size, byte fallback, cost per language | Mid | Published (`tokenization`, 2026-12-30) |
 | Self-attention | QK^T, softmax, masks, multi-head, cost | Mid | Published |
 | Transformer | Block layout, pre/post-norm, FFN, parameter and FLOP counts | Mid | Published |
 | KV cache | Memory maths, paging, prefix caching | Mid | Published |

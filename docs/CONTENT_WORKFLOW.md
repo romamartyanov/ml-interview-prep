@@ -42,8 +42,12 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-17 | optimizers | done: 1 caption contradicting its chart + 2 imprecisions (attribution, μP scope) fixed |
 | 2026-12-26 | new-optimizers-fp8 | done: 2 errors (Newton–Schulz baseline slope, page + caption) + 6 imprecisions fixed |
 | 2026-12-26 | metrics | done: 2 errors (VOC AP dates, many-slices odds) + 7 imprecisions (sample sizes give ~50% power, McNemar continuity, reliability-diagram wording, fairness "unless perfect") fixed |
+| 2026-12-30 | tokenization | done: 2 errors (tie-break rule contradicted the stepper and drill; cl100k digit-token count) + 1 imprecision (end-of-word marker) fixed |
+| 2026-12-30 | loss-functions | done: 0 errors + 2 imprecisions (½ factor on the MSE gradient, "no longer calibrated" too absolute) fixed; paper claims checked from memory, numbers recomputed |
 
 ## Resume here
+
+`tokenization` (llm/5, Mid, `tok-`, `bpe-numpy`) and `loss-functions` (core/25, Mid, `loss-`, `losses-numpy`, from TOPIC_MAP Batch 5) were written and fact-checked on 2026-12-30. To save time, each topic was written by four parallel agents in one worktree (text, viz, questions, drill; each touching only its own files), then merged and fact-checked by a separate agent as usual. Next: the rest of the Batch 4 queue (contrastive-clip first), then Batch 5 from TOPIC_MAP.
 
 `new-optimizers-fp8` (core/35, Lead, q prefix `nopt-`, drill `muon-fp8-numpy`) and `metrics` (core/40, Mid, q prefix `met-`, drill `metrics-numpy`, owner asked for wider coverage: 18 questions, 3 labs) are fact-checked and published (2026-12-26). Next: the Batch 4 queue below (contrastive-clip).
 
@@ -63,7 +67,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 | 6 | vector-search | llm/80 | vs- | ann-numpy | queued |
 | 7 | metrics | core/40 | met- | metrics-numpy | done (fact-checked 2026-12-26) |
 | 8 | segmentation | cv/35 | seg- | (optional) | queued |
-| 9 | tokenization | llm/5 | tok- | bpe-numpy | queued |
+| 9 | tokenization | llm/5 | tok- | bpe-numpy | done (fact-checked 2026-12-30) |
 
 **For the fact-check: writers' "unsure" lists**
 - quantization: Blackwell FP6 at the FP8 rate; MI300 E4M3FNUZ max 240 (derived); H100 ~1,000/2,000 TFLOPS (datasheet 989/1,979); L40S 733 TFLOPS FP8 dense; NVFP4 10 PF (B200 SKUs ~9 PF) / Ultra 15 PF; B200 ~180 GB usable; LLM.int8 threshold 6 and "above ~6B"; vLLM `quantization="fp8"`, `kv_cache_dtype="fp8"`; Marlin, QuaRot/SpinQuant, QuIP#, llm-compressor, imatrix named from memory; "weight-only INT4 often 2–3×", "4 bits hurts 1–3B models more"; Hopper has no INT4 tensor cores; RTX 40 FP8.
