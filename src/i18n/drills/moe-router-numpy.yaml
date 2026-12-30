@@ -1,0 +1,83 @@
+# Text of the moe-router-numpy drill. Code and tests: src/content/drills/moe-router-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "MoE router in numpy: top-k gating, the forward pass, the Switch aux loss and capacity", ru: "Роутер MoE на numpy: top-k гейтинг, прямой проход, aux loss Switch и ёмкость" }
+body:
+  en: |
+    Build the routing part of a mixture-of-experts layer with **numpy only**. Interviewers ask candidates to write exactly these pieces: how top-k gates are computed, why the gate must multiply the expert output, what the Switch load-balancing loss equals under uniform routing, and which tokens get dropped when an expert is full.
+
+    Tokens are rows: `x` has shape `(T, d)`, and the router logits have shape `(T, N)` for $N$ experts. Work in float64. Return **new** arrays and do not change the inputs.
+
+    1. `topk_route(logits, k, renorm=True)` → `(idx, weights)`.
+       - Softmax over **all** $N$ logits of each row, then keep the $k$ largest probabilities.
+       - `idx`: `(T, k)` ints, largest probability first. **Ties: the lower expert index wins** (a stable sort does this).
+       - `weights`: the chosen probabilities. With `renorm=True`, divide them by their sum, so each row sums to 1 (Mixtral). With `renorm=False`, keep them as they are (the Switch top-1 gate, or configs with `norm_topk_prob: false`).
+       - $k < 1$ or $k > N$ raises `ValueError`.
+       - Check: logits $(0, \ln 2, \ln 4)$ give $p = (1/7, 2/7, 4/7)$. Top-2 is experts 2 and 1. Renormalised: $2/3$ and $1/3$. Not renormalised: $4/7$ and $2/7$. Softmax → top-k → renormalise always equals top-k → softmax over the chosen logits, because the full softmax's denominator cancels.
+    2. `moe_forward(x, W_r, experts, k, renorm=True)` → `y` of shape `(T, d)`.
+       - `W_r`: the `(d, N)` router matrix, no bias. Logits are `x @ W_r`.
+       - `experts`: a list of $N$ pairs `(W1, W2)`. Expert $i$ is a **ReLU** FFN: $E_i(x) = \operatorname{relu}(x W_1) W_2$. (Real LLMs use SwiGLU; ReLU keeps the drill short.)
+       - $y_t = \sum_j w_{t,j} \, E_{\text{idx}_{t,j}}(x_t)$: the gate weight multiplies the expert output. That product is the router's only gradient path from the main loss.
+       - Run each expert only on the tokens that chose it (find them with `np.nonzero(idx == e)`), as real kernels do, instead of running every expert on every token.
+       - With $k = N$ and either `renorm` setting, the layer becomes a softmax-weighted ensemble of all experts.
+    3. `switch_aux_loss(probs, idx, n_experts)` → a float.
+       - `probs`: `(T, N)` full-softmax router probabilities. `idx`: `(T,)` for top-1 or `(T, k)`.
+       - $f_i$ = number of assignments to expert $i$ divided by $T \cdot k$. **Count every one of the $k$ choices.** $P_i$ = the mean of `probs[:, i]`.
+       - Return $N \sum_i f_i P_i$. Under uniform routing it is exactly 1, for any $N$ and $k$. The weight $\alpha$ (Switch used 0.01) is applied outside.
+       - Note: Hugging Face's `load_balancing_loss_func` divides by $T$ only, so its value at uniform routing is $k$. Here we use the convention that gives 1.
+    4. `expert_capacity(n_tokens, n_experts, k, cf)` → int: $\lceil \text{cf} \cdot k \cdot T / N \rceil$. Example: 4,096 tokens, 64 experts, top-2, CF 1.25 → 160. Switch's top-1 formula is the same with $k = 1$.
+    5. `dispatch_with_capacity(idx, n_experts, capacity)` → `(kept, load)`.
+       - Walk the assignments in **token order** $t = 0, \dots, T-1$, and inside one token in slot order $j = 0, \dots, k-1$. Each expert keeps its first `capacity` assignments; later ones are dropped.
+       - `kept`: a bool array with the shape of `idx`. `load`: `(N,)` ints, how many assignments each expert was **asked** to take, before the limit.
+       - A dropped assignment means that expert skips the token. If all of a token's assignments are dropped, the token reaches the next layer only through the residual connection.
+       - Example: `idx = [0, 0, 0, 1]`, capacity 2 → `kept = [True, True, False, True]`, `load = [3, 1]`.
+
+    **Check by hand:** 8 tokens, 4 experts, top-1, CF 1.0 → capacity 2. If the loads are 3, 1, 1, 3, two tokens are dropped, even though the average load fits exactly.
+
+    **Stretch (Senior/Lead):** add the router z-loss $\frac{1}{T}\sum_t (\log \sum_j e^{z_{t,j}})^2$. Implement DeepSeek-V3-style bias balancing: add a per-expert bias to the scores for choosing the top-k only, keep the gates from the unbiased scores, and after each batch move each bias by $\pm\gamma$ against its load. How many distinct experts does one layer touch at batch $B$, if routing is uniform? ($N(1 - (1 - k/N)^B)$.)
+  ru: |
+    Соберите маршрутизирующую часть слоя mixture of experts, **только на numpy**. Именно эти куски просят написать на собеседованиях: как считаются гейты top-k, почему гейт обязан умножать выход эксперта, чему равен лосс балансировки Switch при равномерной маршрутизации и какие токены выбрасываются, когда эксперт полон.
+
+    Токены — это строки: `x` формы `(T, d)`, логиты роутера — формы `(T, N)` для $N$ экспертов. Считайте во float64. Возвращайте **новые** массивы и не меняйте входы.
+
+    1. `topk_route(logits, k, renorm=True)` → `(idx, weights)`.
+       - Softmax по **всем** $N$ логитам каждой строки, затем оставить $k$ самых больших вероятностей.
+       - `idx`: `(T, k)` целых, самая большая вероятность первой. **При равенстве побеждает меньший индекс эксперта** (это делает устойчивая сортировка).
+       - `weights`: выбранные вероятности. При `renorm=True` разделите их на их сумму, чтобы каждая строка давала 1 (Mixtral). При `renorm=False` оставьте как есть (гейт top-1 в Switch или конфиги с `norm_topk_prob: false`).
+       - $k < 1$ или $k > N$ — `ValueError`.
+       - Проверка: логиты $(0, \ln 2, \ln 4)$ дают $p = (1/7, 2/7, 4/7)$. Top-2 — эксперты 2 и 1. С перенормировкой: $2/3$ и $1/3$. Без неё: $4/7$ и $2/7$. Softmax → top-k → перенормировка всегда равно top-k → softmax по выбранным логитам, потому что знаменатель полного softmax сокращается.
+    2. `moe_forward(x, W_r, experts, k, renorm=True)` → `y` формы `(T, d)`.
+       - `W_r`: матрица роутера `(d, N)` без bias. Логиты — `x @ W_r`.
+       - `experts`: список из $N$ пар `(W1, W2)`. Эксперт $i$ — FFN с **ReLU**: $E_i(x) = \operatorname{relu}(x W_1) W_2$. (В настоящих LLM — SwiGLU; ReLU делает задачу короче.)
+       - $y_t = \sum_j w_{t,j} \, E_{\text{idx}_{t,j}}(x_t)$: вес гейта умножает выход эксперта. Это произведение — единственный путь градиента от основного лосса к роутеру.
+       - Запускайте каждого эксперта только на токенах, которые его выбрали (найдите их через `np.nonzero(idx == e)`), как это делают настоящие ядра, а не каждого эксперта на каждом токене.
+       - При $k = N$ и любом значении `renorm` слой превращается в ансамбль всех экспертов с весами softmax.
+    3. `switch_aux_loss(probs, idx, n_experts)` → число.
+       - `probs`: `(T, N)` вероятности роутера из полного softmax. `idx`: `(T,)` для top-1 или `(T, k)`.
+       - $f_i$ = число назначений эксперту $i$, делённое на $T \cdot k$. **Считайте каждый из $k$ выборов.** $P_i$ = среднее `probs[:, i]`.
+       - Верните $N \sum_i f_i P_i$. При равномерной маршрутизации это ровно 1 при любых $N$ и $k$. Вес $\alpha$ (в Switch 0,01) применяется снаружи.
+       - Заметка: `load_balancing_loss_func` в Hugging Face делит только на $T$, поэтому при равномерной маршрутизации его значение равно $k$. Здесь используем соглашение, которое даёт 1.
+    4. `expert_capacity(n_tokens, n_experts, k, cf)` → целое: $\lceil \text{cf} \cdot k \cdot T / N \rceil$. Пример: 4 096 токенов, 64 эксперта, top-2, CF 1,25 → 160. Формула Switch для top-1 — та же при $k = 1$.
+    5. `dispatch_with_capacity(idx, n_experts, capacity)` → `(kept, load)`.
+       - Проходите назначения **по порядку токенов** $t = 0, \dots, T-1$, а внутри токена — по порядку слотов $j = 0, \dots, k-1$. Каждый эксперт оставляет свои первые `capacity` назначений; более поздние выбрасываются.
+       - `kept`: булев массив формы `idx`. `load`: `(N,)` целых — сколько назначений каждого эксперта **просили** взять, до ограничения.
+       - Выброшенное назначение значит, что этот эксперт пропускает токен. Если выброшены все назначения токена, он попадает в следующий слой только через residual-соединение.
+       - Пример: `idx = [0, 0, 0, 1]`, ёмкость 2 → `kept = [True, True, False, True]`, `load = [3, 1]`.
+
+    **Проверка вручную:** 8 токенов, 4 эксперта, top-1, CF 1,0 → ёмкость 2. Если нагрузка 3, 1, 1, 3, выбрасываются два токена, хотя средняя нагрузка помещается ровно.
+
+    **Со звёздочкой (Senior/Lead):** добавьте router z-loss $\frac{1}{T}\sum_t (\log \sum_j e^{z_{t,j}})^2$. Реализуйте балансировку смещением как в DeepSeek-V3: прибавляйте смещение эксперта к оценкам только для выбора top-k, гейты берите из оценок без смещения, а после каждого batch сдвигайте каждое смещение на $\pm\gamma$ против его нагрузки. Сколько разных экспертов затрагивает один слой при batch $B$, если маршрутизация равномерная? ($N(1 - (1 - k/N)^B)$.)
+
+test.test_topk_by_hand: { en: "topk_route by hand: logits [0, ln2, ln4] → probs 1/7, 2/7, 4/7; top-2 = experts [2, 1] with weights [2/3, 1/3]", ru: "topk_route вручную: логиты [0, ln2, ln4] → вероятности 1/7, 2/7, 4/7; top-2 = эксперты [2, 1] с весами [2/3, 1/3]" }
+test.test_topk_no_renorm: { en: "renorm=False keeps the full-softmax probabilities (4/7, 2/7, sum 6/7 < 1); renorm=True = softmax over the chosen logits only", ru: "renorm=False оставляет вероятности полного softmax (4/7, 2/7, сумма 6/7 < 1); renorm=True = softmax только по выбранным логитам" }
+test.test_topk_order_ties: { en: "top-k is sorted largest first; ties go to the lower expert index ([1, 1, 1, 0] top-2 → [0, 1]); 1 <= k <= N else ValueError", ru: "top-k отсортирован по убыванию; при равенстве побеждает меньший индекс ([1, 1, 1, 0] top-2 → [0, 1]); вне 1 <= k <= N — ValueError" }
+test.test_moe_by_hand: { en: "moe_forward by hand: x=[1,2], logits [0, ln2, ln4], experts = 1×, 2×, 3× relu → top-2 output 2/3·[3,6] + 1/3·[2,4] = [8/3, 16/3]", ru: "moe_forward вручную: x=[1,2], логиты [0, ln2, ln4], эксперты = 1×, 2×, 3× relu → выход top-2 2/3·[3,6] + 1/3·[2,4] = [8/3, 16/3]" }
+test.test_moe_matches_loop: { en: "moe_forward = a plain per-token loop over the chosen experts, for k = 1, 2, 3 and renorm on and off (T=37, d=6, N=5)", ru: "moe_forward = простой цикл по токенам и выбранным экспертам, для k = 1, 2, 3 с перенормировкой и без (T=37, d=6, N=5)" }
+test.test_moe_k_equals_n: { en: "k = N reduces to a softmax-weighted ensemble of all experts: y = sum_i softmax(x W_r)_i · E_i(x)", ru: "k = N сводится к взвешенному softmax ансамблю всех экспертов: y = sum_i softmax(x W_r)_i · E_i(x)" }
+test.test_aux_uniform_and_collapse: { en: "switch_aux_loss = 1 under uniform routing (any N, top-1 and top-2), = N when every token goes to one expert with probability 1", ru: "switch_aux_loss = 1 при равномерной маршрутизации (любое N, top-1 и top-2), = N, когда все токены идут к одному эксперту с вероятностью 1" }
+test.test_aux_by_hand: { en: "aux by hand: 4 experts, loads 4, 2, 2, 0 of 8 tokens, mean probs 0.4, 0.3, 0.2, 0.1 → 4 × 0.325 = 1.3; uniform loads → 1; top-2 on experts 0 and 1 → 1.4", ru: "aux вручную: 4 эксперта, нагрузка 4, 2, 2, 0 из 8 токенов, средние вероятности 0.4, 0.3, 0.2, 0.1 → 4 × 0.325 = 1.3; равномерная нагрузка → 1; top-2 на экспертах 0 и 1 → 1.4" }
+test.test_capacity: { en: "expert_capacity = ceil(cf · k · T / N): (4096, 64, k=2, 1.25) → 160; (4096, 64, k=1, 1.25) → 80; (10, 4, 1, 1.0) → 3", ru: "expert_capacity = ceil(cf · k · T / N): (4096, 64, k=2, 1.25) → 160; (4096, 64, k=1, 1.25) → 80; (10, 4, 1, 1.0) → 3" }
+test.test_dispatch_by_hand: { en: "dispatch by hand: idx [0, 0, 0, 1], capacity 2 → kept [T, T, F, T], load [3, 1]; the LATER token is dropped", ru: "dispatch вручную: idx [0, 0, 0, 1], ёмкость 2 → kept [T, T, F, T], load [3, 1]; выбрасывается БОЛЕЕ ПОЗДНИЙ токен" }
+test.test_dispatch_top2_order: { en: "top-2 dispatch walks tokens in order, slots in order: [[0,1],[1,0],[0,1]] with capacity 2 → token 2 loses both slots", ru: "dispatch для top-2 идёт по токенам по порядку, по слотам по порядку: [[0,1],[1,0],[0,1]] с ёмкостью 2 → токен 2 теряет оба слота" }
+test.test_dispatch_drop_counts: { en: "drops = sum over experts of max(0, load − capacity); kept per expert = min(load, capacity), random top-2 routing (T=200, N=8)", ru: "выброшено = сумма по экспертам max(0, load − capacity); взято на эксперта = min(load, capacity), случайная маршрутизация top-2 (T=200, N=8)" }
+test.test_inputs_unchanged: { en: "inputs are not modified in place (logits, x, W_r, experts, probs, idx)", ru: "входы не меняются на месте (logits, x, W_r, experts, probs, idx)" }

@@ -1,0 +1,816 @@
+# Text of the mixture-of-experts page. Page structure: src/content/concepts/llm/moe.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Model numbers come from official config.json files, model cards and papers (URLs in the writer's report).
+
+title: { en: "Mixture of experts (MoE)", ru: "Mixture of experts (MoE)" }
+summary:
+  en: "How a mixture-of-experts layer replaces the dense FFN with many expert FFNs and a router: softmax and top-k gating and why the gate weight must multiply the output, a worked Mixtral 8x7B parameter count (why it is 46.7B, not 56B), Switch, GShard, expert choice, DeepSeekMoE and DeepSeek-V3 routing, load balancing (the Switch auxiliary loss, capacity factor and dropped tokens, router z-loss, DeepSeek-V3's bias balancing), training stability and fine-tuning, serving costs at small and large batch, MoE vs dense, communication and expert parallelism, and a cost estimate for a 1T-parameter model."
+  ru: "Как слой mixture of experts заменяет плотный FFN множеством FFN-экспертов и роутером: softmax и top-k в гейтинге и почему вес гейта обязан умножать выход, разбор числа параметров Mixtral 8x7B (почему 46,7B, а не 56B), маршрутизация в Switch, GShard, expert choice, DeepSeekMoE и DeepSeek-V3, балансировка нагрузки (вспомогательный лосс Switch, capacity factor и выброшенные токены, router z-loss, балансировка смещением в DeepSeek-V3), стабильность обучения и fine-tuning, цена сервинга при маленьком и большом batch, MoE против dense, коммуникация и expert parallelism, и оценка стоимости модели на 1T параметров."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper.*
+
+    In a normal ("dense") transformer every token goes through the same feed-forward network (FFN) in every layer. The FFN holds about two thirds of the block's weights (see the [transformer](../transformer/#pieces) page).
+
+    A **mixture-of-experts (MoE) layer** replaces that one FFN with $N$ separate FFNs, called **experts**, plus a small **router**. For each token the router scores all $N$ experts and sends the token to only the best $k$ of them. Typical numbers: $N$ = 8 and $k$ = 2 (Mixtral), or $N$ = 256 and $k$ = 8 (DeepSeek-V3). The token's output is the weighted sum of what those $k$ experts return.
+
+    This splits two numbers that are equal in a dense model:
+
+    - **Total parameters** decide the **memory** you need. Every expert must be stored.
+    - **Active parameters** (the ones one token actually uses) decide the **compute per token**. Only $k$ experts run.
+
+    So an MoE model gets the capacity of a big model for the compute of a small one. Mixtral 8x7B has about **46.7B** parameters in total but uses about **12.9B** per token.
+
+    An everyday example. A hospital has many specialists, but each patient sees only two of them. A triage nurse (the router) decides which two. The hospital pays salaries for all the doctors (memory), but each visit costs only two consultations (compute).
+
+    The catch, in two parts:
+
+    1. **All experts must be in memory**, even the ones a token does not use. MoE saves compute, not memory.
+    2. **The router must spread the tokens.** If it sends most tokens to a few favourite experts, those experts become a bottleneck and the others are wasted. Keeping the load even (*load balancing*) is most of the engineering.
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже.*
+
+    В обычном («плотном», dense) трансформере каждый токен в каждом слое проходит через одну и ту же feed-forward сеть (FFN). В FFN лежат примерно две трети весов блока (см. страницу про [трансформер](../transformer/#pieces)).
+
+    **Слой mixture of experts (MoE)** заменяет этот один FFN на $N$ отдельных FFN — **экспертов (experts)** — и маленький **роутер (router)**. Для каждого токена роутер оценивает всех $N$ экспертов и отправляет токен только к $k$ лучшим. Типичные числа: $N$ = 8 и $k$ = 2 (Mixtral) или $N$ = 256 и $k$ = 8 (DeepSeek-V3). Выход токена — взвешенная сумма того, что вернули эти $k$ экспертов.
+
+    Так расходятся два числа, которые в плотной модели совпадают:
+
+    - **Все параметры (total)** определяют **память**. Хранить нужно каждого эксперта.
+    - **Активные параметры (active)** — те, которые реально использует один токен, — определяют **вычисления на токен**. Работают только $k$ экспертов.
+
+    Поэтому MoE-модель получает ёмкость большой модели за вычисления маленькой. У Mixtral 8x7B всего около **46,7B** параметров, а на токен используется около **12,9B**.
+
+    Пример из жизни. В больнице много узких специалистов, но каждый пациент попадает только к двум. Кому именно — решает медсестра на приёме (роутер). Больница платит зарплату всем врачам (память), но каждый визит стоит только двух консультаций (вычисления).
+
+    Подвох, из двух частей:
+
+    1. **Все эксперты должны лежать в памяти**, даже те, что токену не нужны. MoE экономит вычисления, а не память.
+    2. **Роутер должен распределять токены.** Если он шлёт большинство токенов нескольким любимым экспертам, они становятся узким местом, а остальные простаивают. Держать нагрузку ровной (*балансировка нагрузки, load balancing*) — это большая часть инженерной работы.
+
+# ---------- see it ----------
+h.see: { en: "See it: a router you can train", ru: "Посмотреть вживую: роутер, который можно обучить" }
+see.body:
+  en: |
+    Below is a real, small training run, not an animation. 96 toy tokens of 8 types go through one MoE layer with a linear router and small linear experts. Each token type has its own target, so experts that specialise do well. Pick the number of experts, top-k, the capacity factor and a balancing method. Each cell is one token and shows the expert it went to; a hatched red cell means the expert was full and the token was dropped. The bars show how many tokens each expert was asked to take, against the capacity line. Press play or drag the training step to watch the router learn. The guided steps walk through routing, capacity, collapse and the two balancing methods.
+  ru: |
+    Ниже — настоящий маленький прогон обучения, а не анимация. 96 игрушечных токенов 8 типов проходят через один слой MoE с линейным роутером и маленькими линейными экспертами. У каждого типа токенов своя цель, поэтому эксперты, которые специализируются, справляются лучше. Выберите число экспертов, top-k, capacity factor и метод балансировки. Каждая клетка — один токен, в ней номер эксперта, к которому он попал; заштрихованная красным клетка значит, что эксперт был полон и токен выброшен. Столбики показывают, сколько токенов попросили взять каждого эксперта, относительно линии ёмкости (capacity). Нажмите «обучать» или двигайте шаг обучения, чтобы увидеть, как учится роутер. Пошаговый тур проходит маршрутизацию, ёмкость, коллапс и два метода балансировки.
+
+# ---------- math ----------
+h.math: { en: "The math: router, top-k and gates", ru: "Математика: роутер, top-k и гейты" }
+math.body:
+  en: |
+    Take one token with hidden vector $x$ (size $d$). The router is one matrix $W_r$ of shape $d \times N$, usually without a bias. It gives one score (*logit*) per expert:
+
+    $$
+    h = x\,W_r \in \mathbb{R}^{N}, \qquad p = \mathrm{softmax}(h)
+    $$
+
+    Then keep the $k$ largest and combine those experts:
+
+    $$
+    y = \sum_{i \in \mathrm{TopK}(p,\,k)} g_i\, E_i(x)
+    $$
+
+    In words: each expert $E_i$ is an ordinary FFN (in modern LLMs a SwiGLU FFN). The output is a weighted sum of the $k$ chosen experts, with weights $g_i$ called **gates**. The other $N - k$ experts do not run at all for this token.
+
+    **Two ways to get the gates, and they are the same.**
+
+    1. Softmax over all $N$ logits, take the top $k$, then renormalise: $g_i = p_i / \sum_{j \in \text{top-}k} p_j$. This is what the Hugging Face `MixtralTopKRouter` code does.
+    2. Take the top $k$ logits, then softmax over those $k$ only. This is how the Mixtral paper writes it: $\mathrm{Softmax}(\mathrm{TopK}(x W_g))$.
+
+    These give exactly the same numbers, because $p_i / \sum_j p_j = e^{h_i} / \sum_j e^{h_j}$ over the chosen $j$: the shared denominator of the full softmax cancels. Check: logits $(0, \ln 2, \ln 4)$ give $p = (1/7, 2/7, 4/7)$. Top-2 keeps experts 3 and 2 with $4/7$ and $2/7$. Renormalised: $\frac{4/7}{6/7} = 2/3$ and $1/3$. Softmax over $(\ln 4, \ln 2)$: $4/6$ and $2/6$. The same.
+
+    What is **not** the same: softmax over all $N$ and **no** renormalisation. Then the $k$ gates sum to less than 1 ($4/7 + 2/7 = 6/7$ here), so the layer's output is smaller when the router is unsure. Configs expose this as a flag: Qwen-style and DeepSeek-style configs have `norm_topk_prob`. Qwen1.5-MoE-A2.7B sets it to `false`; Qwen3-235B-A22B and DeepSeek-V3 set it to `true`. Loading weights with the wrong setting silently changes every layer.
+
+    **Switch Transformer** uses $k = 1$: $y = p_i(x)\,E_i(x)$ with $i$ the arg-max, and $p_i$ from the full softmax, not renormalised.
+
+    **Why the gate must multiply the output.** The top-k choice is a hard pick: it has no gradient. The router learns only through $g_i$. If you renormalised top-1 you would get $g = 1$ always, and the router would get no gradient at all. With $y = p_i E_i(x)$ the loss can push $p_i$ up when expert $i$ helps and down when it hurts. For $k \ge 2$ the renormalised gates still carry a gradient, because they compare the chosen experts with each other.
+
+    <div class="table-wrap">
+
+    | Tensor | Shape | Note |
+    |---|---|---|
+    | tokens $X$ | $T \times d$ | $T$ = tokens in the batch (batch × sequence) |
+    | router $W_r$ | $d \times N$ | tiny: Mixtral $4096 \times 8$ |
+    | logits, probs | $T \times N$ | softmax is often computed in fp32 |
+    | chosen experts, gates | $T \times k$ | indices and weights |
+    | one SwiGLU expert | $W_\text{gate}, W_\text{up}: d \times d_\text{ff}$; $W_\text{down}: d_\text{ff} \times d$ | $3 \, d \, d_\text{ff}$ weights |
+    | tokens per expert | about $T k / N$ | uneven in practice |
+
+    </div>
+
+    **Where MoE layers sit.** Mixtral replaces the FFN in **every** layer. GShard replaced **every other** FFN, and the Switch-Base, -Large and -XXL models also put an MoE layer at every other FFN (Switch-C at every layer). ST-MoE used **every fourth** FFN. DeepSeek-V3 keeps the **first three** layers dense and makes the other 58 MoE.
+  ru: |
+    Возьмём один токен со скрытым вектором $x$ (размер $d$). Роутер — это одна матрица $W_r$ формы $d \times N$, обычно без bias. Он даёт по одной оценке (*логиту*) на эксперта:
+
+    $$
+    h = x\,W_r \in \mathbb{R}^{N}, \qquad p = \mathrm{softmax}(h)
+    $$
+
+    Дальше оставляем $k$ самых больших и складываем этих экспертов:
+
+    $$
+    y = \sum_{i \in \mathrm{TopK}(p,\,k)} g_i\, E_i(x)
+    $$
+
+    Словами: каждый эксперт $E_i$ — обычный FFN (в современных LLM — FFN со SwiGLU). Выход — взвешенная сумма $k$ выбранных экспертов, веса $g_i$ называют **гейтами (gates)**. Остальные $N - k$ экспертов для этого токена вообще не запускаются.
+
+    **Два способа получить гейты, и они одинаковые.**
+
+    1. Softmax по всем $N$ логитам, взять top-$k$, потом перенормировать: $g_i = p_i / \sum_{j \in \text{top-}k} p_j$. Так делает код `MixtralTopKRouter` в Hugging Face.
+    2. Взять $k$ самых больших логитов и сделать softmax только по ним. Так это записано в статье про Mixtral: $\mathrm{Softmax}(\mathrm{TopK}(x W_g))$.
+
+    Числа получаются в точности одинаковые, потому что $p_i / \sum_j p_j = e^{h_i} / \sum_j e^{h_j}$ по выбранным $j$: общий знаменатель полного softmax сокращается. Проверка: логиты $(0, \ln 2, \ln 4)$ дают $p = (1/7, 2/7, 4/7)$. Top-2 оставляет экспертов 3 и 2 с $4/7$ и $2/7$. После перенормировки: $\frac{4/7}{6/7} = 2/3$ и $1/3$. Softmax по $(\ln 4, \ln 2)$: $4/6$ и $2/6$. То же самое.
+
+    А вот что **не** то же самое: softmax по всем $N$ **без** перенормировки. Тогда $k$ гейтов в сумме меньше 1 (здесь $4/7 + 2/7 = 6/7$), и выход слоя меньше, когда роутер не уверен. В конфигах это флаг: у конфигов в стиле Qwen и DeepSeek есть `norm_topk_prob`. У Qwen1.5-MoE-A2.7B он `false`, у Qwen3-235B-A22B и DeepSeek-V3 — `true`. Если загрузить веса с неправильным значением, тихо изменится каждый слой.
+
+    **Switch Transformer** использует $k = 1$: $y = p_i(x)\,E_i(x)$, где $i$ — arg-max, а $p_i$ берётся из полного softmax без перенормировки.
+
+    **Почему гейт обязан умножать выход.** Выбор top-k — жёсткий выбор, градиента у него нет. Роутер учится только через $g_i$. Если перенормировать top-1, всегда получится $g = 1$, и роутер не получит градиента вовсе. С $y = p_i E_i(x)$ loss может поднимать $p_i$, когда эксперт $i$ помогает, и опускать, когда мешает. При $k \ge 2$ перенормированные гейты градиент сохраняют, потому что сравнивают выбранных экспертов между собой.
+
+    <div class="table-wrap">
+
+    | Тензор | Форма | Заметка |
+    |---|---|---|
+    | токены $X$ | $T \times d$ | $T$ = токенов в batch (batch × длина) |
+    | роутер $W_r$ | $d \times N$ | крошечный: у Mixtral $4096 \times 8$ |
+    | логиты, вероятности | $T \times N$ | softmax часто считают в fp32 |
+    | выбранные эксперты, гейты | $T \times k$ | индексы и веса |
+    | один эксперт со SwiGLU | $W_\text{gate}, W_\text{up}: d \times d_\text{ff}$; $W_\text{down}: d_\text{ff} \times d$ | $3 \, d \, d_\text{ff}$ весов |
+    | токенов на эксперта | около $T k / N$ | на практике неровно |
+
+    </div>
+
+    **Где стоят слои MoE.** Mixtral заменяет FFN в **каждом** слое. GShard заменял **каждый второй** FFN, и модели Switch-Base, -Large и -XXL тоже ставят MoE в каждый второй FFN (Switch-C — в каждый). ST-MoE использовал **каждый четвёртый** FFN. DeepSeek-V3 оставляет **первые три** слоя плотными, а остальные 58 делает MoE.
+
+gates.teaser: { en: "Sigmoid scores and the scaling factor in DeepSeek-V3, the HF code path, and why the router computes in fp32.", ru: "Sigmoid-оценки и масштабный множитель в DeepSeek-V3, путь кода в HF и почему роутер считают в fp32." }
+gates.body:
+  en: |
+    Why it matters: "which gating function does model X use?" decides whether you can load its weights correctly and whether your router behaves like the original.
+
+    **DeepSeek-V3 uses sigmoid, not softmax.** Each expert's score is $s_i = \sigma(u^\top e_i)$, computed on its own, so the scores do not compete through one softmax. The model picks the top 8 of 256 routed experts, then normalises the chosen scores so they sum to 1. In the released config (`scoring_func: sigmoid`, `norm_topk_prob: true`) the weights are then multiplied by `routed_scaling_factor` = 2.5. DeepSeek-V2 still used softmax.
+
+    **Group-limited choice.** DeepSeek-V3's config also has `n_group` = 8 and `topk_group` = 4. In the Hugging Face code the 256 experts are split into 8 groups of 32. Each group is scored by the sum of its two best experts, only the best 4 groups stay, and the top 8 experts are picked inside them. In training the groups match nodes, so a token reaches at most 4 nodes (more in the communication block below).
+
+    **Precision.** The HF routers cast the logits to fp32 before the softmax or sigmoid. Switch did the same on purpose ("selective precision"): the router input goes to fp32, and the dispatch tensors go back to bf16 before the all-to-all, so nothing large is sent in fp32. DeepSeek-V3's FP8 recipe also keeps the MoE gating modules in higher precision (see [new optimizers and FP8](../../core/new-optimizers-fp8/#keep)).
+
+    **Noise in training.** Some routers add noise or jitter only in training. Shazeer et al. (2017) added learned Gaussian noise to the logits before top-k. The HF Mixtral code has an optional `router_jitter_noise` that multiplies the input by a random factor near 1. Both are off at inference.
+  ru: |
+    Почему это важно: «какой гейтинг у модели X?» решает, загрузите ли вы её веса правильно и будет ли ваш роутер вести себя как оригинальный.
+
+    **DeepSeek-V3 использует sigmoid, а не softmax.** Оценка каждого эксперта $s_i = \sigma(u^\top e_i)$ считается отдельно, поэтому оценки не конкурируют через один softmax. Модель выбирает top-8 из 256 маршрутизируемых экспертов и нормирует выбранные оценки, чтобы в сумме была 1. В опубликованном конфиге (`scoring_func: sigmoid`, `norm_topk_prob: true`) веса затем умножаются на `routed_scaling_factor` = 2,5. DeepSeek-V2 ещё использовал softmax.
+
+    **Выбор с ограничением по группам.** В конфиге DeepSeek-V3 ещё есть `n_group` = 8 и `topk_group` = 4. В коде Hugging Face 256 экспертов делятся на 8 групп по 32. Каждая группа получает оценку — сумму двух её лучших экспертов, остаются только 4 лучшие группы, и top-8 экспертов выбираются внутри них. На обучении группы совпадают с узлами, поэтому токен попадает не больше чем на 4 узла (подробнее — в блоке про коммуникацию ниже).
+
+    **Точность.** Роутеры в HF переводят логиты в fp32 перед softmax или sigmoid. Switch делал так намеренно («избирательная точность», selective precision): вход роутера переводится в fp32, а тензоры рассылки возвращаются в bf16 до all-to-all, поэтому в fp32 ничего большого не пересылается. Рецепт FP8 в DeepSeek-V3 тоже держит модули гейтинга MoE в повышенной точности (см. [новые оптимизаторы и FP8](../../core/new-optimizers-fp8/#keep)).
+
+    **Шум на обучении.** Некоторые роутеры добавляют шум только на обучении. Shazeer et al. (2017) добавляли к логитам обучаемый гауссов шум перед top-k. В коде Mixtral в HF есть необязательный `router_jitter_noise`: он умножает вход на случайный множитель около 1. На инференсе и то и другое выключено.
+
+# ---------- counting ----------
+h.count: { en: "Counting parameters: why 8x7B is 46.7B", ru: "Считаем параметры: почему 8x7B — это 46,7B" }
+count.body:
+  en: |
+    The name "8x7B" suggests 8 × 7B = 56B. The real total is about 46.7B, because only the FFN is copied 8 times. Attention, embeddings and norms exist once per layer.
+
+    **Mixtral 8x7B, from its official `config.json`:** `hidden_size` $d$ = 4,096, `intermediate_size` $d_\text{ff}$ = 14,336, 32 layers, 32 query heads and 8 KV heads (head size 4,096 / 32 = 128), `vocab_size` 32,000, separate input and output embeddings, 8 experts, 2 per token.
+
+    1. **Attention per layer.** $Q$ and $O$: $4096 \times 4096$ = 16.78M each. $K$ and $V$ with 8 KV heads: $4096 \times 1024$ = 4.19M each. Sum: 41.94M. Over 32 layers: **1.34B**.
+    2. **One expert** (SwiGLU, 3 matrices): $3 \times 4096 \times 14336$ = **176.2M**. Per layer, 8 experts: 1.409B. Over 32 layers: **45.10B**.
+    3. **Embeddings and output head:** $2 \times 32000 \times 4096$ = **0.26B**.
+    4. **Router and norms:** $32 \times 4096 \times 8$ = 1.05M for the routers, about 0.27M for the norms. Negligible.
+
+    **Total:** 1.34 + 45.10 + 0.26 ≈ **46.70B**. **Active per token** (2 experts instead of 8): 1.34 + 32 × 2 × 0.176 + 0.26 = 1.34 + 11.27 + 0.26 ≈ **12.88B**. Mistral's own numbers are 46.7B and 12.9B.
+
+    Where "56B" goes wrong: a dense model of the same shape with one FFN per layer has 1.34 + 5.64 + 0.26 ≈ 7.24B parameters. Eight copies would be 57.9B, but the attention and embeddings (1.34 + 0.26 = 1.60B) are not copied. 57.9 − 7 × 1.60 ≈ 46.7B.
+
+    **FLOPs per token ≈ 2 × active parameters.** A forward pass does about 2 FLOPs (one multiply, one add) per weight used. The input embedding is a table lookup, not a matrix product, so subtract it: 2 × (12.88 − 0.13)B ≈ **25.5 GFLOPs** per token for Mixtral at short context. Attention over a long context comes on top, as in a dense model. Training costs about 3× the forward, so roughly $6 \times$ active × tokens.
+
+    **Memory follows the total.** 46.7B × 2 bytes = **93.4 GB** in bf16. That is more than one 80 GB GPU, for a model that computes like a 13B one.
+  ru: |
+    Название «8x7B» наводит на мысль 8 × 7B = 56B. На самом деле всего около 46,7B, потому что 8 раз копируется только FFN. Attention, эмбеддинги и нормализации есть по одному разу в каждом слое.
+
+    **Mixtral 8x7B, по его официальному `config.json`:** `hidden_size` $d$ = 4 096, `intermediate_size` $d_\text{ff}$ = 14 336, 32 слоя, 32 головы query и 8 голов KV (размер головы 4 096 / 32 = 128), `vocab_size` 32 000, отдельные входные и выходные эмбеддинги, 8 экспертов, 2 на токен.
+
+    1. **Attention на слой.** $Q$ и $O$: $4096 \times 4096$ = 16,78M каждая. $K$ и $V$ при 8 KV-головах: $4096 \times 1024$ = 4,19M каждая. Сумма: 41,94M. На 32 слоя: **1,34B**.
+    2. **Один эксперт** (SwiGLU, 3 матрицы): $3 \times 4096 \times 14336$ = **176,2M**. На слой, 8 экспертов: 1,409B. На 32 слоя: **45,10B**.
+    3. **Эмбеддинги и выходная голова:** $2 \times 32000 \times 4096$ = **0,26B**.
+    4. **Роутер и нормализации:** $32 \times 4096 \times 8$ = 1,05M на роутеры, около 0,27M на нормализации. Пренебрежимо.
+
+    **Всего:** 1,34 + 45,10 + 0,26 ≈ **46,70B**. **Активных на токен** (2 эксперта вместо 8): 1,34 + 32 × 2 × 0,176 + 0,26 = 1,34 + 11,27 + 0,26 ≈ **12,88B**. У самой Mistral — 46,7B и 12,9B.
+
+    Где ошибается «56B»: плотная модель той же формы с одним FFN на слой имеет 1,34 + 5,64 + 0,26 ≈ 7,24B параметров. Восемь копий дали бы 57,9B, но attention и эмбеддинги (1,34 + 0,26 = 1,60B) не копируются. 57,9 − 7 × 1,60 ≈ 46,7B.
+
+    **FLOPs на токен ≈ 2 × активные параметры.** Прямой проход делает около 2 FLOPs (одно умножение, одно сложение) на каждый использованный вес. Входной эмбеддинг — это поиск в таблице, а не умножение матриц, поэтому его вычитаем: 2 × (12,88 − 0,13)B ≈ **25,5 GFLOPs** на токен у Mixtral при коротком контексте. Attention по длинному контексту идёт сверху, как у плотной модели. Обучение стоит примерно в 3 раза больше прямого прохода, то есть грубо $6 \times$ активные × токены.
+
+    **Память идёт по общему числу.** 46,7B × 2 байта = **93,4 GB** в bf16. Это больше одной GPU на 80 GB — для модели, которая считает как 13B.
+count.after:
+  en: |
+    The calculator above uses the same arithmetic. With the DeepSeek-V3 preset it gives about 671B total and 37.6B active, against the published 671B and 37B. The released checkpoint is 685B because it also contains a 14B multi-token-prediction (MTP) module, which the main model does not need at inference. The small gap in the active count depends on what you count: dropping the input embedding (0.93B), which is only a lookup, gives 36.6B. The transformer page quotes the same Mixtral and DeepSeek-V3 numbers.
+  ru: |
+    Калькулятор выше считает по той же арифметике. С пресетом DeepSeek-V3 он даёт около 671B всего и 37,6B активных при опубликованных 671B и 37B. Выложенный checkpoint весит 685B, потому что в нём ещё модуль multi-token prediction (MTP) на 14B, который основной модели на инференсе не нужен. Небольшая разница в активных зависит от того, что считать: если убрать входной эмбеддинг (0,93B), который только ищется в таблице, получится 36,6B. На странице про трансформер приведены те же числа для Mixtral и DeepSeek-V3.
+
+# ---------- code ----------
+h.code: { en: "Code: an MoE layer from scratch", ru: "Код: слой MoE с нуля" }
+code.body:
+  en: |
+    A top-k MoE layer with SwiGLU experts in PyTorch, plus the Switch auxiliary loss. Real kernels group tokens by expert and run one batched matrix product (*grouped GEMM*) instead of a Python loop, but the maths is the same.
+
+    ```python
+    import torch, torch.nn as nn, torch.nn.functional as F
+
+    class Expert(nn.Module):                      # one SwiGLU FFN
+        def __init__(self, d, d_ff):
+            super().__init__()
+            self.gate, self.up = nn.Linear(d, d_ff, bias=False), nn.Linear(d, d_ff, bias=False)
+            self.down = nn.Linear(d_ff, d, bias=False)
+        def forward(self, x):
+            return self.down(F.silu(self.gate(x)) * self.up(x))
+
+    class MoE(nn.Module):
+        def __init__(self, d, d_ff, n_experts=8, k=2):
+            super().__init__()
+            self.k, self.n = k, n_experts
+            self.router = nn.Linear(d, n_experts, bias=False)
+            self.experts = nn.ModuleList(Expert(d, d_ff) for _ in range(n_experts))
+
+        def forward(self, x):                      # x: (T, d), batch and sequence flattened
+            logits = self.router(x).float()        # router maths in fp32
+            probs = logits.softmax(-1)             # (T, N)
+            w, idx = probs.topk(self.k, dim=-1)    # (T, k)
+            w = w / w.sum(-1, keepdim=True)        # renormalise (Mixtral); skip for Switch top-1
+            y = torch.zeros_like(x)
+            for e in range(self.n):
+                tok, slot = (idx == e).nonzero(as_tuple=True)   # which tokens chose expert e
+                if tok.numel():
+                    y.index_add_(0, tok, w[tok, slot, None].to(x.dtype) * self.experts[e](x[tok]))
+            # Switch aux loss: N * sum_i f_i * P_i, with every top-k choice counted in f
+            f = F.one_hot(idx, self.n).float().sum((0, 1)) / idx.numel()
+            P = probs.mean(0)
+            aux = self.n * (f * P).sum()           # = 1 when routing is uniform
+            return y, aux
+
+    # loss = lm_loss + alpha * sum(aux over MoE layers)   (Switch used alpha = 0.01)
+    ```
+
+    Things to notice:
+
+    - The gates $w$ multiply the expert outputs. This is the only path for the router's gradient from the main loss.
+    - `f` is built from `topk` indices, so it has no gradient. The aux loss trains the router only through `P`.
+    - Experts that get no tokens get no gradient in this step. With plain DDP that can raise an error, see the [unused-parameter note](../distributed-training/#dp) on the distributed training page.
+    - **In Hugging Face** `MixtralForCausalLM` adds `router_aux_loss_coef × aux` (0.02 in Mixtral's config) **only if you pass `output_router_logits=True`**. The config sets it to `false`, so a fine-tuning script that forgets it trains with no balancing at all. HF's version divides the counts by the number of tokens, not by tokens × $k$, so its value at uniform routing is $k$, not 1.
+  ru: |
+    Слой MoE с top-k и экспертами со SwiGLU на PyTorch, плюс вспомогательный лосс Switch. Настоящие ядра группируют токены по экспертам и делают одно пакетное умножение матриц (*grouped GEMM*) вместо цикла на Python, но математика та же.
+
+    ```python
+    import torch, torch.nn as nn, torch.nn.functional as F
+
+    class Expert(nn.Module):                      # один FFN со SwiGLU
+        def __init__(self, d, d_ff):
+            super().__init__()
+            self.gate, self.up = nn.Linear(d, d_ff, bias=False), nn.Linear(d, d_ff, bias=False)
+            self.down = nn.Linear(d_ff, d, bias=False)
+        def forward(self, x):
+            return self.down(F.silu(self.gate(x)) * self.up(x))
+
+    class MoE(nn.Module):
+        def __init__(self, d, d_ff, n_experts=8, k=2):
+            super().__init__()
+            self.k, self.n = k, n_experts
+            self.router = nn.Linear(d, n_experts, bias=False)
+            self.experts = nn.ModuleList(Expert(d, d_ff) for _ in range(n_experts))
+
+        def forward(self, x):                      # x: (T, d), batch и длина слиты в одно
+            logits = self.router(x).float()        # математика роутера в fp32
+            probs = logits.softmax(-1)             # (T, N)
+            w, idx = probs.topk(self.k, dim=-1)    # (T, k)
+            w = w / w.sum(-1, keepdim=True)        # перенормировка (Mixtral); для top-1 Switch не нужна
+            y = torch.zeros_like(x)
+            for e in range(self.n):
+                tok, slot = (idx == e).nonzero(as_tuple=True)   # какие токены выбрали эксперта e
+                if tok.numel():
+                    y.index_add_(0, tok, w[tok, slot, None].to(x.dtype) * self.experts[e](x[tok]))
+            # aux loss Switch: N * sum_i f_i * P_i, в f считается каждый из k выборов
+            f = F.one_hot(idx, self.n).float().sum((0, 1)) / idx.numel()
+            P = probs.mean(0)
+            aux = self.n * (f * P).sum()           # = 1 при равномерной маршрутизации
+            return y, aux
+
+    # loss = lm_loss + alpha * sum(aux по слоям MoE)   (в Switch alpha = 0.01)
+    ```
+
+    На что обратить внимание:
+
+    - Гейты $w$ умножают выходы экспертов. Это единственный путь градиента от основного loss к роутеру.
+    - `f` собран из индексов `topk`, поэтому градиента у него нет. Aux loss учит роутер только через `P`.
+    - Эксперты без токенов на этом шаге не получают градиента. С обычным DDP это может вызвать ошибку, см. [заметку про неиспользуемые параметры](../distributed-training/#dp) на странице про распределённое обучение.
+    - **В Hugging Face** `MixtralForCausalLM` добавляет `router_aux_loss_coef × aux` (0,02 в конфиге Mixtral) **только если передать `output_router_logits=True`**. В конфиге стоит `false`, поэтому скрипт fine-tuning, который про это забыл, обучает вообще без балансировки. Версия HF делит счётчики на число токенов, а не на токены × $k$, поэтому при равномерной маршрутизации её значение равно $k$, а не 1.
+
+# ---------- variants ----------
+h.variants: { en: "Routing variants, from 2017 to DeepSeek-V3", ru: "Варианты маршрутизации: от 2017 года до DeepSeek-V3" }
+variants.body:
+  en: |
+    <div class="table-wrap">
+
+    | Variant | Who picks | Key idea | Price |
+    |---|---|---|---|
+    | **Noisy top-k** (Shazeer et al., 2017) | tokens | Gaussian noise with a learned scale is added to the logits before top-k; two extra losses balance the "importance" and the load of each expert. MoE layers between LSTM layers, up to 137B parameters. | extra losses and noise to tune |
+    | **GShard** (Lepikhin et al., 2020) | tokens, top-2 | MoE in every other FFN; expert capacity; the second expert is used with probability proportional to its gate (random routing); local groups of tokens; an aux loss. Scaled a translation model beyond 600B parameters. | capacity overflow drops tokens |
+    | **Switch** (Fedus et al., 2021) | tokens, top-1 | one expert per token: less router compute, half the capacity buffer of top-2, less communication. The simplified aux loss $\alpha N \sum f_i P_i$. | top-1 is less forgiving when the router is wrong |
+    | **Expert choice** (Zhou et al., 2022) | **experts** | each expert takes its top $T c / N$ tokens ($c$ = capacity factor, 2 in the paper). Perfect balance by design; a token can get 0 or many experts. | an expert picks among **all** tokens in the batch, including later ones in the sequence. That breaks causality for decoding; the paper lists it as a limitation |
+    | **DeepSeekMoE** (Dai et al., 2024) | tokens | **fine-grained experts**: split each expert into $m$ smaller ones and activate $m$ times more, same compute. **Shared experts**: a few experts every token always uses, to hold common knowledge. | more, smaller matmuls; harder kernels |
+    | **Soft MoE** (Puigcerver et al., 2023) | soft | each expert slot gets a weighted average of **all** tokens, so nothing is dropped and everything is differentiable; built for vision models. | mixing all tokens is hard to make causal, so it does not fit decoder LLMs directly |
+
+    </div>
+
+    **Why fine-grained experts help.** The DeepSeekMoE paper's example: with 16 experts and top-2 there are $\binom{16}{2}$ = 120 possible expert combinations. Split each expert into 4 smaller ones and pick 8 of 64: $\binom{64}{8}$ ≈ 4.4 billion combinations, for the same compute. More combinations let each expert specialise more narrowly. Shared experts take the common knowledge, so the routed experts do not all have to learn it again.
+
+    **DeepSeek-V3's configuration** (report and `config.json`):
+
+    - 61 layers. The first 3 have dense FFNs ($d_\text{ff}$ = 18,432). The other 58 are MoE.
+    - Each MoE layer has **1 shared expert + 256 routed experts**, each with $d_\text{ff}$ = 2,048. Each token uses the shared expert plus **8** routed ones.
+    - **Sigmoid** scores, normalised over the chosen 8 and scaled by 2.5.
+    - **Node-limited routing**: a token goes to at most **4 nodes** in training.
+    - **Auxiliary-loss-free balancing** with a per-expert bias, plus a very small sequence-wise aux loss (next section).
+    - No token dropping, in training or inference.
+  ru: |
+    <div class="table-wrap">
+
+    | Вариант | Кто выбирает | Главная идея | Цена |
+    |---|---|---|---|
+    | **Noisy top-k** (Shazeer et al., 2017) | токены | к логитам перед top-k добавляется гауссов шум с обучаемым масштабом; два дополнительных лосса выравнивают «важность» и нагрузку экспертов. Слои MoE между слоями LSTM, до 137B параметров. | дополнительные лоссы и шум надо настраивать |
+    | **GShard** (Lepikhin et al., 2020) | токены, top-2 | MoE в каждом втором FFN; ёмкость эксперта; второй эксперт используется с вероятностью, пропорциональной его гейту (случайная маршрутизация); локальные группы токенов; aux loss. Модель перевода масштабировали больше чем на 600B параметров. | при переполнении ёмкости токены выбрасываются |
+    | **Switch** (Fedus et al., 2021) | токены, top-1 | один эксперт на токен: меньше вычислений роутера, вдвое меньше буфер ёмкости, чем у top-2, меньше коммуникации. Упрощённый aux loss $\alpha N \sum f_i P_i$. | top-1 хуже прощает ошибки роутера |
+    | **Expert choice** (Zhou et al., 2022) | **эксперты** | каждый эксперт берёт свои top-$T c / N$ токенов ($c$ — capacity factor, в статье 2). Идеальный баланс по построению; токен может получить 0 или много экспертов. | эксперт выбирает среди **всех** токенов batch, включая более поздние в последовательности. Это ломает каузальность при генерации; статья называет это ограничением |
+    | **DeepSeekMoE** (Dai et al., 2024) | токены | **мелкие эксперты (fine-grained)**: каждого эксперта делят на $m$ маленьких и активируют в $m$ раз больше, вычисления те же. **Общие эксперты (shared)**: несколько экспертов, которых каждый токен использует всегда, для общих знаний. | больше маленьких умножений матриц; сложнее ядра |
+    | **Soft MoE** (Puigcerver et al., 2023) | мягкий выбор | каждый слот эксперта получает взвешенное среднее **всех** токенов, поэтому ничего не выбрасывается и всё дифференцируемо; сделан для моделей зрения. | смешивание всех токенов трудно сделать каузальным, поэтому напрямую в LLM-декодер не подходит |
+
+    </div>
+
+    **Почему помогают мелкие эксперты.** Пример из статьи DeepSeekMoE: при 16 экспертах и top-2 есть $\binom{16}{2}$ = 120 возможных сочетаний экспертов. Разделите каждого эксперта на 4 маленьких и выбирайте 8 из 64: $\binom{64}{8}$ ≈ 4,4 миллиарда сочетаний при тех же вычислениях. Больше сочетаний — каждый эксперт может специализироваться уже. Общие эксперты берут на себя общие знания, и маршрутизируемым не нужно каждому учить их заново.
+
+    **Конфигурация DeepSeek-V3** (отчёт и `config.json`):
+
+    - 61 слой. В первых 3 — плотные FFN ($d_\text{ff}$ = 18 432). Остальные 58 — MoE.
+    - В каждом слое MoE **1 общий эксперт + 256 маршрутизируемых**, у каждого $d_\text{ff}$ = 2 048. Каждый токен использует общего эксперта и **8** маршрутизируемых.
+    - Оценки через **sigmoid**, нормированные по 8 выбранным и умноженные на 2,5.
+    - **Маршрутизация с ограничением по узлам (node-limited routing)**: на обучении токен попадает не больше чем на **4 узла**.
+    - **Балансировка без вспомогательного лосса** через смещение (bias) на эксперта, плюс очень маленький aux loss по последовательности (следующий раздел).
+    - Токены не выбрасываются ни на обучении, ни на инференсе.
+
+# ---------- load balancing ----------
+h.balance: { en: "Load balancing: the core of MoE engineering", ru: "Балансировка нагрузки: главное в инженерии MoE" }
+balance.body:
+  en: |
+    **Why routers collapse.** Early in training, by chance, some experts get a few more tokens. They get more gradient, so they get better. The router learns that they give lower loss and sends them even more tokens. Shazeer et al. (2017) describe exactly this: the imbalance "is self-reinforcing". Without a counter-force you end with a few overloaded experts and many that get almost nothing. The overloaded ones are a bottleneck (with expert parallelism, every GPU waits for the busiest one), and the idle ones waste memory. The playground shows it: with top-1 and no balancing, some experts end with no tokens at all.
+
+    **The Switch auxiliary loss.** For $N$ experts and a batch of $T$ tokens:
+
+    $$
+    \mathcal{L}_\text{aux} = \alpha \cdot N \cdot \sum_{i=1}^{N} f_i \, P_i, \qquad
+    f_i = \frac{1}{T}\sum_{x} \mathbb{1}\{\arg\max p(x) = i\}, \qquad
+    P_i = \frac{1}{T}\sum_{x} p_i(x)
+    $$
+
+    In words: $f_i$ is the **share of tokens actually sent** to expert $i$. $P_i$ is the **average router probability** for expert $i$. The loss is large when the same experts get both many tokens and high probability.
+
+    - At uniform routing $f_i = P_i = 1/N$, so $N \sum_i \frac{1}{N} \cdot \frac{1}{N} = 1$, and the loss is just $\alpha$. Multiplying by $N$ keeps it at 1 whatever the number of experts.
+    - The paper states it is minimised under uniform routing. Example with 2 experts and 4 tokens: an even 2/2 split gives 1. All 4 tokens on expert 0 with $p = (0.6, 0.4)$ give $2 \times (1 \times 0.6 + 0 \times 0.4)$ = 1.2.
+    - $f$ comes from an arg-max, so it has no gradient. The gradient flows through $P$: it lowers the probability of experts that already get many tokens.
+    - Switch used $\alpha = 10^{-2}$ after a sweep from $10^{-1}$ to $10^{-5}$: large enough to balance, small enough not to hurt the main loss. For top-$k$, a common choice is to count every one of the $k$ assignments in $f_i$ (and divide by $T k$).
+
+    **Capacity factor and dropped tokens.** To run on hardware with static shapes, each expert gets a fixed buffer:
+
+    $$
+    \text{capacity} = \frac{\text{tokens}}{N} \times \text{CF}
+    $$
+
+    That is Switch's formula, for top-1. For top-$k$ the buffer must hold assignments, so implementations multiply by $k$. Megatron-Core computes $\lceil T \cdot k / N \times \text{CF} \rceil$, and GShard's top-2 capacity was $2T/N$. Check what your framework does.
+
+    - Tokens beyond the capacity are **dropped**: that expert skips them, and they pass to the next layer only through the residual connection.
+    - **CF = 1.0 is exactly enough only if routing is perfectly even.** Any imbalance drops tokens. Example: 8 tokens, 4 experts, top-1, CF = 1 → capacity 2. Loads of 3, 1, 1, 3 drop 2 tokens.
+    - A larger CF drops fewer tokens but reserves more slots. Empty slots are padding: wasted compute, memory and communication. Switch reported that it did best, compared with other MoEs, at low CFs (1.0–1.25), where memory is tight; ST-MoE recommends top-2 with CF 1.25 for training and allows a larger CF at evaluation.
+    - Drops are decided in token order, so tokens late in the batch are the ones dropped. ST-MoE notes the order matters: dropping in another order could leak information about later tokens.
+
+    **Dropless MoE.** MegaBlocks (Gale et al., 2022) writes the expert computation as block-sparse matrix products, so each expert takes however many tokens it gets. No drops, no padding. The paper reports up to 40% faster training than MoEs in the Tutel library and 2.4× over dense models in Megatron-LM, in its setups. Many modern stacks are dropless; DeepSeek-V3 drops nothing.
+  ru: |
+    **Почему роутер коллапсирует.** В начале обучения некоторые эксперты случайно получают чуть больше токенов. Им достаётся больше градиента, и они становятся лучше. Роутер узнаёт, что с ними loss ниже, и шлёт им ещё больше токенов. Shazeer et al. (2017) описывают ровно это: дисбаланс «сам себя усиливает». Без противодействия в итоге несколько экспертов перегружены, а многие почти ничего не получают. Перегруженные становятся узким местом (при expert parallelism каждая GPU ждёт самую загруженную), а простаивающие зря занимают память. Песочница это показывает: с top-1 и без балансировки некоторые эксперты в конце не получают ни одного токена.
+
+    **Вспомогательный лосс Switch (auxiliary loss).** Для $N$ экспертов и batch из $T$ токенов:
+
+    $$
+    \mathcal{L}_\text{aux} = \alpha \cdot N \cdot \sum_{i=1}^{N} f_i \, P_i, \qquad
+    f_i = \frac{1}{T}\sum_{x} \mathbb{1}\{\arg\max p(x) = i\}, \qquad
+    P_i = \frac{1}{T}\sum_{x} p_i(x)
+    $$
+
+    Словами: $f_i$ — **доля токенов, реально отправленных** эксперту $i$. $P_i$ — **средняя вероятность роутера** для эксперта $i$. Лосс большой, когда одни и те же эксперты получают и много токенов, и высокую вероятность.
+
+    - При равномерной маршрутизации $f_i = P_i = 1/N$, значит $N \sum_i \frac{1}{N} \cdot \frac{1}{N} = 1$, и лосс равен просто $\alpha$. Умножение на $N$ держит его на 1 при любом числе экспертов.
+    - Статья говорит, что минимум достигается при равномерной маршрутизации. Пример с 2 экспертами и 4 токенами: ровное деление 2/2 даёт 1. Все 4 токена у эксперта 0 при $p = (0.6, 0.4)$ дают $2 \times (1 \times 0.6 + 0 \times 0.4)$ = 1,2.
+    - $f$ получается из arg-max, градиента у него нет. Градиент идёт через $P$: он понижает вероятность экспертов, которые уже получают много токенов.
+    - В Switch взяли $\alpha = 10^{-2}$ после перебора от $10^{-1}$ до $10^{-5}$: достаточно, чтобы балансировать, и достаточно мало, чтобы не мешать основному лоссу. Для top-$k$ обычно в $f_i$ считают каждое из $k$ назначений (и делят на $T k$).
+
+    **Capacity factor и выброшенные токены.** Чтобы работать на железе со статическими формами, каждый эксперт получает буфер фиксированного размера:
+
+    $$
+    \text{capacity} = \frac{\text{tokens}}{N} \times \text{CF}
+    $$
+
+    Это формула Switch для top-1. Для top-$k$ буфер должен вмещать назначения, поэтому реализации умножают на $k$. Megatron-Core считает $\lceil T \cdot k / N \times \text{CF} \rceil$, а ёмкость top-2 в GShard была $2T/N$. Проверьте, что делает ваш фреймворк.
+
+    - Токены сверх ёмкости **выбрасываются (dropped)**: этот эксперт их пропускает, и они идут в следующий слой только через residual-соединение.
+    - **CF = 1,0 хватает ровно только при идеально ровной маршрутизации.** Любой перекос выбрасывает токены. Пример: 8 токенов, 4 эксперта, top-1, CF = 1 → ёмкость 2. Нагрузка 3, 1, 1, 3 выбрасывает 2 токена.
+    - Больший CF выбрасывает меньше токенов, но резервирует больше слотов. Пустые слоты — это заполнение (padding): зря потраченные вычисления, память и коммуникация. Switch сообщает, что по сравнению с другими MoE лучше всего показывал себя при низких CF (1,0–1,25), когда памяти мало; ST-MoE рекомендует top-2 с CF 1,25 на обучении и допускает больший CF на оценке.
+    - Какие токены выбросить, решается по порядку токенов, поэтому выбрасываются поздние в batch. ST-MoE отмечает, что порядок важен: выбрасывание в другом порядке могло бы выдать информацию о более поздних токенах.
+
+    **MoE без выбрасывания (dropless).** MegaBlocks (Gale et al., 2022) записывает вычисления экспертов как блочно-разреженные (block-sparse) умножения матриц, поэтому каждый эксперт берёт столько токенов, сколько получил. Ни выбрасывания, ни заполнения. Статья сообщает до 40% ускорения обучения относительно MoE в библиотеке Tutel и 2,4× относительно плотных моделей в Megatron-LM, в своих постановках. Многие современные стеки — dropless; DeepSeek-V3 ничего не выбрасывает.
+
+balancedeep.teaser: { en: "The router z-loss, DeepSeek-V3's bias balancing with its numbers, batch-wise vs sequence-wise balance, and the metrics to put on a dashboard.", ru: "Router z-loss, балансировка смещением в DeepSeek-V3 с её числами, баланс по batch против баланса по последовательности и метрики для дашборда." }
+balancedeep.body:
+  en: |
+    Why it matters: "how do you keep the experts balanced, and how do you know it worked?" is the most common Senior MoE question.
+
+    **Router z-loss (ST-MoE, Zoph et al., 2022).** With $B$ tokens and router logits $z$:
+
+    $$
+    \mathcal{L}_z = \frac{1}{B}\sum_{t=1}^{B}\Big(\log \sum_{j=1}^{N} e^{z_{t,j}}\Big)^2
+    $$
+
+    In words: it penalises large router logits. Large logits make the softmax sensitive to rounding: the paper's example shows a bf16 rounding of a logit from 128.5 to 128 changing a softmax output from about 0.142 to 0.091. ST-MoE adds it with a coefficient $c_z = 0.001$, next to the cross-entropy and the aux loss: $L = L_\text{CE} + c_B L_B + c_z L_z$. In their runs it stabilised training without hurting quality, while tighter update clipping also stabilised it but badly hurt quality.
+
+    **DeepSeek-V3: balancing without an auxiliary loss.** The idea (from Wang et al., 2024) is to fix the load without adding a gradient that fights the main loss.
+
+    1. Each expert $i$ has a bias $b_i$. It is added to the score **only to choose** the top-$k$: expert $i$ is picked if $s_i + b_i$ is among the top $k$.
+    2. The gate that multiplies the expert output still uses the original $s_i$. So the bias changes *who* is chosen, not *how much* their output counts.
+    3. At the end of each step, look at the load on the whole batch. Overloaded expert: $b_i \leftarrow b_i - \gamma$. Underloaded: $b_i \leftarrow b_i + \gamma$.
+    4. DeepSeek-V3 used $\gamma$ = 0.001 for the first 14.3T tokens and 0 for the last 500B.
+
+    It still keeps a **complementary sequence-wise aux loss** with $\alpha$ = 0.0001, "just to avoid extreme imbalance within any single sequence". Its $f_i$ is scaled by $N_r / (K_r T)$, so, like Switch's, it equals 1 at uniform routing (here $T$ is the number of tokens in one sequence).
+
+    **Batch-wise vs sequence-wise.** The bias balances over the whole batch, not inside each sequence. That leaves room for experts to specialise by domain: a batch can be balanced even if a code sequence uses mostly "code" experts. DeepSeek-V3's ablation found that a batch-wise aux loss matches the bias method: validation loss 2.258 with a sequence-wise aux loss vs 2.253 with either batch-wise method on 1B models, and 2.085 vs 2.080 on 3B models. The price: individual sequences or small inference batches can still be unbalanced.
+
+    **What to put on the dashboard, per MoE layer:**
+
+    - **Tokens per expert** (as a heat map over steps × experts). Collapse shows as a few bright rows.
+    - **Max / mean load.** 1 is perfect. With expert parallelism, step time follows the max, not the mean.
+    - **Drop rate** (if not dropless). Switch reports typically under 1% with its aux loss; ST-MoE found fine-tuning quality barely moved even with 10–15% dropped.
+    - **Dead experts:** experts with almost no tokens for many steps.
+    - **Router entropy** (per token, divided by $\ln N$). It falls as the router becomes confident. A collapse to near 0 early, or no drop at all, are both worth a look.
+    - **The aux loss value** (1 at uniform with Switch's scaling) and the **max router logit** or the z-loss, for stability.
+  ru: |
+    Почему это важно: «как держать экспертов в балансе и как понять, что это сработало?» — самый частый вопрос про MoE на Senior.
+
+    **Router z-loss (ST-MoE, Zoph et al., 2022).** Для $B$ токенов и логитов роутера $z$:
+
+    $$
+    \mathcal{L}_z = \frac{1}{B}\sum_{t=1}^{B}\Big(\log \sum_{j=1}^{N} e^{z_{t,j}}\Big)^2
+    $$
+
+    Словами: он штрафует большие логиты роутера. Большие логиты делают softmax чувствительным к округлению: в примере из статьи округление логита в bf16 со 128,5 до 128 меняет выход softmax примерно с 0,142 до 0,091. ST-MoE добавляет его с коэффициентом $c_z = 0.001$ рядом с cross-entropy и aux loss: $L = L_\text{CE} + c_B L_B + c_z L_z$. В их запусках он стабилизировал обучение без потери качества, а более жёсткий клиппинг обновлений тоже стабилизировал, но сильно портил качество.
+
+    **DeepSeek-V3: балансировка без вспомогательного лосса.** Идея (из Wang et al., 2024) — выровнять нагрузку, не добавляя градиента, который спорит с основным лоссом.
+
+    1. У каждого эксперта $i$ есть смещение $b_i$. Его прибавляют к оценке **только для выбора** top-$k$: эксперт $i$ выбран, если $s_i + b_i$ входит в top-$k$.
+    2. Гейт, который умножает выход эксперта, по-прежнему берёт исходную $s_i$. То есть смещение меняет, *кого* выбрали, а не *насколько* учитывается их выход.
+    3. В конце каждого шага смотрим нагрузку на весь batch. Перегружен: $b_i \leftarrow b_i - \gamma$. Недогружен: $b_i \leftarrow b_i + \gamma$.
+    4. DeepSeek-V3 брал $\gamma$ = 0,001 на первые 14,3T токенов и 0 на последние 500B.
+
+    Ещё он оставляет **дополнительный aux loss по последовательности** с $\alpha$ = 0,0001, «просто чтобы избежать крайнего дисбаланса внутри одной последовательности». Его $f_i$ умножен на $N_r / (K_r T)$, поэтому, как у Switch, он равен 1 при равномерной маршрутизации (здесь $T$ — число токенов в одной последовательности).
+
+    **По batch или по последовательности.** Смещение балансирует по всему batch, а не внутри каждой последовательности. Это оставляет экспертам место специализироваться по доменам: batch может быть сбалансирован, даже если последовательность с кодом использует в основном «кодовых» экспертов. Абляция DeepSeek-V3 показала, что aux loss по batch не хуже метода со смещением: валидационный loss 2,258 с aux loss по последовательности против 2,253 с любым из методов по batch на моделях 1B и 2,085 против 2,080 на моделях 3B. Цена: отдельные последовательности или маленькие batch на инференсе всё ещё могут быть несбалансированы.
+
+    **Что вывести на дашборд, для каждого слоя MoE:**
+
+    - **Токены на эксперта** (тепловая карта: шаги × эксперты). Коллапс виден как несколько ярких строк.
+    - **Max / mean нагрузки.** 1 — идеально. При expert parallelism время шага идёт по максимуму, а не по среднему.
+    - **Доля выброшенных токенов** (если не dropless). Switch сообщает обычно меньше 1% с его aux loss; ST-MoE обнаружил, что качество fine-tuning почти не меняется даже при 10–15% выброшенных.
+    - **Мёртвые эксперты:** эксперты почти без токенов много шагов подряд.
+    - **Энтропия роутера** (на токен, делённая на $\ln N$). Она падает, когда роутер становится уверенным. И обвал почти до 0 в самом начале, и полное отсутствие падения стоит проверить.
+    - **Значение aux loss** (1 при равномерности в масштабе Switch) и **максимальный логит роутера** или z-loss — для стабильности.
+
+# ---------- stability, fine-tuning, specialisation ----------
+h.stable: { en: "Training stability, fine-tuning and what experts learn", ru: "Стабильность обучения, fine-tuning и чему учатся эксперты" }
+stable.teaser: { en: "fp32 routers, z-loss and smaller init; ST-MoE's fine-tuning findings; what expert specialisation really looks like", ru: "роутер в fp32, z-loss и меньшая инициализация; выводы ST-MoE про fine-tuning; как на самом деле выглядит специализация экспертов" }
+stable.body:
+  en: |
+    Why it matters: sparse models were known for loss spikes and for fine-tuning worse than dense ones. Interviewers ask what you would do about both.
+
+    **Three fixes for unstable training.**
+
+    1. **Router maths in fp32.** Switch trained a 32-expert model three ways: in fp32, in bf16 (it diverged), and with only the router in fp32 ("selective precision"). The selective version matched fp32's quality at bf16's speed: 1,390 examples per second, against 1,160 for full fp32.
+    2. **Router z-loss** to keep the logits small (above). ST-MoE needed it at its largest scale, where fp32 routing alone was not enough.
+    3. **Smaller initialisation.** Switch drew weights from a truncated normal with $\sigma = \sqrt{s / n_\text{in}}$ and cut the scale $s$ from 1.0 to 0.1. This improved quality and cut the spread between runs.
+
+    **Fine-tuning an MoE (ST-MoE findings).**
+
+    - **Sparse models overfit more on small tasks.** On SuperGLUE's CB task (250 training examples) the sparse model reached 100% train accuracy faster but did worse on validation than the dense one. On ReCoRD (over 100,000 examples) it did several points better.
+    - **What to update.** Updating only the non-MoE parameters worked about as well as updating everything. Updating only the MoE parameters (about 80% of all weights in their model) hurt a lot. Freezing the experts saves memory and is a reasonable default.
+    - **Hyperparameters differ.** Sparse models did better with smaller batches and a higher learning rate; dense models were nearly the opposite. Reusing the dense model's settings can hide the MoE's advantage.
+    - **Dropped tokens hurt little.** Fine-tuning quality barely changed with 10–15% of tokens dropped.
+    - **Expert dropout.** Switch got better fine-tuning with dropout 0.1 in the other layers and 0.4 inside the experts. ST-MoE saw only modest gains from it at its scale.
+
+    **What experts specialise in.** Not topics, mostly.
+
+    - Mixtral's paper looked at layers 0, 15 and 31 and found **no obvious pattern by topic**: the expert distribution was very similar for arXiv papers, PubMed abstracts and PhilPapers, with only DM Mathematics a little different. It did find **syntax** patterns: `self` in Python and "Question" in English often go to the same expert, indentation tokens always do, and consecutive tokens often share an expert, more so in higher layers.
+    - ST-MoE found encoder experts specialised on token types: punctuation, verbs, proper names, counting, sentinel tokens. Decoder experts showed little specialisation. In multilingual models experts did not specialise by language.
+    - DeepSeek-V3's comparison is the counter-example: with batch-wise balancing (the bias), its 16B ablation model showed **stronger per-domain specialisation** on the Pile than an aux-loss model. How strongly experts follow domains depends on how you balance.
+
+    So "expert 3 is the maths expert" is the wrong mental model. A router mostly groups tokens by local, surface features. This is also why removing one "unused" expert is risky: you do not know which tokens rely on it.
+  ru: |
+    Почему это важно: разреженные модели славились всплесками loss и тем, что после fine-tuning получались хуже плотных. На собеседовании спрашивают, что вы будете с этим делать.
+
+    **Три способа против нестабильного обучения.**
+
+    1. **Математика роутера в fp32.** Switch обучал модель на 32 эксперта тремя способами: в fp32, в bf16 (разошлась) и только с роутером в fp32 («избирательная точность»). Избирательный вариант дал качество fp32 на скорости bf16: 1 390 примеров в секунду против 1 160 у полного fp32.
+    2. **Router z-loss**, чтобы логиты оставались маленькими (выше). ST-MoE он понадобился на самом большом масштабе, где одного роутера в fp32 не хватало.
+    3. **Меньшая инициализация.** Switch брал веса из усечённого нормального распределения с $\sigma = \sqrt{s / n_\text{in}}$ и уменьшил масштаб $s$ с 1,0 до 0,1. Это улучшило качество и уменьшило разброс между запусками.
+
+    **Fine-tuning MoE (выводы ST-MoE).**
+
+    - **Разреженные модели сильнее переобучаются на маленьких задачах.** На задаче CB из SuperGLUE (250 обучающих примеров) разреженная модель быстрее дошла до 100% точности на train, но на валидации была хуже плотной. На ReCoRD (больше 100 000 примеров) — на несколько пунктов лучше.
+    - **Что обновлять.** Обновлять только параметры вне MoE — примерно так же хорошо, как обновлять всё. Обновлять только параметры MoE (около 80% всех весов их модели) — сильно хуже. Заморозить экспертов экономит память и разумно по умолчанию.
+    - **Гиперпараметры отличаются.** Разреженным моделям лучше подходили маленькие batch и больший learning rate; плотным — почти наоборот. Если взять настройки плотной модели, преимущество MoE может пропасть.
+    - **Выброшенные токены почти не вредят.** Качество fine-tuning почти не менялось при 10–15% выброшенных токенов.
+    - **Dropout внутри экспертов.** Switch получил лучший fine-tuning с dropout 0,1 в остальных слоях и 0,4 внутри экспертов. ST-MoE на своём масштабе увидел от этого лишь умеренную пользу.
+
+    **На чём специализируются эксперты.** В основном не на темах.
+
+    - Статья про Mixtral смотрела слои 0, 15 и 31 и **не нашла явной закономерности по темам**: распределение по экспертам было очень похожим для статей arXiv, аннотаций PubMed и PhilPapers, и лишь DM Mathematics немного отличался. Зато нашла закономерности по **синтаксису**: `self` в Python и «Question» в английском часто идут к одному эксперту, токены отступов — всегда, а соседние токены часто делят эксперта, особенно в верхних слоях.
+    - ST-MoE нашёл, что эксперты энкодера специализируются по типам токенов: пунктуация, глаголы, имена собственные, счёт, служебные токены (sentinel). Эксперты декодера почти не специализировались. В многоязычных моделях эксперты не делились по языкам.
+    - Сравнение из DeepSeek-V3 — контрпример: с балансировкой по batch (смещение) их модель 16B из абляции показала **более сильную специализацию по доменам** на Pile, чем модель с aux loss. Насколько эксперты следуют доменам, зависит от способа балансировки.
+
+    Поэтому «эксперт 3 — эксперт по математике» — неправильная модель в голове. Роутер в основном группирует токены по локальным, поверхностным признакам. По той же причине убирать «неиспользуемого» эксперта рискованно: вы не знаете, какие токены на него опираются.
+
+# ---------- serving ----------
+h.serve: { en: "Serving: memory, batch size and expert parallelism", ru: "Сервинг: память, размер batch и expert parallelism" }
+serve.teaser: { en: "why small-batch decode reads almost all the weights, the distinct-experts estimate, expert parallelism, hot experts, offloading and quantizing experts", ru: "почему decode с маленьким batch читает почти все веса, оценка числа разных экспертов, expert parallelism, горячие эксперты, offload и квантизация экспертов" }
+serve.body:
+  en: |
+    Why it matters: "MoE is cheaper to serve" is only true at large batch, and only per token. The memory and bandwidth sums show why.
+
+    **Decode is limited by reading weights.** Generating one token per sequence does little maths per weight byte, so the GPU mostly waits on memory (see [the roofline](../inference-optimization/#roofline)). The time per step is roughly the **bytes of weights read** divided by memory bandwidth.
+
+    **With batch size 1**, only the $k$ chosen experts per layer are read. So batch-1 decode reads about the **active** parameters: Mixtral reads about 12.9B × 2 bytes ≈ 25.8 GB per token in bf16, close to a 13B dense model. But this needs the whole 93 GB model already on the GPUs.
+
+    **With batch size $B$**, different tokens pick different experts. If each token picks $k$ of $N$ experts at random, independently and uniformly, the expected number of **distinct** experts one layer must read is:
+
+    $$
+    \mathbb{E}[\text{distinct}] = N\left(1 - \left(1 - \frac{k}{N}\right)^{B}\right)
+    $$
+
+    In words: $(1 - k/N)^B$ is the chance that none of the $B$ tokens picked a given expert. One minus that is the chance it is used; multiply by $N$.
+
+    - Mixtral ($N$ = 8, $k$ = 2): $B$ = 1 → 2 experts. $B$ = 4 → $8(1 - 0.75^4)$ = 5.5. $B$ = 8 → 7.2. By $B$ = 32 essentially all 8.
+    - DeepSeek-V3 ($N$ = 256, $k$ = 8): $B$ = 16 → 102. $B$ = 64 → $256(1 - (31/32)^{64})$ ≈ 222 of 256.
+
+    So already at a small batch each step reads **almost all** the expert weights, not just the active ones. The step time grows from "active" toward "total", and only then flattens. What keeps improving with $B$ is the **cost per token**: the same bytes are shared by more tokens. That is why MoE shines in high-throughput serving with big batches and is weak for low-latency, small-batch use.
+
+    *This is a simplification.* Real routing is not uniform and tokens are correlated (nearby tokens often share experts), which makes the count lower. For independent tokens, uniform routing is actually the worst case: any skew lowers the expected number of distinct experts. Use the formula as an upper-bound estimate, and measure on real traffic.
+
+    **Expert parallelism (EP) at inference.** A big MoE does not fit on one GPU, so experts are spread over GPUs, and each MoE layer does an all-to-all to send tokens to their experts and another to bring the results back. Attention is often run with data parallelism next to it. The [inference optimisation](../inference-optimization/#parallel) page lists the risks: a **hot expert** slows the whole step, and all-to-all across nodes is expensive.
+
+    **Fixes for hot experts.** Replicate the busiest experts on extra GPUs and split their tokens between the copies. DeepSeek-V3's prefill deployment uses 32 redundant experts, chosen from load statistics collected online; its decode deployment spreads 256 experts over 320 GPUs, one expert per GPU, with 64 GPUs holding redundant and shared experts. DeepSeek open-sourced the placement algorithm as **EPLB**.
+
+    **Fitting into less memory.**
+
+    - **Quantize the experts.** They are most of the bytes, so 4-bit or FP8 experts cut memory and bytes per step the most. gpt-oss ships its MoE weights in MXFP4, so gpt-oss-120b (117B total) runs on one 80 GB GPU. See [quantization](../quantization/#memory) for the bytes per format.
+    - **Offload experts** to CPU RAM or SSD and load them on demand. This works for local, single-user use because only $k$ experts per layer are needed per token. But PCIe is much slower than HBM, so it is slow whenever the needed experts are not cached on the GPU.
+    - **The KV cache does not shrink.** MoE changes the FFN, not attention. KV-cache size follows the attention design (GQA, MLA), as on the [KV cache](../kv-cache/) page.
+  ru: |
+    Почему это важно: «MoE дешевле сервить» верно только при большом batch и только в пересчёте на токен. Это видно по суммам памяти и пропускной способности.
+
+    **Decode ограничен чтением весов.** Генерация одного токена на последовательность делает мало вычислений на байт весов, поэтому GPU в основном ждёт память (см. [roofline](../inference-optimization/#roofline)). Время шага — примерно **байты прочитанных весов**, делённые на пропускную способность памяти.
+
+    **При batch 1** читаются только $k$ выбранных экспертов в слое. Значит, decode при batch 1 читает примерно **активные** параметры: Mixtral читает около 12,9B × 2 байта ≈ 25,8 GB на токен в bf16, близко к плотной модели 13B. Но для этого вся модель на 93 GB уже должна лежать на GPU.
+
+    **При batch $B$** разные токены выбирают разных экспертов. Если каждый токен выбирает $k$ из $N$ экспертов случайно, независимо и равномерно, ожидаемое число **разных** экспертов, которые слой должен прочитать:
+
+    $$
+    \mathbb{E}[\text{distinct}] = N\left(1 - \left(1 - \frac{k}{N}\right)^{B}\right)
+    $$
+
+    Словами: $(1 - k/N)^B$ — вероятность, что ни один из $B$ токенов не выбрал данного эксперта. Единица минус это — вероятность, что эксперт нужен; умножаем на $N$.
+
+    - Mixtral ($N$ = 8, $k$ = 2): $B$ = 1 → 2 эксперта. $B$ = 4 → $8(1 - 0.75^4)$ = 5,5. $B$ = 8 → 7,2. К $B$ = 32 — практически все 8.
+    - DeepSeek-V3 ($N$ = 256, $k$ = 8): $B$ = 16 → 102. $B$ = 64 → $256(1 - (31/32)^{64})$ ≈ 222 из 256.
+
+    То есть уже при небольшом batch каждый шаг читает **почти все** веса экспертов, а не только активные. Время шага растёт от «активных» к «всем» и только потом выходит на плато. С ростом $B$ продолжает улучшаться **цена на токен**: те же байты делятся на больше токенов. Поэтому MoE хорош в сервинге с высокой пропускной способностью и большими batch и слаб там, где нужны низкая задержка и маленькие batch.
+
+    *Это упрощение.* Настоящая маршрутизация неравномерная, а токены связаны (соседние токены часто делят экспертов), и это уменьшает число. Для независимых токенов равномерная маршрутизация — как раз худший случай: любой перекос уменьшает ожидаемое число разных экспертов. Используйте формулу как оценку сверху и измеряйте на реальном трафике.
+
+    **Expert parallelism (EP) на инференсе.** Большая MoE не влезает в одну GPU, поэтому экспертов раскладывают по GPU, и каждый слой MoE делает all-to-all, чтобы отправить токены к их экспертам, и ещё один — чтобы вернуть результаты. Attention часто считают рядом с этим через data parallel. На странице про [оптимизацию инференса](../inference-optimization/#parallel) перечислены риски: **горячий эксперт** тормозит весь шаг, а all-to-all между узлами дорогой.
+
+    **Как бороться с горячими экспертами.** Скопировать самых загруженных экспертов на дополнительные GPU и делить их токены между копиями. В развёртывании prefill у DeepSeek-V3 — 32 избыточных (redundant) эксперта, выбранных по статистике нагрузки, собранной онлайн; в развёртывании decode 256 экспертов разложены на 320 GPU, по одному на GPU, а 64 GPU держат избыточных и общих экспертов. Алгоритм размещения DeepSeek выложили как **EPLB**.
+
+    **Как влезть в меньшую память.**
+
+    - **Квантизовать экспертов.** Они — большая часть байтов, поэтому эксперты в 4 битах или FP8 сильнее всего сокращают память и байты на шаг. gpt-oss поставляет веса MoE в MXFP4, поэтому gpt-oss-120b (117B всего) работает на одной GPU на 80 GB. Байты на формат — на странице про [квантизацию](../quantization/#memory).
+    - **Вынести экспертов (offload)** в оперативную память CPU или на SSD и подгружать по требованию. Для локального использования одним пользователем это работает, потому что на токен нужны только $k$ экспертов в слое. Но PCIe намного медленнее HBM, поэтому всё медленно, как только нужных экспертов нет в кэше на GPU.
+    - **KV cache не уменьшается.** MoE меняет FFN, а не attention. Размер KV cache зависит от устройства attention (GQA, MLA), как на странице про [KV cache](../kv-cache/).
+
+# ---------- MoE vs dense, communication ----------
+h.compare: { en: "MoE vs dense, and the communication cost", ru: "MoE против dense и цена коммуникации" }
+compare.teaser: { en: "equal active vs equal total parameters, what the Switch speed-ups really measured, all-to-all twice per layer and node-limited routing", ru: "равные активные против равных всех параметров, что на самом деле измеряли ускорения Switch, all-to-all дважды на слой и маршрутизация с ограничением по узлам" }
+compare.body:
+  en: |
+    Why it matters: "should we train an MoE or a dense model?" needs a fair comparison, and the answer changes with what you hold fixed.
+
+    **Two fair comparisons.**
+
+    - **Same active parameters (same FLOPs per token):** MoE is usually **better quality**, because it has more total parameters to store knowledge. It costs more memory and more communication.
+    - **Same total parameters (same memory):** a dense model is usually **better**, because every token uses all its weights. Mixtral's paper compares it (46.7B total, 12.9B active) with Llama 2 70B and reports that it matches or beats it: the win is per FLOP, not per byte of memory.
+
+    **What the Switch speed-ups measured.** All in pre-training on C4, with T5 encoder-decoder baselines:
+
+    - Switch-Base with 64 experts reached T5-Base's quality in **one seventh of the time**, with the same FLOPs per token, on 32 TPUv3 cores each. That is the "7×".
+    - Against T5-Large, which uses 3.5× more FLOPs per token, Switch-Base was still **2.5× faster** in wall-clock time.
+    - Switch-C (1.6T parameters) was **4× faster than T5-XXL** to a fixed perplexity.
+    - These are pre-training numbers. The same paper notes that the 1.6T Switch-C did worse on SQuAD than the smaller Switch-XXL, which uses about 10× more FLOPs per token: quality after fine-tuning does not follow the total parameter count.
+
+    **Communication: all-to-all, twice per MoE layer.** With experts on different GPUs:
+
+    1. **Dispatch:** after the router, every GPU sends each token to the GPUs that hold its $k$ experts. Every GPU sends a different piece to every other GPU: an *all-to-all* (see [collectives](../distributed-training/#comm)).
+    2. Experts run on the tokens they received.
+    3. **Combine:** another all-to-all sends the results back to the token's home GPU, where the gates weight and sum them.
+
+    The backward pass does both again. Each token's hidden vector ($d$ numbers) crosses the network up to $k$ times in each direction. Unlike DDP's gradient all-reduce, this sits **on the critical path** of every MoE layer, and across nodes it is slow.
+
+    **Node-limited routing.** DeepSeek-V3's training cluster had NVLink at 160 GB/s inside a node and InfiniBand at 50 GB/s between nodes (its numbers). So the router allows each token to reach at most **4 nodes**: nodes are ranked by the sum of their best expert scores, and the top 8 experts are chosen inside the best 4. A token is sent once over InfiniBand to each target node and then forwarded over NVLink to the right GPUs. The report says this lets a token use on average 3.2 experts per node at no extra NVLink cost, so up to 13 experts would cost the same as 8. The [distributed training](../distributed-training/#combine) page shows where expert parallelism fits among the other kinds.
+  ru: |
+    Почему это важно: «обучать MoE или плотную модель?» требует честного сравнения, и ответ меняется в зависимости от того, что держать фиксированным.
+
+    **Два честных сравнения.**
+
+    - **Одинаковые активные параметры (одинаковые FLOPs на токен):** MoE обычно **лучше по качеству**, потому что у неё больше всех параметров для хранения знаний. Цена — больше памяти и больше коммуникации.
+    - **Одинаковое общее число параметров (одинаковая память):** плотная модель обычно **лучше**, потому что каждый токен использует все её веса. Статья про Mixtral сравнивает его (46,7B всего, 12,9B активных) с Llama 2 70B и сообщает, что он не хуже или лучше: выигрыш — на FLOP, а не на байт памяти.
+
+    **Что измеряли ускорения Switch.** Всё на претрейне на C4, с базовыми моделями T5 (энкодер-декодер):
+
+    - Switch-Base с 64 экспертами достиг качества T5-Base за **одну седьмую времени** при тех же FLOPs на токен, каждая модель на 32 ядрах TPUv3. Это и есть «7×».
+    - Относительно T5-Large, у которого в 3,5 раза больше FLOPs на токен, Switch-Base всё равно был **в 2,5 раза быстрее** по реальному времени.
+    - Switch-C (1,6T параметров) был **в 4 раза быстрее T5-XXL** до фиксированной perplexity.
+    - Это числа претрейна. В той же статье отмечено, что Switch-C на 1,6T был хуже на SQuAD, чем меньший Switch-XXL, у которого примерно в 10 раз больше FLOPs на токен: качество после fine-tuning не идёт за общим числом параметров.
+
+    **Коммуникация: all-to-all, дважды на слой MoE.** Когда эксперты на разных GPU:
+
+    1. **Рассылка (dispatch):** после роутера каждая GPU отправляет каждый токен на те GPU, где лежат его $k$ экспертов. Каждая GPU шлёт каждой другой свой отдельный кусок: это *all-to-all* (см. [коллективные операции](../distributed-training/#comm)).
+    2. Эксперты считают полученные токены.
+    3. **Сбор (combine):** ещё один all-to-all возвращает результаты на «домашнюю» GPU токена, где гейты их взвешивают и складывают.
+
+    Обратный проход делает то же самое ещё раз. Скрытый вектор каждого токена ($d$ чисел) пересекает сеть до $k$ раз в каждую сторону. В отличие от all-reduce градиентов в DDP, это лежит **на критическом пути** каждого слоя MoE, а между узлами — медленно.
+
+    **Маршрутизация с ограничением по узлам.** На кластере, где обучали DeepSeek-V3, внутри узла был NVLink на 160 GB/s, а между узлами — InfiniBand на 50 GB/s (их числа). Поэтому роутер разрешает каждому токену попасть максимум на **4 узла**: узлы ранжируются по сумме лучших оценок их экспертов, и top-8 экспертов выбираются внутри 4 лучших. Токен отправляется по InfiniBand один раз на каждый целевой узел, а дальше пересылается по NVLink на нужные GPU. Отчёт говорит, что так токен в среднем использует 3,2 эксперта на узел без лишней нагрузки на NVLink, поэтому до 13 экспертов стоили бы столько же, сколько 8. Страница про [распределённое обучение](../distributed-training/#combine) показывает, где expert parallelism стоит среди других видов.
+
+# ---------- Lead: choosing and layout ----------
+h.choose: { en: "When to choose MoE, and how to lay it out", ru: "Когда выбирать MoE и как его раскладывать" }
+choose.teaser: { en: "training-bound vs serving-bound decisions, EP × DP × TP layouts, DeepSeek-V3's real layout and DualPipe, serving load imbalance, sparse upcycling", ru: "решения при ограничении на обучение и на сервинг, схемы EP × DP × TP, реальная схема DeepSeek-V3 и DualPipe, дисбаланс на сервинге, sparse upcycling" }
+choose.body:
+  en: |
+    Why it matters: at Lead level the question is not "how does routing work" but "should this team build an MoE, and what will it cost to run".
+
+    **When MoE is the right call.**
+
+    - **Training compute is the limit.** For a fixed FLOP budget, an MoE reaches a lower loss than a dense model with the same active size. If you train once and the bill is mostly training, this is the main win.
+    - **Serving at high throughput.** Large batches on a multi-GPU cluster amortise the weight reads (previous section). API providers with steady, heavy traffic fit this.
+    - **Not a fit:** memory-bound targets (a phone, a single small GPU, on-device), strict low-latency use at batch 1–4, or teams without the infrastructure to debug all-to-all, load imbalance and expert-parallel checkpoints. A dense model with the same memory will usually be better there.
+    - **Ask about production batch sizes first.** If typical decode batches are small, you pay for total-parameter memory and bandwidth and get little of the throughput benefit.
+
+    **Parallel layout.** The usual building blocks:
+
+    - **EP** for the experts: each GPU holds $N / \text{EP}$ experts of each MoE layer. EP inside one node uses NVLink and is cheap. EP across nodes makes the all-to-all go over InfiniBand, which is why routing limits such as DeepSeek-V3's 4 nodes exist.
+    - **DP (often with ZeRO / FSDP)** for attention and the dense parts. Attention weights are replicated while experts are split.
+    - **TP** splits big matrices inside a node. It adds its own all-reduces, so MoE systems often avoid it. DeepSeek-V3 trained **without TP**.
+    - **PP** across nodes for depth.
+
+    **A real layout: DeepSeek-V3 training.** 2,048 H800 GPUs. 16-way pipeline parallelism, 64-way expert parallelism spanning 8 nodes, and ZeRO-1 data parallelism; no tensor parallelism. Cross-node EP made the communication-to-computation ratio about 1:1. Their **DualPipe** schedule pairs a forward chunk with a backward chunk and overlaps one chunk's attention and MLP with the other's all-to-all dispatch and combine. The report says this hides both the all-to-all and the pipeline communication, with fewer pipeline bubbles. Custom all-to-all kernels needed only 20 of the GPU's SMs.
+
+    **Load imbalance in serving.** Training balances over big batches; serving traffic is smaller and skewed (one customer sends only code, another only one language). Plan for:
+
+    - **Measure expert load per layer in production**, and keep the history.
+    - **Replicate hot experts** and re-place experts periodically from recent load. DeepSeek's **EPLB** packs expert groups to nodes, then replicates and packs experts to GPUs (hierarchical policy, for prefill); a global policy handles larger decode deployments.
+    - **Separate prefill and decode**, with different EP sizes: DeepSeek-V3 used a 32-GPU unit (EP32) for prefill and a 320-GPU unit (EP320) for decode.
+
+    **Sparse upcycling** (Komatsuzaki et al., 2022). Start an MoE from a dense checkpoint: copy each dense MLP into every expert of that layer, add a randomly initialised router, keep attention, norms and embeddings, and continue training. In the paper, upcycled T5 and ViT models beat their dense versions on SuperGLUE and ImageNet using about 50% of the original dense pre-training cost. They also beat sparse models trained from scratch on 100% of the original dense budget; the from-scratch MoE needed about 120% to catch up, and the paper suggests that with a much larger budget training from scratch may be preferable. Use it when you already own a good dense model and have a limited extra budget.
+  ru: |
+    Почему это важно: на уровне Lead вопрос не «как работает маршрутизация», а «стоит ли команде строить MoE и сколько будет стоить её эксплуатация».
+
+    **Когда MoE — правильный выбор.**
+
+    - **Ограничение — вычисления на обучение.** При фиксированном бюджете FLOPs MoE доходит до меньшего loss, чем плотная модель того же активного размера. Если вы обучаете один раз и основной счёт — обучение, это главный выигрыш.
+    - **Сервинг с высокой пропускной способностью.** Большие batch на кластере из многих GPU делят чтение весов (предыдущий раздел). Это подходит API-провайдерам со стабильным плотным трафиком.
+    - **Не подходит:** цели, ограниченные памятью (телефон, одна маленькая GPU, on-device), строгая низкая задержка при batch 1–4 или команды без инфраструктуры для отладки all-to-all, дисбаланса нагрузки и checkpoint с expert parallel. Там плотная модель с той же памятью обычно лучше.
+    - **Сначала спросите про batch в продакшене.** Если обычные batch на decode маленькие, вы платите памятью и пропускной способностью за все параметры, а выигрыша по пропускной способности почти не получаете.
+
+    **Схема параллелизма.** Обычные строительные блоки:
+
+    - **EP** для экспертов: каждая GPU держит $N / \text{EP}$ экспертов каждого слоя MoE. EP внутри узла идёт по NVLink и дешёвый. EP между узлами гонит all-to-all по InfiniBand — поэтому и существуют ограничения маршрутизации вроде 4 узлов у DeepSeek-V3.
+    - **DP (часто с ZeRO / FSDP)** для attention и плотных частей. Веса attention копируются, а эксперты делятся.
+    - **TP** делит большие матрицы внутри узла. Он добавляет свои all-reduce, поэтому MoE-системы его часто избегают. DeepSeek-V3 обучали **без TP**.
+    - **PP** между узлами — по глубине.
+
+    **Реальная схема: обучение DeepSeek-V3.** 2 048 GPU H800. Pipeline parallelism на 16, expert parallelism на 64 через 8 узлов и data parallelism с ZeRO-1; tensor parallelism нет. Из-за EP между узлами отношение коммуникации к вычислениям было примерно 1:1. Их расписание **DualPipe** ставит в пару forward-кусок и backward-кусок и перекрывает attention и MLP одного с all-to-all рассылкой и сбором другого. Отчёт говорит, что так прячутся и all-to-all, и коммуникация конвейера, а пузырей в конвейере меньше. Собственным ядрам all-to-all хватало 20 SM из всей GPU.
+
+    **Дисбаланс нагрузки на сервинге.** Обучение балансирует по большим batch; трафик на сервинге меньше и перекошен (один клиент шлёт только код, другой — только один язык). Заложите:
+
+    - **Измеряйте нагрузку экспертов по слоям в продакшене** и храните историю.
+    - **Копируйте горячих экспертов** и периодически переразмещайте экспертов по свежей нагрузке. **EPLB** от DeepSeek раскладывает группы экспертов по узлам, затем копирует и раскладывает экспертов по GPU (иерархическая политика, для prefill); глобальная политика — для больших развёртываний decode.
+    - **Разделите prefill и decode** с разными размерами EP: у DeepSeek-V3 блок на 32 GPU (EP32) для prefill и на 320 GPU (EP320) для decode.
+
+    **Sparse upcycling** (Komatsuzaki et al., 2022). MoE стартует с плотного checkpoint: каждый плотный MLP копируется во всех экспертов этого слоя, добавляется роутер со случайной инициализацией, attention, нормализации и эмбеддинги сохраняются, и обучение продолжается. В статье «переделанные» (upcycled) модели T5 и ViT обошли свои плотные версии на SuperGLUE и ImageNet, потратив около 50% исходной стоимости плотного претрейна. Они также обошли разреженные модели, обученные с нуля на 100% исходного плотного бюджета; MoE с нуля понадобилось около 120%, чтобы догнать, и статья предполагает, что при намного большем бюджете обучать с нуля может быть выгоднее. Это вариант, когда у вас уже есть хорошая плотная модель и ограниченный дополнительный бюджет.
+
+# ---------- Lead: cost reasoning and landscape ----------
+h.cost: { en: "Cost reasoning: a 1T-parameter model, and the open-weight landscape", ru: "Оценка стоимости: модель на 1T параметров и открытые модели" }
+cost.teaser: { en: "a worked memory and GPU count for Kimi K2 (1.04T total, 32.6B active), and a short table of open-weight MoE models from their model cards", ru: "разбор памяти и числа GPU для Kimi K2 (1,04T всего, 32,6B активных) и короткая таблица открытых MoE-моделей по их карточкам" }
+cost.body:
+  en: |
+    Why it matters: a Lead must turn "1T parameters, 32B active" into GPUs and money before anyone builds anything.
+
+    **Kimi K2**, from its report and `config.json`: 1.04T total, 32.6B active. 61 layers (the first one dense), $d$ = 7,168, MLA attention with 64 heads, 384 routed experts plus 1 shared per MoE layer, 8 routed per token, expert $d_\text{ff}$ = 2,048. The calculator's count from the config gives 1.03T and 32.9B.
+
+    1. **Compute per token** follows the active size: about 2 × 32.6B ≈ **65 GFLOPs** per generated token, like a 32B dense model.
+    2. **Weights in bf16:** 1.04 × 10¹² × 2 bytes ≈ **2.08 TB**. Just to hold them: 2.08 TB / 80 GB = 26 GPUs of 80 GB.
+    3. **Weights in FP8** (the released checkpoint is FP8 with 128 × 128 block scales): ≈ **1.04 TB** → 13 GPUs of 80 GB. One 8 × 80 GB node (640 GB) cannot hold it even in FP8. An 8 × 141 GB node (H200, 1.13 TB) holds the FP8 weights with only about 90 GB left for the KV cache and activations, which limits the batch.
+    4. **Bytes per decode step** (FP8, uniform routing assumed): at batch 1, about the 33 GB of active weights. At batch 64, each MoE layer touches about $384(1 - (1 - 8/384)^{64})$ ≈ 284 of 384 experts, so a step reads about 0.76 TB. That is ≈ 12 GB per token, about a third of batch 1's cost per token.
+    5. **The decision:** this model is cheap per token only on a multi-node deployment kept busy with large batches. For a single node, a 30–70B dense model, or a smaller MoE, is easier to run.
+
+    Add the KV cache, activations, communication buffers and replicated hot experts on top of the "just to hold it" count.
+
+    **Open-weight MoE models** (total / active parameters from official model cards or configs):
+
+    <div class="table-wrap">
+
+    | Model | Total | Active | Experts per MoE layer (routed, shared), chosen per token |
+    |---|---|---|---|
+    | Mixtral 8x7B | 46.7B | 12.9B | 8, top-2 |
+    | Mixtral 8x22B | 141B | 39B | 8, top-2 |
+    | DeepSeek-V2 | 236B | 21B | 160 + 2 shared, top-6 |
+    | DeepSeek-V3 / R1 | 671B | 37B | 256 + 1 shared, top-8 |
+    | Qwen3-30B-A3B | 30.5B | 3.3B | 128, top-8 |
+    | Qwen3-235B-A22B | 235B | 22B | 128, top-8 |
+    | Llama 4 Scout | 109B | 17B | 16 experts |
+    | Llama 4 Maverick | 400B | 17B | 128 experts |
+    | gpt-oss-20b | 21B | 3.6B | 32, top-4 |
+    | gpt-oss-120b | 117B | 5.1B | 128, top-4 |
+    | Kimi K2 | 1.04T | 32.6B | 384 + 1 shared, top-8 |
+
+    </div>
+
+    The trend in these configs: from few large experts (8, top-2) toward many small ones (128–384, top-8), often with a shared expert, and active parameters well under 10% of the total in the largest models.
+  ru: |
+    Почему это важно: Lead должен перевести «1T параметров, 32B активных» в GPU и деньги до того, как кто-то начнёт что-то строить.
+
+    **Kimi K2**, по отчёту и `config.json`: 1,04T всего, 32,6B активных. 61 слой (первый плотный), $d$ = 7 168, attention MLA с 64 головами, 384 маршрутизируемых эксперта плюс 1 общий в каждом слое MoE, 8 маршрутизируемых на токен, $d_\text{ff}$ эксперта = 2 048. Калькулятор по конфигу даёт 1,03T и 32,9B.
+
+    1. **Вычисления на токен** идут по активному размеру: около 2 × 32,6B ≈ **65 GFLOPs** на сгенерированный токен, как у плотной модели 32B.
+    2. **Веса в bf16:** 1,04 × 10¹² × 2 байта ≈ **2,08 TB**. Только чтобы их держать: 2,08 TB / 80 GB = 26 GPU на 80 GB.
+    3. **Веса в FP8** (выложенный checkpoint — в FP8 с масштабами на блоки 128 × 128): ≈ **1,04 TB** → 13 GPU на 80 GB. Один узел 8 × 80 GB (640 GB) не вмещает её даже в FP8. Узел 8 × 141 GB (H200, 1,13 TB) вмещает веса FP8, но на KV cache и активации остаётся только около 90 GB, и это ограничивает batch.
+    4. **Байты на шаг decode** (FP8, равномерная маршрутизация — допущение): при batch 1 — около 33 GB активных весов. При batch 64 каждый слой MoE затрагивает около $384(1 - (1 - 8/384)^{64})$ ≈ 284 из 384 экспертов, поэтому шаг читает около 0,76 TB. Это ≈ 12 GB на токен — примерно треть цены на токен при batch 1.
+    5. **Решение:** эта модель дешёвая на токен только в развёртывании на несколько узлов, загруженном большими batch. Для одного узла проще плотная модель на 30–70B или MoE поменьше.
+
+    Сверху к счёту «только чтобы держать» добавьте KV cache, активации, буферы коммуникации и копии горячих экспертов.
+
+    **Открытые MoE-модели** (все / активные параметры по официальным карточкам или конфигам):
+
+    <div class="table-wrap">
+
+    | Модель | Всего | Активных | Экспертов в слое MoE (маршрутизируемые, общие), выбор на токен |
+    |---|---|---|---|
+    | Mixtral 8x7B | 46,7B | 12,9B | 8, top-2 |
+    | Mixtral 8x22B | 141B | 39B | 8, top-2 |
+    | DeepSeek-V2 | 236B | 21B | 160 + 2 общих, top-6 |
+    | DeepSeek-V3 / R1 | 671B | 37B | 256 + 1 общий, top-8 |
+    | Qwen3-30B-A3B | 30,5B | 3,3B | 128, top-8 |
+    | Qwen3-235B-A22B | 235B | 22B | 128, top-8 |
+    | Llama 4 Scout | 109B | 17B | 16 экспертов |
+    | Llama 4 Maverick | 400B | 17B | 128 экспертов |
+    | gpt-oss-20b | 21B | 3,6B | 32, top-4 |
+    | gpt-oss-120b | 117B | 5,1B | 128, top-4 |
+    | Kimi K2 | 1,04T | 32,6B | 384 + 1 общий, top-8 |
+
+    </div>
+
+    Тренд в этих конфигах: от нескольких больших экспертов (8, top-2) к многим маленьким (128–384, top-8), часто с общим экспертом, а активных параметров в самых больших моделях заметно меньше 10% от всех.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "8x7B means 56B parameters." Only the FFN is copied 8 times; attention and embeddings are shared. Mixtral 8x7B has 46.7B in total and 12.9B active per token.
+    - "MoE is cheaper to serve." It needs memory for **all** experts, and from a small batch on, each decode step reads almost all expert weights. It is cheaper **per token** only with large batches on a big deployment.
+    - "Each expert is a topic specialist (maths, code, French)." Routing analyses (Mixtral, ST-MoE) show mostly token-level and syntactic patterns, not topics. How much experts follow domains depends on the balancing method.
+    - "The aux loss fixes balancing." It only nudges probabilities. Too small and experts still die; too large and it hurts the main loss. You still need capacity handling or dropless kernels, and serving-time imbalance needs replication of hot experts.
+    - "Top-k without renormalisation is the same." Softmax → top-k → renormalise equals top-k → softmax. Skipping the renormalisation is different: the gates sum to less than 1 and the output shrinks. Load a checkpoint with the wrong `norm_topk_prob` and every layer changes.
+    - "Capacity factor 1.0 means no drops." CF 1.0 is exactly enough only for perfectly even routing; any imbalance drops tokens. Watch the drop rate, or go dropless.
+    - "Top-1 with renormalised gates is fine." The gate is then always 1, so the router gets no gradient from the main loss. Switch multiplies by the unnormalised $p_i$ for this reason.
+  ru: |
+    - «8x7B значит 56B параметров». 8 раз копируется только FFN; attention и эмбеддинги общие. У Mixtral 8x7B всего 46,7B и 12,9B активных на токен.
+    - «MoE дешевле сервить». Нужна память под **всех** экспертов, и уже с небольшого batch каждый шаг decode читает почти все веса экспертов. Дешевле **на токен** только при больших batch в большом развёртывании.
+    - «Каждый эксперт — специалист по теме (математика, код, французский)». Анализ маршрутизации (Mixtral, ST-MoE) показывает в основном закономерности на уровне токенов и синтаксиса, а не тем. Насколько эксперты следуют доменам, зависит от метода балансировки.
+    - «Aux loss решает балансировку». Он лишь подталкивает вероятности. Слишком маленький — эксперты всё равно умирают; слишком большой — мешает основному лоссу. Всё равно нужна работа с ёмкостью или dropless-ядра, а дисбаланс на сервинге требует копий горячих экспертов.
+    - «Top-k без перенормировки — то же самое». Softmax → top-k → перенормировка равно top-k → softmax. А без перенормировки — другое: гейты в сумме меньше 1, и выход уменьшается. Загрузите checkpoint с неправильным `norm_topk_prob` — изменится каждый слой.
+    - «Capacity factor 1,0 значит без выбрасывания». CF 1,0 хватает ровно только при идеально ровной маршрутизации; любой перекос выбрасывает токены. Следите за долей выброшенных или переходите на dropless.
+    - «Top-1 с перенормированным гейтом — нормально». Тогда гейт всегда равен 1, и роутер не получает градиента от основного лосса. Поэтому Switch умножает на ненормированную $p_i$.
