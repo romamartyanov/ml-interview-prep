@@ -216,6 +216,14 @@ describe("parameter counts from the official configs", () => {
     }
   });
 
+  it("totals match the released checkpoints (Hugging Face safetensors parameter counts)", () => {
+    // huggingface.co/api/models/<repo>?expand[]=safetensors, read 2026-12-30
+    expect(countParams(preset("mixtral")).total).toBe(46_702_792_704);
+    expect(countParams(preset("qwen3")).total).toBe(235_093_634_560);
+    // Kimi-K2-Instruct: 1,026,408,235,864, of which 23,040 are the fp32 routing-bias vectors (60 layers × 384), not counted here
+    expect(Math.abs(countParams(preset("kimi")).total / 1_026_408_235_864 - 1)).toBeLessThan(1e-6);
+  });
+
   it("FLOPs per token ≈ 2 × active weights in matrix products (Mixtral ≈ 25.5 GFLOPs)", () => {
     const m = preset("mixtral"), c = countParams(m);
     close(flopsPerToken(m), 2 * (c.active - c.embed));
