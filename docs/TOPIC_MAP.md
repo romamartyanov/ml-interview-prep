@@ -37,6 +37,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Imbalanced and noisy data | Resampling, class weights, hard-negative mining, label noise, active learning | Senior | New idea |
 | Mixed precision and numerics | fp32/fp16/bf16/fp8 ranges, loss scaling, where NaNs come from | Senior | Part of a page |
 | Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | Queued (#5) |
+| Evaluating during training | Is the model actually learning? Held-out loss and checkpoint evals in pretraining, SFT win rate and forgetting checks, KL / reward hacking / log-prob margins in RLHF and DPO, sample grids and FID for diffusion, checkpoint selection | Senior | Queued (owner request, after llm-evaluation) |
 | Scaling laws | Kaplan vs Chinchilla, compute-optimal size vs data, when to stop scaling | Lead | Part of a page |
 | Training stability at scale | Loss spikes in large runs, QK-norm, z-loss, logit soft-capping, μP and hyperparameter transfer, rollback and restart policy | Lead | Part of a page |
 | New optimizers and low-precision training | Shampoo/SOAP, Muon, Lion vs AdamW; FP8 and MXFP4 training, what breaks and how it is checked | Lead | Published (`new-optimizers-fp8`, 2026-12-26) |
