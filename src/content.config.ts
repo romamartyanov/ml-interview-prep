@@ -61,6 +61,8 @@ export const VIZ = [
   "EvalNoise",
   "TrainingSignals",
   "EarlySignal",
+  "LossDoctor",
+  "HealthMonitor",
   "ParallelismPlanner",
   "PipelineSchedule",
   "AgentTrace",

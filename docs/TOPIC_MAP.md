@@ -36,7 +36,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | New idea |
 | Imbalanced and noisy data | Resampling, class weights, hard-negative mining, label noise, active learning | Senior | New idea |
 | Mixed precision and numerics | fp32/fp16/bf16/fp8 ranges, loss scaling, where NaNs come from | Senior | Part of a page |
-| Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | Queued (#5) |
+| Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | Published |
 | Evaluating during training | Is the model actually learning? Held-out loss and checkpoint evals in pretraining, SFT win rate and forgetting checks, KL / reward hacking / log-prob margins in RLHF and DPO, sample grids and FID for diffusion, checkpoint selection | Senior | Published (`training-eval`, 2026-12-30) |
 | Scaling laws | Kaplan vs Chinchilla, compute-optimal size vs data, when to stop scaling | Lead | Part of a page |
 | Training stability at scale | Loss spikes in large runs, QK-norm, z-loss, logit soft-capping, μP and hyperparameter transfer, rollback and restart policy | Lead | Part of a page |
@@ -61,7 +61,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Part of a page |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
-| Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Queued |
+| Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Writing (#8) |
 | Pretraining data | Web crawl filtering, deduplication, data mixtures, synthetic data, contamination | Senior | New idea |
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |

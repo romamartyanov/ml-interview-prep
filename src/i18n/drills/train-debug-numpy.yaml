@@ -1,0 +1,128 @@
+# Text of the train-debug-numpy drill. Code and tests: src/content/drills/train-debug-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Debugging training in numpy: step-0 loss, gradient check, dead units, spikes", ru: "Отладка обучения на numpy: loss на шаге 0, проверка градиента, мёртвые нейроны, всплески" }
+body:
+  en: |
+    Write the small checks that catch most training bugs before they cost a week of GPU time. Use **numpy only**. Interviewers like these because each one has an exact rule, and each rule has an edge case.
+
+    Inputs may be Python lists or numpy arrays. **Do not modify them.**
+
+    1. `expected_initial_loss(class_counts)` → float. The loss of a classifier that has learned only the class frequencies. It is also the step-0 loss if the output bias starts at the log of the class frequencies; with a plain small init, step 0 gives $\ln C$ instead, and the two agree only for balanced classes:
+
+       $$
+       p_k = \frac{n_k}{\sum_j n_j}, \qquad H = -\sum_{k:\,p_k > 0} p_k \ln p_k
+       $$
+
+       In words: the cross-entropy of always predicting the class frequencies. For $C$ balanced classes it is $\ln C$: 2.303 for 10 classes, 0.693 for 2. With 1% positives it is only 0.056, so a "small" loss of 0.06 can mean the model has learned nothing. Use the natural log. Classes with 0 examples add nothing ($0 \cdot \ln 0 = 0$), so skip them instead of producing NaN.
+
+    2. `numerical_grad(f, x, eps=1e-5)` → array of the same shape as `x`. `f` takes an array and returns a float. Central differences, one coordinate at a time:
+
+       $$
+       g_i = \frac{f(x + \varepsilon e_i) - f(x - \varepsilon e_i)}{2\varepsilon}
+       $$
+
+       In words: nudge one entry up and down by $\varepsilon$ and measure the slope. The error is $O(\varepsilon^2)$; a one-sided difference would be $O(\varepsilon)$. Example: for $f = x^3$ at $x = 1$ with $\varepsilon = 10^{-3}$ the central difference gives exactly $3 + \varepsilon^2 = 3.000001$. Work on a copy of `x`, or put every entry back: the caller's array must not change.
+
+    3. `grad_check(f, grad_f, x, eps=1e-5)` → float, the largest relative error between the analytic gradient `a = grad_f(x)` and `n = numerical_grad(f, x, eps)`:
+
+       $$
+       \text{rel}_i = \frac{|a_i - n_i|}{\max(|a_i|,\ |n_i|,\ 10^{-8})}
+       $$
+
+       In words: how far apart the two gradients are, compared with the larger of them. The $10^{-8}$ is a guard. Without it, two tiny numbers such as $10^{-10}$ and $0$ would give a relative error of 1, a false alarm; with it you get $10^{-10} / 10^{-8} = 0.01$. Two exact zeros give 0, not NaN. As a guide: in float64 a correct gradient gives about $10^{-7}$ or less; a missing factor of 2 gives 0.5; a sign error gives 2. Real gradient checks also turn off dropout and avoid kinks such as ReLU exactly at 0.
+
+    4. `dead_fraction(acts)` → float. `acts` has shape `(N samples, U units)`: pre-activations or ReLU outputs for one batch. A unit is **dead** for this batch if its value is $\le 0$ for **every** sample, so it gets no gradient from the batch. Return the share of such units. Example: `[[1, −1, 0], [2, −3, 0]]` → units 2 and 3 are dead → $2/3$. A unit that is positive for even one sample out of 64 is alive.
+
+    5. `first_nonfinite(values)` → int. The index of the first NaN, `+inf` or `−inf`, or $-1$ if there is none (or the list is empty). A NaN at step 0 returns 0. This is the first thing you log when a run dies: the step where it started.
+
+    6. `find_spikes(losses, window, k)` → a sorted list of int indices. A robust loss-spike detector, the kind used for alerts on large runs. Index $i$ is a spike by these rules, in this order:
+
+       1. a non-finite `losses[i]` (NaN or ±inf) is **always** a spike, even when $i <$ `window`;
+       2. otherwise, if $i <$ `window`, it is **not** a spike (not enough history);
+       3. otherwise take the **finite** values among `losses[i - window : i]` (the `window` steps just before $i$). If there are none, it is not a spike. Let $m$ be their median and $\text{MAD}$ the median of $|v - m|$ over them. Index $i$ is a spike if
+
+       $$
+       \text{loss}_i > m + k \cdot \text{MAD} \quad \text{(strictly)}
+       $$
+
+       In words: compare each step with a typical recent value, using the median and the median absolute deviation instead of the mean and the std, so that one earlier spike does not hide the next one. Earlier spikes stay in later windows; do not remove them. If the history is perfectly flat, MAD is 0 and any rise above the median counts. Example: window 5, $k = 5$, losses `[1.0, 1.1, 0.9, 1.0, 1.05, 3.0, 1.0, 0.98]`. At step 5 the median is 1.0 and the MAD is 0.05, so the threshold is $1.0 + 5 \cdot 0.05 = 1.25$, and 3.0 is a spike. At step 6 the window includes the 3.0, but the median (1.05) and the MAD (0.05) barely move, so 1.0 is not. The answer is `[5]`.
+
+    7. `token_mean_loss(loss_sums, token_counts)` → floats `(per_token, mean_of_means)`. Gradient accumulation for LLMs: micro-batch $m$ has a summed token loss $S_m$ and $N_m$ non-ignored tokens.
+
+       $$
+       \text{per\_token} = \frac{\sum_m S_m}{\sum_m N_m}, \qquad
+       \text{mean\_of\_means} = \operatorname{mean}_{m:\,N_m > 0} \frac{S_m}{N_m}
+       $$
+
+       In words: `per_token` is what one big batch would give; `mean_of_means` is what you get from `loss.mean() / K` in every micro-batch. They differ when micro-batches have different numbers of tokens: with sums (200, 300) and counts (100, 300), per-token is $500 / 400 = 1.25$ but the mean of means is $(2.0 + 1.0) / 2 = 1.5$. Skip micro-batches with 0 tokens in the mean of means. If there are no tokens at all, return `(nan, nan)`.
+  ru: |
+    Напишите маленькие проверки, которые ловят большинство багов обучения до того, как они стоят неделю GPU-времени. Только **numpy**. Интервьюеры их любят: у каждой есть точное правило, а у каждого правила — крайний случай.
+
+    Входы могут быть списками Python или массивами numpy. **Не изменяйте их.**
+
+    1. `expected_initial_loss(class_counts)` → float. Loss классификатора, который выучил только частоты классов. Это же loss на шаге 0, если bias выхода инициализирован логарифмом частот классов; при обычной маленькой инициализации на шаге 0 будет $\ln C$, и эти два числа совпадают только для сбалансированных классов:
+
+       $$
+       p_k = \frac{n_k}{\sum_j n_j}, \qquad H = -\sum_{k:\,p_k > 0} p_k \ln p_k
+       $$
+
+       Словами: cross-entropy при постоянном предсказании частот классов. Для $C$ сбалансированных классов это $\ln C$: 2,303 для 10 классов, 0,693 для 2. При 1% позитивов это всего 0,056, поэтому «маленький» loss 0,06 может значить, что модель ничему не научилась. Берите натуральный логарифм. Классы с 0 примеров ничего не добавляют ($0 \cdot \ln 0 = 0$), поэтому пропускайте их, а не получайте NaN.
+
+    2. `numerical_grad(f, x, eps=1e-5)` → массив той же формы, что `x`. `f` принимает массив и возвращает float. Центральные разности, по одной координате:
+
+       $$
+       g_i = \frac{f(x + \varepsilon e_i) - f(x - \varepsilon e_i)}{2\varepsilon}
+       $$
+
+       Словами: сдвиньте одну координату вверх и вниз на $\varepsilon$ и измерьте наклон. Ошибка — $O(\varepsilon^2)$; односторонняя разность дала бы $O(\varepsilon)$. Пример: для $f = x^3$ в $x = 1$ при $\varepsilon = 10^{-3}$ центральная разность даёт ровно $3 + \varepsilon^2 = 3.000001$. Работайте с копией `x` или возвращайте каждую координату на место: массив вызывающего кода не должен измениться.
+
+    3. `grad_check(f, grad_f, x, eps=1e-5)` → float, наибольшая относительная ошибка между аналитическим градиентом `a = grad_f(x)` и `n = numerical_grad(f, x, eps)`:
+
+       $$
+       \text{rel}_i = \frac{|a_i - n_i|}{\max(|a_i|,\ |n_i|,\ 10^{-8})}
+       $$
+
+       Словами: насколько два градиента расходятся по сравнению с большим из них. $10^{-8}$ — защита. Без неё два крошечных числа вроде $10^{-10}$ и $0$ дали бы относительную ошибку 1, ложную тревогу; с ней получается $10^{-10} / 10^{-8} = 0.01$. Два точных нуля дают 0, а не NaN. Для ориентира: во float64 правильный градиент даёт около $10^{-7}$ или меньше; пропущенный множитель 2 даёт 0,5; ошибка в знаке — 2. В настоящих проверках градиента ещё выключают dropout и избегают изломов вроде ReLU ровно в 0.
+
+    4. `dead_fraction(acts)` → float. `acts` имеет форму `(N примеров, U нейронов)`: пре-активации или выходы ReLU для одного батча. Нейрон **мёртв** на этом батче, если его значение $\le 0$ на **каждом** примере: тогда он не получает градиента от батча. Верните долю таких нейронов. Пример: `[[1, −1, 0], [2, −3, 0]]` → нейроны 2 и 3 мертвы → $2/3$. Нейрон, положительный хотя бы на одном примере из 64, жив.
+
+    5. `first_nonfinite(values)` → int. Индекс первого NaN, `+inf` или `−inf`, либо $-1$, если таких нет (или список пуст). NaN на шаге 0 даёт 0. Это первое, что логируют, когда прогон умирает: шаг, с которого всё началось.
+
+    6. `find_spikes(losses, window, k)` → отсортированный список индексов int. Устойчивый детектор всплесков loss, из тех, что ставят на алерты в больших прогонах. Индекс $i$ — всплеск по этим правилам, в этом порядке:
+
+       1. не-конечное `losses[i]` (NaN или ±inf) — **всегда** всплеск, даже если $i <$ `window`;
+       2. иначе, если $i <$ `window`, это **не** всплеск (мало истории);
+       3. иначе возьмите **конечные** значения среди `losses[i - window : i]` (`window` шагов прямо перед $i$). Если их нет, это не всплеск. Пусть $m$ — их медиана, а $\text{MAD}$ — медиана $|v - m|$ по ним. Индекс $i$ — всплеск, если он строго больше порога:
+
+       $$
+       \text{loss}_i > m + k \cdot \text{MAD}
+       $$
+
+       Словами: сравните каждый шаг с типичным недавним значением, взяв медиану и медианное абсолютное отклонение вместо среднего и std, чтобы один прошлый всплеск не прятал следующий. Прошлые всплески остаются в следующих окнах; не удаляйте их. Если история совсем ровная, MAD равен 0, и любой рост выше медианы считается. Пример: окно 5, $k = 5$, loss `[1.0, 1.1, 0.9, 1.0, 1.05, 3.0, 1.0, 0.98]`. На шаге 5 медиана 1,0, а MAD 0,05, поэтому порог $1.0 + 5 \cdot 0.05 = 1.25$, и 3,0 — всплеск. На шаге 6 в окно попадает 3,0, но медиана (1,05) и MAD (0,05) почти не меняются, поэтому 1,0 — не всплеск. Ответ — `[5]`.
+
+    7. `token_mean_loss(loss_sums, token_counts)` → float `(per_token, mean_of_means)`. Накопление градиентов у LLM: у micro-batch $m$ суммарный loss по токенам $S_m$ и $N_m$ не игнорируемых токенов.
+
+       $$
+       \text{per\_token} = \frac{\sum_m S_m}{\sum_m N_m}, \qquad
+       \text{mean\_of\_means} = \operatorname{mean}_{m:\,N_m > 0} \frac{S_m}{N_m}
+       $$
+
+       Словами: `per_token` — то, что дал бы один большой батч; `mean_of_means` — то, что получается из `loss.mean() / K` в каждом micro-batch. Они различаются, когда в micro-batch разное число токенов: при суммах (200, 300) и числах токенов (100, 300) среднее по токенам — $500 / 400 = 1.25$, а среднее из средних — $(2.0 + 1.0) / 2 = 1.5$. Micro-batch без токенов пропускайте в среднем из средних. Если токенов нет вообще, верните `(nan, nan)`.
+
+test.test_init_loss_uniform: { en: "expected_initial_loss: balanced classes give ln C (10 classes → 2.302585, 2 classes → 0.693147); returns a float", ru: "expected_initial_loss: сбалансированные классы дают ln C (10 классов → 2.302585, 2 класса → 0.693147); возвращает float" }
+test.test_init_loss_prior: { en: "expected_initial_loss: 1% positives → 0.056002; [55, 25, 12, 8] → 1.131874; empty classes are skipped ([5, 0, 5] → ln 2)", ru: "expected_initial_loss: 1% позитивов → 0.056002; [55, 25, 12, 8] → 1.131874; пустые классы пропускаются ([5, 0, 5] → ln 2)" }
+test.test_numgrad_values: { en: "numerical_grad: sum(x²) → 2x and sum(sin x) → cos x on a (2, 3) array, to 1e-7; same shape as x", ru: "numerical_grad: sum(x²) → 2x и sum(sin x) → cos x на массиве (2, 3), с точностью 1e-7; та же форма, что x" }
+test.test_numgrad_central: { en: "numerical_grad is central: on f = x³ at x = 1 it is 3 + eps² (one-sided would give ≈ 3 + 3·eps)", ru: "numerical_grad центральная: для f = x³ в x = 1 даёт 3 + eps² (односторонняя дала бы ≈ 3 + 3·eps)" }
+test.test_numgrad_no_mutation: { en: "numerical_grad: the caller's x is unchanged afterwards", ru: "numerical_grad: x вызывающего кода после вызова не изменился" }
+test.test_gradcheck_correct: { en: "grad_check: a correct gradient of a cubic with cross terms gives a max relative error below 1e-6", ru: "grad_check: правильный градиент кубической функции с перекрёстными членами даёт максимальную относительную ошибку меньше 1e-6" }
+test.test_gradcheck_bug: { en: "grad_check: a buggy gradient is caught — x instead of 2x gives 0.5, a sign error gives 2.0", ru: "grad_check: ошибочный градиент пойман — x вместо 2x даёт 0.5, ошибка в знаке даёт 2.0" }
+test.test_gradcheck_guard: { en: "grad_check guard: both gradients 0 → 0 (not NaN); analytic 1e-10 vs numerical 0 → 1e-10 / 1e-8 = 0.01", ru: "защита в grad_check: оба градиента 0 → 0 (не NaN); аналитический 1e-10 против численного 0 → 1e-10 / 1e-8 = 0.01" }
+test.test_dead_fraction: { en: "dead_fraction: [[1, −1, 0], [2, −3, 0]] → 2/3 (0 counts as off); all ≤ 0 → 1.0; one positive sample keeps a unit alive", ru: "dead_fraction: [[1, −1, 0], [2, −3, 0]] → 2/3 (0 считается выключенным); все ≤ 0 → 1.0; один положительный пример оставляет нейрон живым" }
+test.test_first_nonfinite: { en: "first_nonfinite: [1, 2, NaN] → 2; NaN at step 0 → 0; −inf → its index; all finite or empty → −1", ru: "first_nonfinite: [1, 2, NaN] → 2; NaN на шаге 0 → 0; −inf → его индекс; все конечные или пусто → −1" }
+test.test_spikes_hand: { en: "find_spikes: window 5, k 5 on [1.0, 1.1, 0.9, 1.0, 1.05, 3.0, 1.0, 0.98] → [5] (median 1.0, MAD 0.05, threshold 1.25)", ru: "find_spikes: окно 5, k 5 на [1.0, 1.1, 0.9, 1.0, 1.05, 3.0, 1.0, 0.98] → [5] (медиана 1.0, MAD 0.05, порог 1.25)" }
+test.test_spikes_none_and_start: { en: "find_spikes: a smooth falling curve has no spikes; a large finite value inside the first window is never a spike", ru: "find_spikes: у плавно падающей кривой нет всплесков; большое конечное значение внутри первого окна — никогда не всплеск" }
+test.test_spikes_nonfinite: { en: "find_spikes: NaN at step 0 and Inf later are spikes; NaN in the history is ignored (window 3 → [2, 7])", ru: "find_spikes: NaN на шаге 0 и Inf позже — всплески; NaN в истории игнорируется (окно 3 → [2, 7])" }
+test.test_spikes_mad_zero: { en: "find_spikes: a flat history has MAD 0, so any rise is a spike ([2]·6 + [2.0001] → [6]); an equal value is not", ru: "find_spikes: у ровной истории MAD 0, поэтому любой рост — всплеск ([2]·6 + [2.0001] → [6]); равное значение — нет" }
+test.test_token_mean: { en: "token_mean_loss: sums (200, 300), tokens (100, 300) → (1.25, 1.5); the question's example → (1.9375, 2.1667); edge cases", ru: "token_mean_loss: суммы (200, 300), токены (100, 300) → (1.25, 1.5); пример из вопроса → (1.9375, 2.1667); крайние случаи" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет свои входы" }

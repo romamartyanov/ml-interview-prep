@@ -1,0 +1,857 @@
+# Text of the "debugging training" page. Page structure: src/content/concepts/core/debugging-training.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Debugging training", ru: "Отладка обучения" }
+summary:
+  en: "What to do when a training run crashes, diverges, gives NaN, does not learn or learns the wrong thing: the expected loss at step 0, looking at the data after the pipeline, overfitting one batch, reading loss curves, a checklist of silent PyTorch bugs, gradient accumulation done right, where NaN and Inf come from in fp16 and bf16, per-layer gradient and activation health, fine-tuning and distributed bugs, bisecting a regression, and a debugging process for a team and for large runs."
+  ru: "Что делать, когда обучение падает, расходится, даёт NaN, не учится или учится не тому: ожидаемый loss на шаге 0, проверка данных после пайплайна, переобучение на одном батче, чтение кривых loss, список тихих багов в PyTorch, правильное накопление градиентов, откуда берутся NaN и Inf в fp16 и bf16, здоровье градиентов и активаций по слоям, баги fine-tuning и распределённого обучения, поиск регрессии бисекцией и процесс отладки для команды и больших прогонов."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper.*
+
+    Most training bugs do not crash. The code runs, the loss goes down, and the model is just a bit worse than it should be. Or the loss goes down for a day and then turns into NaN. An exception with a stack trace is the easy case. The hard case is a curve that looks *almost* right.
+
+    So debugging training is mostly about **knowing what "right" looks like** and checking it in a fixed order:
+
+    1. **Cheap checks first.** The loss at step 0, one batch decoded back into images or text, one small batch overfitted. Each takes minutes and catches a large share of bugs.
+    2. **Change one thing at a time.** Start from a simple model or a known-good config. Add one change, check, then add the next. Two changes at once means you cannot tell which one broke the run.
+    3. **Read the curves.** The shape of the loss curve often names the cause: flat from the start, a plateau at a suspicious level, oscillation, a sudden spike, NaN.
+    4. **Expensive checks last.** Per-layer gradient norms, anomaly detection, bisecting commits, re-running on other hardware.
+
+    An everyday example. A car makes a strange noise. A good mechanic does not take the engine apart first. They check the tyres, the oil level and the obvious loose parts, and then, if needed, open things up one at a time.
+
+    <div class="table-wrap">
+
+    | Symptom | First suspects | Section |
+    |---|---|---|
+    | wrong loss at step 0 | output layer init, wrong loss input, labels | [the core method](#method) |
+    | loss flat from step 0 | LR too low, frozen weights, cut graph | [reading the curves](#curves) |
+    | plateau at the class-frequency level | labels do not match inputs | [reading the curves](#curves) |
+    | slow learning, odd floor | softmax before the loss, eval mode, wrong reduction | [silent bugs](#silent) |
+    | NaN or Inf | log(0), division by ~0, fp16 overflow, a bad sample, LR | [NaN and Inf](#nan) |
+    | worse after moving to 8 GPUs | sampler, BatchNorm, accumulation, LR scaling | [distributed bugs](#dist) |
+
+    </div>
+
+    This page is about runs that **fail**. If the run looks healthy and you want to check that it really learns the right thing (validation curves, early stopping, LLM and diffusion signals), see [training evaluation](../training-eval/).
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже.*
+
+    Большинство багов обучения не падают с ошибкой. Код работает, loss падает, а модель просто немного хуже, чем должна быть. Или loss падает целый день, а потом превращается в NaN. Исключение со стеком вызовов — лёгкий случай. Трудный случай — кривая, которая выглядит *почти* правильно.
+
+    Поэтому отладка обучения — это в основном **знать, как выглядит «правильно»**, и проверять это в фиксированном порядке:
+
+    1. **Сначала дешёвые проверки.** Loss на шаге 0, один батч, декодированный обратно в картинки или текст, переобучение на одном маленьком батче. Каждая занимает минуты и ловит большую долю багов.
+    2. **Меняйте что-то одно за раз.** Начните с простой модели или с заведомо рабочего конфига. Добавьте одно изменение, проверьте, потом добавьте следующее. Два изменения сразу — и вы не узнаете, какое из них сломало прогон.
+    3. **Читайте кривые.** Форма кривой loss часто называет причину: плоская с самого начала, плато на подозрительном уровне, колебания, резкий всплеск, NaN.
+    4. **Дорогие проверки в конце.** Нормы градиента по слоям, поиск аномалий, бисекция коммитов, перезапуск на другом железе.
+
+    Пример из жизни. Машина странно шумит. Хороший механик не начинает с разборки двигателя. Он проверяет шины, уровень масла и очевидные болтающиеся детали, а потом, если нужно, вскрывает узлы по одному.
+
+    <div class="table-wrap">
+
+    | Симптом | Первые подозреваемые | Раздел |
+    |---|---|---|
+    | не тот loss на шаге 0 | инициализация выходного слоя, не тот вход loss, метки | [основной метод](#method) |
+    | loss плоский с шага 0 | слишком маленький LR, замороженные веса, разорванный граф | [как читать кривые](#curves) |
+    | плато на уровне частот классов | метки не совпадают со входами | [как читать кривые](#curves) |
+    | медленное обучение, странный «пол» | softmax перед loss, режим eval, не та редукция | [тихие баги](#silent) |
+    | NaN или Inf | log(0), деление почти на 0, переполнение fp16, плохой пример, LR | [NaN и Inf](#nan) |
+    | стало хуже после перехода на 8 GPU | sampler, BatchNorm, накопление градиентов, масштаб LR | [распределённые баги](#dist) |
+
+    </div>
+
+    Эта страница — о прогонах, которые **ломаются**. Если прогон выглядит здоровым и нужно проверить, что модель правда учится тому, чему надо (кривые validation, ранняя остановка, сигналы для LLM и диффузии), смотрите [оценку во время обучения](../training-eval/).
+
+# ---------- see it ----------
+h.see: { en: "See it: diagnose a loss curve", ru: "Посмотреть вживую: поставьте диагноз кривой loss" }
+see.body:
+  en: |
+    Below, a small network really trains in your browser, once per fault. Each fault is one real bug in the training loop. The two horizontal lines are the two numbers worth knowing by heart: the expected loss at step 0, and the loss of a model that only learned the class frequencies.
+
+    Try this:
+
+    1. Start with **healthy**. Note where the loss starts, and how fast it flattens.
+    2. **Labels shuffled:** the loss falls a little and then hovers around the class-frequency line. The model learned "class 0 is common" and nothing about the input.
+    3. **Softmax before CE:** the loss at step 0 looks perfect, but the curve gets stuck well above the healthy one. A check at step 0 alone would miss this bug.
+    4. **No zero_grad() and LR too high:** both go wrong, but differently. Without `zero_grad()` the step size grows every step and the loss explodes; with a high LR the steps are large from the start and the loss jumps up and down.
+    5. **log(0) → NaN:** the run is identical to the healthy one until a single corrupted record arrives.
+    6. Switch to **Quiz** and diagnose curves without the label.
+  ru: |
+    Ниже маленькая сеть по-настоящему обучается в вашем браузере, по одному разу на каждую поломку. Каждая поломка — один настоящий баг в цикле обучения. Две горизонтальные линии — два числа, которые стоит знать наизусть: ожидаемый loss на шаге 0 и loss модели, которая выучила только частоты классов.
+
+    Попробуйте:
+
+    1. Начните со **здорового** прогона. Посмотрите, откуда начинается loss и как быстро выходит на плато.
+    2. **Метки перемешаны:** loss немного падает и потом держится около линии частот классов. Модель выучила «класс 0 частый» и ничего о входе.
+    3. **Softmax перед CE:** loss на шаге 0 выглядит идеально, но кривая застревает заметно выше здоровой. Одна проверка на шаге 0 этот баг пропустит.
+    4. **Нет zero_grad() и слишком большой LR:** оба ломаются, но по-разному. Без `zero_grad()` шаг растёт с каждой итерацией, и loss взрывается; с большим LR шаги большие с самого начала, и loss скачет вверх-вниз.
+    5. **log(0) → NaN:** прогон совпадает со здоровым, пока не приходит одна испорченная запись.
+    6. Переключитесь в **Квиз** и ставьте диагноз кривым без подписи.
+
+# ---------- core method ----------
+h.method: { en: "The core method: cheap checks, in order", ru: "Основной метод: дешёвые проверки по порядку" }
+method.body:
+  en: |
+    Every level is expected to know this part. Most of it is Andrej Karpathy's "A Recipe for Training Neural Networks" (2019), which is still the best short guide.
+
+    **1. Check the loss at step 0.** Before any update, the loss has a value you can compute by hand. A fresh classifier with a small output layer gives every class about the same probability $1/C$. Its cross-entropy is
+
+    $$
+    L_0 = -\ln \tfrac{1}{C} = \ln C
+    $$
+
+    In words: the model is equally unsure about every class, and the loss is the log of the number of classes.
+
+    - 10 classes: $\ln 10 \approx 2.303$. ImageNet, 1,000 classes: $\ln 1000 \approx 6.908$.
+    - A binary classifier with one logit at 0: $\ln 2 \approx 0.693$.
+    - An LLM predicts one of $V$ tokens. GPT-2's vocabulary has 50,257 tokens: $\ln 50{,}257 \approx 10.82$. Llama 3 has 128,256: $\ln 128{,}256 \approx 11.76$.
+    - Segmentation: the same $\ln C$, per pixel.
+
+    If your step-0 loss is far above this, the output layer is initialised too large and the model is confidently wrong. If it is far below, something is leaking: the labels are in the input, or the loss is computed on the wrong tensor.
+
+    **If the classes are imbalanced**, remember a second number: the loss of a model that always predicts the class frequencies $p_k$. That is the entropy of the label prior:
+
+    $$
+    H = -\sum_k p_k \ln p_k
+    $$
+
+    Example: a binary task with 1% positives. $H = -(0.01 \ln 0.01 + 0.99 \ln 0.99) \approx 0.046 + 0.010 = 0.056$. A model with loss 0.06 has learned almost nothing, although 0.06 "looks small". You can also start the model at that level: for a softmax output, set the output bias to the log of the class frequencies, $b_k = \ln p_k$; for a sigmoid output, set it to the log-odds of the positive rate. RetinaNet does this for rare objects: bias $= -\ln\big((1 - \pi)/\pi\big)$ with $\pi = 0.01$, so $-\ln 99 \approx -4.6$.
+
+    **2. Look at the data after the pipeline.** Not the files on disk: the tensors that go into the model. Take one batch right before `model(x)` and decode it back: draw the images with their boxes, masks and labels; turn the token ids back into text. Common findings:
+
+    - **Images:** RGB vs BGR (OpenCV loads BGR); normalised twice or not at all (the ImageNet mean and std are `(0.485, 0.456, 0.406)` and `(0.229, 0.224, 0.225)`); an augmentation that flips or crops the image but not its boxes or mask; masks resized with bilinear interpolation, which creates class ids that do not exist at the edges (use nearest).
+    - **Labels:** off by one (is the background class 0?); COCO category ids run from 1 to 90 with gaps, for 80 classes; a label map from a different dataset version.
+    - **Text:** the wrong tokenizer; a chat template different from the one used in training or serving; no end-of-sequence token, so the model never learns to stop; padding on the wrong side for batched generation in a decoder-only model (it needs left padding).
+
+    **3. Overfit one small batch.** Take 8–32 examples, turn off augmentation and dropout, and train on that one batch for a few hundred steps. The loss should go close to 0.
+
+    - **If it cannot,** the bug is in the model, the loss or the optimiser, not in the amount of data: a cut graph, frozen weights, the wrong loss input, an LR that is far off, a mask that hides every label.
+    - **What it does not prove.** A network can memorise even random labels (Zhang et al., 2017). So a successful overfit says nothing about whether your labels are right, whether the model generalises, or whether the evaluation code is correct.
+
+    Two more quick tests from the same recipe. **Input-independent baseline:** train once with all inputs set to zero. It should do clearly worse than with real inputs; if not, the model is not using the input. **Batch-independence test:** set the loss to the sum of the outputs of sample $i$ only and backpropagate to the input. Only sample $i$ should get a non-zero gradient. If others do, a `view` or `transpose` is mixing the batch dimension. (Turn BatchNorm off for this test: it mixes samples on purpose.)
+
+    **4. Start simple and change one thing at a time.** Begin from a known-good config: a published recipe, a reference repo, or your last working run. Fix the seeds (Python, numpy, torch, the DataLoader generator). Add one change, compare with the baseline curve, keep or revert. When you reimplement a model, compare its outputs layer by layer with a reference implementation on the same weights (see [transformer bugs](../../llm/transformer/#bugs)).
+
+    **5. Find the learning rate with a range test.** Train for a short run while the LR grows from very small to very large, and plot the loss against the LR. Pick a value well below the point where the loss is lowest and starts to blow up (fastai's "minimum" suggestion is 10× below it). Leslie Smith described this test in his paper on cyclical learning rates (2015), with the LR growing linearly over several epochs. fastai's `lr_find` grows it exponentially, by default from $10^{-7}$ to 10 over 100 steps. Details are in [optimizers](../optimizers/#tuning).
+  ru: |
+    Эту часть ждут от любого уровня. Большая часть — из статьи Андрея Карпатого «A Recipe for Training Neural Networks» (2019); это до сих пор лучший короткий гайд.
+
+    **1. Проверьте loss на шаге 0.** До первого обновления у loss есть значение, которое можно посчитать вручную. Свежий классификатор с маленьким выходным слоем даёт каждому классу примерно одинаковую вероятность $1/C$. Его cross-entropy равна
+
+    $$
+    L_0 = -\ln \tfrac{1}{C} = \ln C
+    $$
+
+    Словами: модель одинаково не уверена во всех классах, и loss — логарифм числа классов.
+
+    - 10 классов: $\ln 10 \approx 2.303$. ImageNet, 1000 классов: $\ln 1000 \approx 6.908$.
+    - Бинарный классификатор с одним логитом, равным 0: $\ln 2 \approx 0.693$.
+    - LLM предсказывает один из $V$ токенов. В словаре GPT-2 50 257 токенов: $\ln 50{,}257 \approx 10.82$. У Llama 3 — 128 256: $\ln 128{,}256 \approx 11.76$.
+    - Сегментация: тот же $\ln C$, но на каждый пиксель.
+
+    Если loss на шаге 0 сильно выше, выходной слой инициализирован слишком крупно, и модель уверенно ошибается. Если сильно ниже — что-то утекает: метки есть во входе или loss считается не по тому тензору.
+
+    **Если классы несбалансированы**, запомните второе число: loss модели, которая всегда предсказывает частоты классов $p_k$. Это энтропия априорного распределения меток:
+
+    $$
+    H = -\sum_k p_k \ln p_k
+    $$
+
+    Пример: бинарная задача с 1% позитивов. $H = -(0.01 \ln 0.01 + 0.99 \ln 0.99) \approx 0.046 + 0.010 = 0.056$. Модель с loss 0,06 почти ничему не научилась, хотя 0,06 «выглядит маленьким». Модель можно и сразу начать с этого уровня: для выхода softmax поставьте bias выходного слоя равным логарифму частот классов, $b_k = \ln p_k$; для выхода sigmoid — логарифму шансов (log-odds) доли позитивов. RetinaNet так делает для редких объектов: bias $= -\ln\big((1 - \pi)/\pi\big)$ при $\pi = 0.01$, то есть $-\ln 99 \approx -4.6$.
+
+    **2. Посмотрите на данные после пайплайна.** Не на файлы на диске, а на тензоры, которые идут в модель. Возьмите один батч прямо перед `model(x)` и декодируйте обратно: нарисуйте картинки с рамками, масками и метками; превратите id токенов обратно в текст. Что обычно находится:
+
+    - **Картинки:** RGB вместо BGR (OpenCV читает в BGR); нормализация дважды или ни разу (среднее и std для ImageNet — `(0.485, 0.456, 0.406)` и `(0.229, 0.224, 0.225)`); аугментация, которая отражает или обрезает картинку, но не её рамки или маску; маски, уменьшенные билинейной интерполяцией, — на краях появляются id классов, которых не существует (нужна интерполяция nearest).
+    - **Метки:** сдвиг на единицу (фон — это класс 0?); id категорий COCO идут от 1 до 90 с пропусками при 80 классах; словарь меток от другой версии датасета.
+    - **Текст:** не тот токенизатор; chat template не тот, что при обучении или в продакшене; нет токена конца последовательности, и модель так и не учится останавливаться; паддинг не с той стороны при батчевой генерации в decoder-only модели (нужен паддинг слева).
+
+    **3. Переобучите модель на одном маленьком батче.** Возьмите 8–32 примера, выключите аугментации и dropout и учите на этом одном батче несколько сотен шагов. Loss должен дойти почти до 0.
+
+    - **Если не выходит,** баг в модели, loss или оптимизаторе, а не в количестве данных: разорванный граф, замороженные веса, не тот вход loss, LR сильно не тот, маска, которая прячет все метки.
+    - **Чего это не доказывает.** Сеть может запомнить даже случайные метки (Zhang et al., 2017). Поэтому успешное переобучение ничего не говорит о том, правильные ли у вас метки, обобщает ли модель и верен ли код оценки.
+
+    Ещё два быстрых теста из того же рецепта. **Baseline без входа:** один раз обучите модель, обнулив все входы. Она должна работать заметно хуже, чем с настоящими входами; если нет, модель не пользуется входом. **Тест независимости батча:** сделайте loss суммой выходов только примера $i$ и сделайте backward до входа. Ненулевой градиент должен получить только пример $i$. Если получают и другие, какой-то `view` или `transpose` перемешивает размерность батча. (Для этого теста выключите BatchNorm: он смешивает примеры намеренно.)
+
+    **4. Начинайте с простого и меняйте что-то одно за раз.** Стартуйте с заведомо рабочего конфига: опубликованный рецепт, эталонный репозиторий или ваш последний рабочий прогон. Зафиксируйте seed (Python, numpy, torch, генератор DataLoader). Добавьте одно изменение, сравните с кривой baseline, оставьте или откатите. Когда вы заново реализуете модель, сравнивайте её выходы слой за слоем с эталонной реализацией на тех же весах (см. [баги трансформера](../../llm/transformer/#bugs)).
+
+    **5. Найдите learning rate тестом диапазона (LR range test).** Сделайте короткий прогон, в котором LR растёт от очень маленького до очень большого, и постройте loss против LR. Берите значение заметно ниже точки, где loss минимален и начинает взрываться (подсказка «minimum» в fastai — в 10 раз ниже неё). Лесли Смит описал этот тест в статье о циклических learning rate (2015), и LR у него рос линейно в течение нескольких эпох. `lr_find` в fastai увеличивает его экспоненциально, по умолчанию от $10^{-7}$ до 10 за 100 шагов. Подробности — на странице [оптимизаторов](../optimizers/#tuning).
+
+# ---------- reading the curves ----------
+h.curves: { en: "Reading loss curves", ru: "Как читать кривые loss" }
+curves.body:
+  en: |
+    Always plot the training loss and the validation loss on one chart, with the LR and the gradient norm below it on the same x-axis. Then match the shape:
+
+    <div class="table-wrap">
+
+    | Shape | Usual causes | What to check |
+    |---|---|---|
+    | flat from step 0, at $\ln C$ | LR far too low; weights frozen; graph cut (`.detach()`, `torch.no_grad()`); optimiser built over the wrong parameters | the LR read from the optimiser; the number of trainable parameters; that the weights change after one step |
+    | falls, then a plateau at the class-frequency entropy $H$ | the model ignores the input: labels shuffled or misaligned with the inputs, inputs all zero or constant, the wrong input tensor | decode a batch with its labels; the input-independent baseline |
+    | still falling at a steady rate at the end | LR too low, or the run is too short | an LR range test; train longer |
+    | noisy, up and down, never settles; or a quick drop then a rise | LR too high, no warmup, batch too small | lower the LR, add warmup, clip gradients |
+    | very slow, stuck above an odd floor | softmax or sigmoid applied twice; a wrong `reduction`; a very strong regulariser | the loss input must be logits; read the loss code |
+    | train falls, validation rises | overfitting | early stopping, more data, augmentation; see [training evaluation](../training-eval/#baseline) |
+    | validation lower than training | dropout and augmentation are on only in training; or the validation set is easier, or leaks into training | usually fine; check for duplicates between the splits |
+    | a sudden spike, then recovery or not | a bad batch, LR too high for this phase, logit growth | look at the batch; see [loss spikes](../optimizers/#stability) |
+    | NaN | see [NaN and Inf](#nan) | the first step and the first layer with a non-finite value |
+    | a sawtooth with the epoch period | data not shuffled, so every epoch has the same order (often sorted by class or source) | `shuffle=True`; `set_epoch` with a distributed sampler |
+
+    </div>
+
+    **When is "validation better than training" a bug?** It is normal when training uses dropout or heavy augmentation, which make the training loss higher, and when the training loss is an average over an epoch in which the model was still improving. It is a bug when the gap is large *and* both numbers are computed the same way: then suspect duplicates between the training and validation sets, or a validation set that is much easier (another source, other classes). Test it: compute the training loss in eval mode, on un-augmented data, after the epoch. If training is still worse, look for leakage or a split bug.
+  ru: |
+    Всегда рисуйте training loss и validation loss на одном графике, а под ними, на той же оси x, — LR и норму градиента. Потом сопоставьте форму:
+
+    <div class="table-wrap">
+
+    | Форма | Обычные причины | Что проверить |
+    |---|---|---|
+    | плоская с шага 0, на уровне $\ln C$ | LR сильно слишком маленький; веса заморожены; граф разорван (`.detach()`, `torch.no_grad()`); оптимизатор создан не по тем параметрам | LR, прочитанный из оптимизатора; число обучаемых параметров; что веса меняются после одного шага |
+    | падает, потом плато на уровне энтропии частот классов $H$ | модель не смотрит на вход: метки перемешаны или не совпадают со входами, входы все нули или константа, не тот тензор на входе | декодировать батч с метками; baseline без входа |
+    | в конце всё ещё ровно падает | слишком маленький LR или слишком короткий прогон | тест диапазона LR; учить дольше |
+    | шумная, вверх-вниз, не успокаивается; или быстрое падение, потом рост | слишком большой LR, нет warmup, слишком маленький батч | снизить LR, добавить warmup, клиппинг градиента |
+    | очень медленная, застревает над странным «полом» | softmax или sigmoid применён дважды; не тот `reduction`; очень сильный регуляризатор | на вход loss должны идти логиты; прочитать код loss |
+    | train падает, validation растёт | переобучение | ранняя остановка, больше данных, аугментации; см. [оценку во время обучения](../training-eval/#baseline) |
+    | validation ниже train | dropout и аугментации включены только при обучении; или validation проще, или утекает в обучение | обычно нормально; проверить дубли между частями |
+    | резкий всплеск, потом восстановление или нет | плохой батч, LR слишком большой для этой фазы, рост логитов | посмотреть на батч; см. [всплески loss](../optimizers/#stability) |
+    | NaN | см. [NaN и Inf](#nan) | первый шаг и первый слой с не-конечным значением |
+    | пила с периодом в эпоху | данные не перемешаны, и каждая эпоха идёт в одном порядке (часто отсортированы по классу или источнику) | `shuffle=True`; `set_epoch` у распределённого sampler |
+
+    </div>
+
+    **Когда «validation лучше train» — это баг?** Это нормально, когда при обучении работают dropout или сильные аугментации: они поднимают training loss. И когда training loss — среднее за эпоху, во время которой модель ещё улучшалась. Это баг, когда разрыв большой *и* оба числа считаются одинаково: тогда подозревайте дубли между обучающим и validation наборами или validation, который намного проще (другой источник, другие классы). Проверьте: посчитайте training loss в режиме eval, на данных без аугментаций, после эпохи. Если на обучении всё равно хуже, ищите утечку или ошибку в разбиении.
+
+# ---------- silent bugs ----------
+h.silent: { en: "A checklist of silent bugs", ru: "Список тихих багов" }
+silent.body:
+  en: |
+    These bugs do not raise an error. Each row gives what you would see and the check that finds it.
+
+    <div class="table-wrap">
+
+    | Bug | What you see | Check |
+    |---|---|---|
+    | `optimizer.zero_grad()` missing | the first steps look fine, then the step size grows and the loss explodes: `backward()` adds into `.grad` | put `zero_grad()` in every step (or deliberately once per accumulation cycle) |
+    | `model.eval()` / `model.train()` mixed up | validation is noisy and worse (dropout on); BatchNorm uses batch statistics at test time, or stops updating them in training | assert `model.training` in both loops; see [BatchNorm bugs](../normalization/#bugs) |
+    | softmax before `CrossEntropyLoss` | slow learning and a loss floor; the step-0 loss still looks right | `CrossEntropyLoss` expects raw logits; it applies log-softmax itself |
+    | sigmoid before `BCEWithLogitsLoss` | the same: a negative example can never cost less than $\ln 2 \approx 0.693$ | `BCEWithLogitsLoss` takes logits; `BCELoss` takes probabilities and raises an error outside [0, 1] |
+    | target shape `(N,)` vs prediction `(N, 1)` in MSE | the loss falls to the variance of the targets and stops: the `(N, N)` broadcast compares every prediction with every target | PyTorch prints a warning about the target size; read your warnings |
+    | wrong `ignore_index` or loss on padding | the loss looks better than it is; the model learns to predict padding | labels for padding must be `-100` (the default `ignore_index`) |
+    | pad token = EOS, and every pad is masked | the model never learns to stop: the real EOS is masked too | mask by position (after the real EOS), not by token id |
+    | LLM labels not shifted, or shifted twice | not shifted: the loss drops almost to 0 (the model copies its input); shifted twice: the model predicts two tokens ahead | Hugging Face causal LMs shift the labels inside the model: pass `labels = input_ids` |
+    | loss on the prompt tokens in SFT | the model spends capacity on writing prompts; often slightly worse answers | mask the prompt labels (see [SFT mechanics](../../llm/fine-tuning/#sft)) |
+    | `reduction="mean"` with gradient accumulation | an effective LR K× too large, or a per-token average with the wrong weights | see the block below |
+    | scheduler stepped per epoch instead of per step | warmup never ends, or the LR does not decay | log the LR read from `optimizer.param_groups`, every step |
+    | data not shuffled | a loss sawtooth with the epoch period; BatchNorm sees one class at a time | `DataLoader` does not shuffle by default: pass `shuffle=True` |
+    | a numpy `Generator` created in `Dataset.__init__` | every worker produces the same "random" augmentations, and without persistent workers they repeat every epoch | seed it in `worker_init_fn` from `torch.utils.data.get_worker_info().seed` |
+    | frozen layers still updated | frozen weights drift: with a zero (not `None`) `.grad`, AdamW still applies weight decay and old momentum | give the optimiser only trainable parameters; compare a frozen weight before and after a step |
+    | weight decay on norms and biases | slightly worse models; norm gains pulled toward 0 | separate parameter groups (see [which weights to decay](../optimizers/#stability)) |
+    | `requires_grad=False` by accident, or the optimiser built before new layers were added | some layers never change | count trainable parameters; check every layer's weights change after one step |
+    | an in-place op on cached data | the data drift a little every epoch (for example `x -= mean` on a cached tensor) | never modify tensors that the dataset keeps |
+    | `.detach()` or `.item()` in the wrong place | part of the model gets no gradient | check `p.grad` is not `None` for every trainable parameter after `backward()` |
+
+    </div>
+
+    Since PyTorch 2.0, `zero_grad()` sets gradients to `None` by default, which also saves memory. Errors that *do* raise, such as in-place changes to a tensor needed for backward, are on the [backprop](../backprop/#code) page. Numerically unstable loss code is covered in [loss functions](../loss-functions/#practice).
+  ru: |
+    Эти баги не вызывают ошибку. В каждой строке — что вы увидите и какая проверка это найдёт.
+
+    <div class="table-wrap">
+
+    | Баг | Что видно | Проверка |
+    |---|---|---|
+    | нет `optimizer.zero_grad()` | первые шаги выглядят нормально, потом шаг растёт и loss взрывается: `backward()` прибавляет к `.grad` | `zero_grad()` на каждом шаге (или намеренно раз за цикл накопления) |
+    | перепутаны `model.eval()` / `model.train()` | validation шумный и хуже (dropout включён); BatchNorm на тесте берёт статистики батча или перестаёт обновлять их при обучении | проверять `model.training` в обоих циклах; см. [баги BatchNorm](../normalization/#bugs) |
+    | softmax перед `CrossEntropyLoss` | медленное обучение и «пол» у loss; loss на шаге 0 при этом выглядит правильно | `CrossEntropyLoss` ждёт сырые логиты; log-softmax он применяет сам |
+    | sigmoid перед `BCEWithLogitsLoss` | то же: негативный пример никогда не стоит меньше $\ln 2 \approx 0.693$ | `BCEWithLogitsLoss` берёт логиты; `BCELoss` берёт вероятности и падает с ошибкой вне [0, 1] |
+    | форма целей `(N,)` против предсказаний `(N, 1)` в MSE | loss падает до дисперсии целей и останавливается: broadcast в `(N, N)` сравнивает каждое предсказание с каждой целью | PyTorch выводит предупреждение о размере target; читайте предупреждения |
+    | не тот `ignore_index` или loss на паддинге | loss выглядит лучше, чем есть; модель учится предсказывать паддинг | метки паддинга должны быть `-100` (`ignore_index` по умолчанию) |
+    | pad-токен = EOS, и замаскированы все pad | модель так и не учится останавливаться: настоящий EOS тоже замаскирован | маскировать по позиции (после настоящего EOS), а не по id токена |
+    | метки LLM не сдвинуты или сдвинуты дважды | не сдвинуты: loss падает почти до 0 (модель копирует вход); сдвинуты дважды: модель предсказывает на два токена вперёд | causal LM в Hugging Face сдвигают метки внутри модели: передавайте `labels = input_ids` |
+    | loss на токенах промпта в SFT | модель тратит ёмкость на написание промптов; ответы часто чуть хуже | замаскировать метки промпта (см. [как устроен SFT](../../llm/fine-tuning/#sft)) |
+    | `reduction="mean"` при накоплении градиентов | эффективный LR в K раз больше или среднее по токенам с неправильными весами | см. блок ниже |
+    | scheduler вызывается раз в эпоху, а не каждый шаг | warmup никогда не кончается или LR не уменьшается | логировать LR из `optimizer.param_groups` на каждом шаге |
+    | данные не перемешаны | «пила» loss с периодом в эпоху; BatchNorm видит по одному классу за раз | `DataLoader` по умолчанию не перемешивает: передайте `shuffle=True` |
+    | numpy `Generator`, созданный в `Dataset.__init__` | все worker выдают одни и те же «случайные» аугментации, а без persistent workers они ещё и повторяются каждую эпоху | задавать его seed в `worker_init_fn` из `torch.utils.data.get_worker_info().seed` |
+    | замороженные слои всё равно обновляются | замороженные веса уплывают: при нулевом (не `None`) `.grad` AdamW всё равно применяет weight decay и старый momentum | давать оптимизатору только обучаемые параметры; сравнить замороженный вес до и после шага |
+    | weight decay на нормализациях и bias | модели чуть хуже; множители норм тянутся к 0 | отдельные группы параметров (см. [к каким весам применять decay](../optimizers/#stability)) |
+    | `requires_grad=False` по ошибке или оптимизатор создан до добавления новых слоёв | какие-то слои вообще не меняются | посчитать обучаемые параметры; проверить, что веса каждого слоя меняются после одного шага |
+    | операция на месте (in-place) над закешированными данными | данные немного уплывают каждую эпоху (например, `x -= mean` над закешированным тензором) | никогда не менять тензоры, которые хранит датасет |
+    | `.detach()` или `.item()` не в том месте | часть модели не получает градиент | после `backward()` проверить, что `p.grad` не `None` у каждого обучаемого параметра |
+
+    </div>
+
+    С PyTorch 2.0 `zero_grad()` по умолчанию ставит градиенты в `None`, что ещё и экономит память. Ошибки, которые *падают* с исключением, например изменение на месте тензора, нужного для backward, — на странице [backprop](../backprop/#code). Численно неустойчивый код loss разобран в [функциях потерь](../loss-functions/#practice).
+
+accum.teaser: { en: "Gradient accumulation and the loss reduction: dividing by K, per-token means over micro-batches, and DDP.", ru: "Накопление градиентов и редукция loss: деление на K, среднее по токенам между micro-batch и DDP." }
+accum.body:
+  en: |
+    Gradient accumulation fakes a large batch: run K micro-batches, add their gradients, then take one optimiser step. It is easy to get the scaling slightly wrong, and nothing crashes.
+
+    **Divide by K.** With `reduction="mean"`, each micro-batch loss is already an average. If you call `loss.backward()` K times without dividing, the summed gradient is K times the mean gradient.
+
+    - With **SGD** that is the same as a K× larger learning rate.
+    - With **Adam** the update hardly changes, because Adam divides by the gradient's own scale. But gradient clipping at a fixed norm now cuts K× more, and an L2 penalty added to the gradient (`weight_decay` in `torch.optim.Adam`, unlike AdamW's decoupled decay) becomes K× weaker relative to it. So the bug can hide for a long time.
+
+    **Per-token means over micro-batches.** For LLMs the loss is a mean over the tokens that are not ignored. Micro-batches have different numbers of such tokens. Then "the mean of the micro-batch means" is not "the mean over all tokens".
+
+    Example with two micro-batches. A has 100 answer tokens with a summed loss of 200 (mean 2.0). B has 300 tokens with a summed loss of 300 (mean 1.0).
+
+    - Mean of means: $(2.0 + 1.0) / 2 = 1.5$. Every token of A counts 3× as much as a token of B.
+    - Per-token mean over the whole batch: $(200 + 300) / (100 + 300) = 500 / 400 = 1.25$.
+
+    So accumulation with the mean of means is not the same as training on the big batch. Short answers get more weight than they should. The fix: compute the **summed** loss per micro-batch and divide by the total number of non-ignored tokens in the whole accumulated batch (the code is [below](#code)). Hugging Face changed its trainer and its causal-LM loss to do exactly this in October 2024, after users noticed that runs with and without accumulation did not match.
+
+    **With DDP as well.** DDP averages gradients over the ranks (GPUs). If every rank divides by the global token count (all-reduce the count first), multiply the loss by the number of ranks, or the gradient ends up that many times too small. Also wrap all micro-batches **except the last** in `model.no_sync()`: then DDP all-reduces only once per optimiser step. If the last one is inside `no_sync()` too, the ranks never synchronise and their weights silently drift apart.
+
+    **What accumulation cannot fix.** BatchNorm still normalises each micro-batch on its own (see [BatchNorm bugs](../normalization/#bugs)). And in contrastive losses the negatives come from the micro-batch, not the full batch.
+  ru: |
+    Накопление градиентов (gradient accumulation) изображает большой батч: прогоните K micro-batch, сложите их градиенты и сделайте один шаг оптимизатора. Здесь легко чуть ошибиться в масштабе, и ничего не упадёт.
+
+    **Делите на K.** При `reduction="mean"` loss каждого micro-batch уже среднее. Если K раз вызвать `loss.backward()` без деления, суммарный градиент будет в K раз больше среднего.
+
+    - Для **SGD** это то же самое, что LR в K раз больше.
+    - Для **Adam** обновление почти не меняется, потому что Adam делит на собственный масштаб градиента. Но клиппинг градиента по фиксированной норме теперь режет в K раз сильнее, а L2-штраф, добавляемый к градиенту (`weight_decay` в `torch.optim.Adam`, в отличие от отделённого decay в AdamW), становится относительно него в K раз слабее. Поэтому баг может долго прятаться.
+
+    **Среднее по токенам между micro-batch.** У LLM loss — среднее по токенам, которые не игнорируются. В разных micro-batch таких токенов разное число. Тогда «среднее из средних по micro-batch» не равно «среднему по всем токенам».
+
+    Пример с двумя micro-batch. В A 100 токенов ответа с суммарным loss 200 (среднее 2,0). В B 300 токенов с суммарным loss 300 (среднее 1,0).
+
+    - Среднее из средних: $(2.0 + 1.0) / 2 = 1.5$. Каждый токен A весит в 3 раза больше токена B.
+    - Среднее по токенам всего батча: $(200 + 300) / (100 + 300) = 500 / 400 = 1.25$.
+
+    Значит, накопление через среднее из средних — не то же самое, что обучение на большом батче. Короткие ответы получают больший вес, чем должны. Исправление: считайте **суммарный** loss по micro-batch и делите на общее число не игнорируемых токенов во всём накопленном батче (код — [ниже](#code)). Hugging Face переделали свой trainer и loss для causal LM именно так в октябре 2024 года, после того как пользователи заметили, что прогоны с накоплением и без него не совпадают.
+
+    **И с DDP.** DDP усредняет градиенты по rank (GPU). Если каждый rank делит на глобальное число токенов (сначала сделайте all-reduce этого числа), умножьте loss на число rank, иначе градиент окажется во столько же раз меньше. И оборачивайте все micro-batch, **кроме последнего**, в `model.no_sync()`: тогда DDP делает all-reduce один раз на шаг оптимизатора. Если последний тоже внутри `no_sync()`, rank никогда не синхронизируются, и их веса тихо расходятся.
+
+    **Чего накопление не исправит.** BatchNorm по-прежнему нормализует каждый micro-batch отдельно (см. [баги BatchNorm](../normalization/#bugs)). А в контрастивных loss негативы берутся из micro-batch, а не из полного батча.
+
+# ---------- NaN and Inf ----------
+h.nan: { en: "NaN and Inf: where they come from and how to find them", ru: "NaN и Inf: откуда берутся и как их найти" }
+nan.body:
+  en: |
+    One NaN anywhere spreads to everything: NaN times anything is NaN, so after one bad step every weight is NaN. The loss is where you notice it, but rarely where it started.
+
+    **Where they come from:**
+
+    - **log(0):** `torch.log(torch.softmax(z, -1))` in two steps. In float32, $e^{-200}$ rounds to 0, so $\log 0 = -\infty$. Use `log_softmax`, `F.cross_entropy` or `logsumexp`, which do the maths in one stable step (see [loss functions](../loss-functions/#practice)).
+    - **Division by about 0:** normalising by the std of something constant (an all-black image, a constant feature, a one-token sequence), dividing by a norm that can be 0, a fully masked attention row.
+    - **exp overflow:** in float32 $e^x$ is Inf above $x \approx 88.7$; in fp16 already above $x \approx 11.1$, because $\ln 65{,}504 \approx 11.09$.
+    - **sqrt of a negative, or at 0:** a variance computed as $E[x^2] - E[x]^2$ can come out slightly negative in low precision. The derivative of $\sqrt{x}$ at 0 is infinite.
+    - **The range of fp16.** Its largest value is 65,504. Its smallest normal value is $2^{-14} \approx 6.1 \cdot 10^{-5}$, and below that the subnormals go down to $2^{-24} \approx 6.0 \cdot 10^{-8}$; anything smaller becomes 0. Large activations overflow to Inf; small gradients underflow to 0.
+    - **bf16** has the same 8 exponent bits as fp32, so the same range (up to about $3.4 \cdot 10^{38}$). It overflows far less often. The price is precision: 8 significant bits, so the next number after 1.0 is $1 + 2^{-7} \approx 1.0078$.
+    - **Bad samples:** a box with zero width (then $\log w$ in a box-regression target is $-\infty$, and IoU-based losses can divide 0 by 0 on degenerate boxes); an empty text or a sample where every label is masked (the mean over 0 tokens is $0/0$: `F.cross_entropy` with every target equal to `ignore_index` returns NaN).
+    - **An LR that is too high:** the weights grow until something overflows. This is a cause, but not the only one: "NaN means the LR is too high" is a common wrong answer.
+
+    **How to find the first one:**
+
+    1. **Stop at the first non-finite loss.** Check `torch.isfinite(loss)` every step. Save the batch, the step number, the RNG state and a checkpoint from before the step.
+    2. **Replay that batch** from the checkpoint. If it gives NaN again, the batch or the weights are the cause; if not, look at non-determinism or hardware.
+    3. **Find the first layer.** Forward hooks that check each module's output name the first module whose output is non-finite (code [below](#code)). For the backward pass, `torch.autograd.set_detect_anomaly(True)` names the forward operation whose backward produced the NaN. It is slow, so turn it on only for this replay.
+    4. **Look at the numbers before the NaN:** the gradient norm, the largest activation, the largest logit, the loss scale. They usually grow for a while first.
+
+    **Fixes, matched to the cause:** `log_softmax` instead of `log(softmax)`; an $\varepsilon$ in the right place (inside the `sqrt`, in the denominator, not on the result); clamping in the loss, not on the weights; bf16 instead of fp16; loss scaling for fp16 (next block); a lower LR, warmup and [gradient clipping](../optimizers/#stability); filtering bad samples in the data pipeline. `torch.nan_to_num` on the loss hides the problem; it does not fix it.
+
+    More on gradient checking, loss scaling and NaN gradients: [backprop: checking and debugging gradients](../backprop/#debug).
+  ru: |
+    Один NaN где угодно расползается на всё: NaN, умноженный на что угодно, — NaN, поэтому после одного плохого шага NaN становятся все веса. Замечаете вы это по loss, но начинается всё редко там.
+
+    **Откуда они берутся:**
+
+    - **log(0):** `torch.log(torch.softmax(z, -1))` в два шага. Во float32 $e^{-200}$ округляется до 0, и $\log 0 = -\infty$. Используйте `log_softmax`, `F.cross_entropy` или `logsumexp`: они считают всё одним устойчивым шагом (см. [функции потерь](../loss-functions/#practice)).
+    - **Деление почти на 0:** нормализация на std чего-то постоянного (полностью чёрная картинка, константный признак, последовательность из одного токена), деление на норму, которая может быть 0, полностью замаскированная строка attention.
+    - **Переполнение exp:** во float32 $e^x$ равно Inf при $x$ больше примерно 88,7; в fp16 — уже при $x$ больше примерно 11,1, потому что $\ln 65{,}504 \approx 11.09$.
+    - **sqrt от отрицательного числа или в 0:** дисперсия, посчитанная как $E[x^2] - E[x]^2$, в низкой точности может выйти чуть отрицательной. Производная $\sqrt{x}$ в 0 бесконечна.
+    - **Диапазон fp16.** Самое большое значение — 65 504. Самое маленькое нормальное — $2^{-14} \approx 6.1 \cdot 10^{-5}$, а ниже субнормальные числа доходят до $2^{-24} \approx 6.0 \cdot 10^{-8}$; всё, что меньше, становится 0. Большие активации переполняются до Inf; маленькие градиенты обнуляются (underflow).
+    - **У bf16** те же 8 бит порядка, что у fp32, поэтому тот же диапазон (примерно до $3.4 \cdot 10^{38}$). Переполняется он гораздо реже. Цена — точность: 8 значащих бит, поэтому следующее число после 1,0 — это $1 + 2^{-7} \approx 1.0078$.
+    - **Плохие примеры:** рамка нулевой ширины (тогда $\log w$ в цели регрессии рамки равен $-\infty$, а loss на основе IoU на вырожденных рамках может делить 0 на 0); пустой текст или пример, где замаскированы все метки (среднее по 0 токенам — это $0/0$: `F.cross_entropy`, у которого все target равны `ignore_index`, возвращает NaN).
+    - **Слишком большой LR:** веса растут, пока что-нибудь не переполнится. Это одна из причин, но не единственная: «NaN — значит, LR слишком большой» — частый неверный ответ.
+
+    **Как найти первый NaN:**
+
+    1. **Остановитесь на первом не-конечном loss.** Проверяйте `torch.isfinite(loss)` на каждом шаге. Сохраните батч, номер шага, состояние генераторов случайных чисел и checkpoint до этого шага.
+    2. **Проиграйте этот батч заново** с checkpoint. Если снова NaN, причина в батче или в весах; если нет — смотрите на недетерминизм или железо.
+    3. **Найдите первый слой.** Forward-хуки, проверяющие выход каждого модуля, называют первый модуль с не-конечным выходом (код — [ниже](#code)). Для backward `torch.autograd.set_detect_anomaly(True)` называет операцию прямого прохода, чей backward дал NaN. Это медленно, поэтому включайте его только на время этого повтора.
+    4. **Посмотрите на числа перед NaN:** норма градиента, самая большая активация, самый большой логит, масштаб loss scaling. Обычно они какое-то время растут заранее.
+
+    **Исправления — под причину:** `log_softmax` вместо `log(softmax)`; $\varepsilon$ в правильном месте (внутри `sqrt`, в знаменателе, а не на результате); ограничение значений (clamp) в loss, а не на весах; bf16 вместо fp16; loss scaling для fp16 (следующий блок); меньший LR, warmup и [клиппинг градиента](../optimizers/#stability); фильтрация плохих примеров в пайплайне данных. `torch.nan_to_num` на loss прячет проблему, а не исправляет её.
+
+    Подробнее о проверке градиентов, loss scaling и NaN в градиентах: [backprop: проверка и отладка градиентов](../backprop/#debug).
+
+nandeep.teaser: { en: "Dynamic loss scaling in numbers (GradScaler defaults), the order of unscale and clipping, the loss scale as a health signal, FP8.", ru: "Динамический loss scaling в числах (настройки GradScaler по умолчанию), порядок unscale и клиппинга, масштаб loss как сигнал здоровья, FP8." }
+nandeep.body:
+  en: |
+    With fp16, small gradients underflow to 0. **Loss scaling** multiplies the loss by a large factor $S$ before `backward()`, so every gradient is $S$ times larger and stays in range. Before the optimiser step, the gradients are divided by $S$ again.
+
+    **Dynamic loss scaling** (`torch.amp.GradScaler`) picks $S$ by trial and error. Its defaults:
+
+    - start at $S = 2^{16} = 65{,}536$ (`init_scale`);
+    - if any gradient is Inf or NaN, **skip this optimiser step** and multiply $S$ by 0.5 (`backoff_factor`);
+    - after 2,000 steps in a row without Inf or NaN (`growth_interval`), multiply $S$ by 2 (`growth_factor`).
+
+    So a few skipped steps are normal, mostly at the start: $S$ halves until the gradients fit. The pattern to worry about is a scale that keeps falling. Each halving means another overflow. A scale that drops to 1 or lower means something overflows every step even without scaling: an activation or a logit is growing. The OPT-175B team reported exactly this. Their loss divergences came together with the dynamic loss scale crashing to 0 and the norm of the final layer's activations spiking. They restarted from points where the scale was still at least 1.0.
+
+    **The order of calls matters.** `scaler.scale(loss).backward()`, then `scaler.unscale_(optimizer)`, then `clip_grad_norm_`, then `scaler.step(optimizer)` and `scaler.update()`. If you clip before unscaling, you clip gradients that are $S$ times too large, and the threshold means nothing (see the [code on the optimizers page](../optimizers/#code)).
+
+    **Log these:** the loss scale (`scaler.get_scale()`), the number of skipped steps, the global gradient norm before clipping. Note that a skipped step is still counted by the LR scheduler if you step it anyway.
+
+    **bf16 needs no loss scaling,** because its range equals fp32's. Keep the master weights and the optimiser state in fp32: bf16's 8 significant bits round small updates away (see [optimizers: ε and low precision](../optimizers/#stability)). **FP8** training needs scaling per tensor or per block and its own telemetry: amax per tensor, the share of values that saturate or flush to zero (see [how to check a low-precision run](../new-optimizers-fp8/#check), and the [FP8 scaling lab](../new-optimizers-fp8/#lowp) to see underflow and overflow against a scale).
+  ru: |
+    В fp16 маленькие градиенты обнуляются. **Loss scaling** умножает loss на большой множитель $S$ перед `backward()`, поэтому каждый градиент в $S$ раз больше и остаётся в диапазоне. Перед шагом оптимизатора градиенты снова делят на $S$.
+
+    **Динамический loss scaling** (`torch.amp.GradScaler`) подбирает $S$ методом проб и ошибок. Его настройки по умолчанию:
+
+    - начать с $S = 2^{16} = 65{,}536$ (`init_scale`);
+    - если какой-то градиент Inf или NaN, **пропустить этот шаг оптимизатора** и умножить $S$ на 0,5 (`backoff_factor`);
+    - после 2000 шагов подряд без Inf и NaN (`growth_interval`) умножить $S$ на 2 (`growth_factor`).
+
+    Поэтому несколько пропущенных шагов — норма, в основном в начале: $S$ уменьшается вдвое, пока градиенты не влезут. Тревожная картина — масштаб, который всё время падает. Каждое уменьшение вдвое значит ещё одно переполнение. Масштаб, упавший до 1 и ниже, значит, что что-то переполняется на каждом шаге даже без масштабирования: растёт какая-то активация или логит. Команда OPT-175B описала ровно это. Расхождения loss у них шли вместе с падением динамического масштаба loss до 0 и всплеском нормы активаций последнего слоя. Перезапускались они с точек, где масштаб был ещё не меньше 1,0.
+
+    **Порядок вызовов важен.** `scaler.scale(loss).backward()`, потом `scaler.unscale_(optimizer)`, потом `clip_grad_norm_`, потом `scaler.step(optimizer)` и `scaler.update()`. Если клиппить до unscale, вы режете градиенты, которые в $S$ раз больше настоящих, и порог теряет смысл (см. [код на странице оптимизаторов](../optimizers/#code)).
+
+    **Логируйте:** масштаб loss (`scaler.get_scale()`), число пропущенных шагов, общую норму градиента до клиппинга. Учтите: пропущенный шаг всё равно засчитывается scheduler LR, если вы его вызываете.
+
+    **bf16 не нужен loss scaling,** потому что его диапазон равен диапазону fp32. Держите master-веса и состояние оптимизатора в fp32: 8 значащих бит bf16 округляют маленькие обновления до нуля (см. [оптимизаторы: ε и низкая точность](../optimizers/#stability)). Обучению в **FP8** нужно масштабирование по тензорам или блокам и своя телеметрия: amax на тензор, доля значений, которые насыщаются или обнуляются (см. [как проверить прогон в низкой точности](../new-optimizers-fp8/#check) и [лабораторию масштабирования FP8](../new-optimizers-fp8/#lowp), где видно underflow и overflow при разном масштабе).
+
+# ---------- gradient and activation health ----------
+h.health: { en: "Gradient and activation health", ru: "Здоровье градиентов и активаций" }
+health.body:
+  en: |
+    When the loss looks wrong and the cheap checks pass, look inside: one number per layer, logged every N steps.
+
+    - **Gradient norm per layer.** In a healthy network, layers are within a few orders of magnitude of each other. Near-zero norms in the first layers mean vanishing gradients or a cut graph. A norm that jumps by 10× or more often comes just before a loss spike.
+    - **Update-to-weight ratio** per layer, $\lVert \Delta w \rVert / \lVert w \rVert$ after a step. A rule of thumb from Stanford's CS231n notes is about $10^{-3}$. Much lower means the layer is barely learning (LR too low for it, or frozen); much higher means it is being thrown around. Watch layers that are far from the rest more than the exact value.
+    - **Activation std per layer.** It should stay roughly flat with depth. Shrinking toward 0 means the signal fades; growing by orders of magnitude means it explodes (and in fp16 overflows at 65,504).
+    - **Dead ReLUs.** A unit whose input is $\le 0$ for every sample in the batch outputs 0 and gets zero gradient. If it stays that way over many batches, it never learns again. Log the share of such units per layer. A common cause is an LR that is too high: one large update can move the weights and bias so that the unit never activates again.
+    - **Saturated tanh or sigmoid.** Outputs near ±1 (or 0 and 1 for sigmoid) sit where the slope is about 0, so gradients through them vanish.
+
+    The demo below runs one real forward and backward pass through a deep MLP at initialisation. Change the init, the activation, the depth, residual connections and LayerNorm, and see which numbers a dashboard would flag.
+  ru: |
+    Когда loss выглядит неправильно, а дешёвые проверки проходят, загляните внутрь: одно число на слой, раз в N шагов.
+
+    - **Норма градиента по слоям.** В здоровой сети слои отличаются друг от друга не больше чем на несколько порядков. Почти нулевые нормы в первых слоях — затухание градиентов или разорванный граф. Норма, которая прыгает в 10 раз и больше, часто идёт прямо перед всплеском loss.
+    - **Отношение обновления к весам** по слоям, $\lVert \Delta w \rVert / \lVert w \rVert$ после шага. Эмпирическое правило из конспектов стэнфордского курса CS231n — около $10^{-3}$. Гораздо меньше — слой почти не учится (LR для него слишком мал или он заморожен); гораздо больше — его швыряет. Смотрите на слои, далёкие от остальных, больше, чем на точное значение.
+    - **Std активаций по слоям.** С глубиной она должна оставаться примерно ровной. Уменьшение к 0 — сигнал затухает; рост на порядки — взрывается (а в fp16 переполняется на 65 504).
+    - **Мёртвые ReLU.** Нейрон, у которого вход $\le 0$ на каждом примере батча, выдаёт 0 и получает нулевой градиент. Если так остаётся много батчей подряд, он больше никогда не учится. Логируйте долю таких нейронов в каждом слое. Частая причина — слишком большой LR: одно большое обновление может так сдвинуть веса и bias, что нейрон больше никогда не активируется.
+    - **Насыщенный tanh или sigmoid.** Выходы около ±1 (или около 0 и 1 у sigmoid) лежат там, где наклон почти 0, поэтому градиенты через них затухают.
+
+    Демо ниже делает один настоящий прямой и обратный проход через глубокий MLP при инициализации. Меняйте инициализацию, активацию, глубину, residual-связи и LayerNorm и смотрите, какие числа подсветил бы дашборд.
+
+health.after:
+  en: |
+    **What init, normalisation and residual connections do to these numbers.** A layer with $n$ inputs and weights of variance $\sigma^2$ multiplies the variance of its output by about $n \sigma^2$, times the share of variance the activation keeps.
+
+    - **Xavier / Glorot** (Glorot & Bengio, 2010): $\sigma^2 = 2 / (n_\text{in} + n_\text{out})$, that is $1/n$ for a square layer. Right for activations that are symmetric around 0, such as tanh.
+    - **He / Kaiming** (He et al., 2015): $\sigma^2 = 2 / n_\text{in}$. ReLU zeroes half of its inputs and so halves the second moment; the factor 2 makes up for it. With width 64: std $\sqrt{2/64} \approx 0.177$ instead of Xavier's $0.125$.
+    - **The textbook mistakes:** `N(0, 0.01²)` shrinks each ReLU layer by about $0.01 \cdot \sqrt{64} \cdot \sqrt{1/2} \approx 0.057$; `torch.randn` without scaling grows it by about $5.7$. After 20 layers that is $10^{-25}$ or $10^{15}$.
+    - **PyTorch's own default** for `nn.Linear` is uniform in $\pm 1/\sqrt{n_\text{in}}$, a variance of $1/(3 n_\text{in})$: smaller than He. In real models the normalisation layers usually hide this.
+    - **Normalisation** (BatchNorm, LayerNorm, RMSNorm) rescales activations at every layer, so the forward scale cannot drift. It does not make the gradients equal across layers (see [normalization](../normalization/)).
+    - **Residual connections** give the gradient an identity path, so it reaches the first layers. Without normalisation the variances add up, and the scale grows with depth. That is why residual networks either normalise each block (pre-norm transformers) or start the last layer of each block near 0.
+
+    The [backprop page](../backprop/#stability) has a companion demo that follows only the backward signal through 30 layers. A separate page on initialisation will go deeper.
+  ru: |
+    **Что инициализация, нормализация и residual-связи делают с этими числами.** Слой с $n$ входами и весами с дисперсией $\sigma^2$ умножает дисперсию выхода примерно на $n \sigma^2$ и ещё на долю дисперсии, которую сохраняет активация.
+
+    - **Xavier / Glorot** (Glorot & Bengio, 2010): $\sigma^2 = 2 / (n_\text{in} + n_\text{out})$, то есть $1/n$ для квадратного слоя. Подходит для активаций, симметричных относительно 0, как tanh.
+    - **He / Kaiming** (He et al., 2015): $\sigma^2 = 2 / n_\text{in}$. ReLU обнуляет половину входов и поэтому вдвое уменьшает второй момент; множитель 2 это восполняет. При ширине 64: std $\sqrt{2/64} \approx 0.177$ вместо $0.125$ у Xavier.
+    - **Хрестоматийные ошибки:** `N(0, 0.01²)` уменьшает масштаб на каждом слое с ReLU примерно в $0.01 \cdot \sqrt{64} \cdot \sqrt{1/2} \approx 0.057$ раза; `torch.randn` без масштабирования увеличивает примерно в $5.7$ раза. За 20 слоёв это $10^{-25}$ или $10^{15}$.
+    - **Собственное значение по умолчанию в PyTorch** для `nn.Linear` — равномерное распределение в $\pm 1/\sqrt{n_\text{in}}$, дисперсия $1/(3 n_\text{in})$: меньше, чем у He. В настоящих моделях это обычно прячут слои нормализации.
+    - **Нормализация** (BatchNorm, LayerNorm, RMSNorm) перемасштабирует активации на каждом слое, поэтому масштаб на прямом проходе не может уплыть. Но градиенты между слоями она не выравнивает (см. [нормализацию](../normalization/)).
+    - **Residual-связи** дают градиенту тождественный путь, и он доходит до первых слоёв. Без нормализации дисперсии складываются, и масштаб растёт с глубиной. Поэтому residual-сети либо нормализуют каждый блок (pre-norm трансформеры), либо начинают последний слой каждого блока почти с 0.
+
+    На [странице backprop](../backprop/#stability) есть парное демо, которое следит только за обратным сигналом через 30 слоёв. Отдельная страница про инициализацию разберёт это глубже.
+
+# ---------- code ----------
+h.code: { en: "Code: a small debugging toolkit", ru: "Код: маленький набор для отладки" }
+code.body:
+  en: |
+    Five helpers in PyTorch. Each one was run on a small model; the checks below are their real outputs.
+
+    ```python
+    import torch
+    import torch.nn.functional as F
+
+    def expected_init_loss(class_counts):
+        """Cross-entropy of always predicting the class frequencies (ln C when balanced)."""
+        p = torch.tensor(class_counts, dtype=torch.float64)
+        p = p[p > 0] / p.sum()
+        return float(-(p * p.log()).sum())
+
+    def overfit_one_batch(model, x, y, loss_fn, steps=300, lr=1e-3):
+        """The loss on ONE fixed batch should go close to 0. Augmentation off first."""
+        model.train()
+        for m in model.modules():                          # keep BatchNorm in train mode,
+            if isinstance(m, torch.nn.Dropout):            # but switch dropout off
+                m.eval()
+        opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=lr)
+        for _ in range(steps):
+            loss = loss_fn(model(x), y)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+        return loss.item()
+
+    def add_nan_hooks(model):
+        """Raise at the first module (in forward order) whose output is not finite."""
+        def make(name):
+            def hook(module, inputs, output):
+                for o in (output if isinstance(output, (tuple, list)) else (output,)):
+                    if torch.is_tensor(o) and o.is_floating_point() and not torch.isfinite(o).all():
+                        raise RuntimeError(f"non-finite output in {name} ({type(module).__name__})")
+            return hook
+        return [m.register_forward_hook(make(n)) for n, m in model.named_modules() if n]
+
+    @torch.no_grad()
+    def layer_report(model, before):
+        """Per tensor: gradient norm and the update/weight ratio of the step just taken.
+        before = {name: p.detach().clone()} saved right before optimizer.step()."""
+        out = {}
+        for name, p in model.named_parameters():
+            if p.grad is not None:
+                ratio = (p - before[name]).norm() / (before[name].norm() + 1e-12)
+                out[name] = (p.grad.norm().item(), ratio.item())
+        return out
+
+    def accumulate_step(model, micro_batches, opt):
+        """Gradient accumulation with the per-token mean over the WHOLE batch.
+        Each micro-batch: (input_ids, labels), labels already shifted, -100 = ignore."""
+        n_tokens = sum(int((labels != -100).sum()) for _, labels in micro_batches)
+        opt.zero_grad(set_to_none=True)
+        for input_ids, labels in micro_batches:
+            logits = model(input_ids)                                   # [B, T, V]
+            loss = F.cross_entropy(logits.flatten(0, 1), labels.flatten(),
+                                   ignore_index=-100, reduction="sum")
+            (loss / n_tokens).backward()                                # not loss.mean() / K
+        opt.step()
+    ```
+
+    **Checks with numbers** (PyTorch 2.16, CPU):
+
+    - `expected_init_loss([5] * 10)` returns 2.3026 ($\ln 10$); `[1, 99]` returns 0.0560; `[55, 25, 12, 8]` returns 1.1319, the class-frequency line in the demo above.
+    - A 20 → 64 → 10 MLP with its last layer scaled by 0.01 starts at a loss of 2.302–2.304 on a random batch of 32 (10 seeds): $\ln 10$ to within 0.001.
+    - `overfit_one_batch` on the same batch with **random** labels reaches a loss of 0.03 in 300 steps. Overfitting one batch proves the loop can learn; it does not prove the labels are right.
+    - `add_nan_hooks` on an input full of Inf raises `non-finite output in 0 (Linear)`: the first layer.
+    - `layer_report` after one AdamW step at LR $10^{-3}$: update ratios of about $7 \cdot 10^{-3}$ to $2 \cdot 10^{-2}$. They are above the $10^{-3}$ rule of thumb because this is the first step of a fresh optimiser: Adam's first step moves every weight by about the LR, whatever the size of its gradient.
+    - `accumulate_step` over three micro-batches with different numbers of valid tokens gives exactly the gradient of one big batch. Dividing each micro-batch mean by 3 instead does not.
+  ru: |
+    Пять помощников на PyTorch. Каждый запущен на маленькой модели; проверки ниже — их настоящий вывод.
+
+    ```python
+    import torch
+    import torch.nn.functional as F
+
+    def expected_init_loss(class_counts):
+        """Cross-entropy при предсказании частот классов (ln C, если классы сбалансированы)."""
+        p = torch.tensor(class_counts, dtype=torch.float64)
+        p = p[p > 0] / p.sum()
+        return float(-(p * p.log()).sum())
+
+    def overfit_one_batch(model, x, y, loss_fn, steps=300, lr=1e-3):
+        """Loss на ОДНОМ фиксированном батче должен дойти почти до 0. Сначала выключите аугментации."""
+        model.train()
+        for m in model.modules():                          # BatchNorm оставляем в режиме train,
+            if isinstance(m, torch.nn.Dropout):            # а dropout выключаем
+                m.eval()
+        opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=lr)
+        for _ in range(steps):
+            loss = loss_fn(model(x), y)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+        return loss.item()
+
+    def add_nan_hooks(model):
+        """Падает на первом модуле (в порядке forward), у которого выход не конечный."""
+        def make(name):
+            def hook(module, inputs, output):
+                for o in (output if isinstance(output, (tuple, list)) else (output,)):
+                    if torch.is_tensor(o) and o.is_floating_point() and not torch.isfinite(o).all():
+                        raise RuntimeError(f"non-finite output in {name} ({type(module).__name__})")
+            return hook
+        return [m.register_forward_hook(make(n)) for n, m in model.named_modules() if n]
+
+    @torch.no_grad()
+    def layer_report(model, before):
+        """По каждому тензору: норма градиента и отношение обновления к весам за только что сделанный шаг.
+        before = {name: p.detach().clone()}, сохранённый прямо перед optimizer.step()."""
+        out = {}
+        for name, p in model.named_parameters():
+            if p.grad is not None:
+                ratio = (p - before[name]).norm() / (before[name].norm() + 1e-12)
+                out[name] = (p.grad.norm().item(), ratio.item())
+        return out
+
+    def accumulate_step(model, micro_batches, opt):
+        """Накопление градиентов со средним по токенам ВСЕГО батча.
+        Каждый micro-batch: (input_ids, labels), метки уже сдвинуты, -100 = игнорировать."""
+        n_tokens = sum(int((labels != -100).sum()) for _, labels in micro_batches)
+        opt.zero_grad(set_to_none=True)
+        for input_ids, labels in micro_batches:
+            logits = model(input_ids)                                   # [B, T, V]
+            loss = F.cross_entropy(logits.flatten(0, 1), labels.flatten(),
+                                   ignore_index=-100, reduction="sum")
+            (loss / n_tokens).backward()                                # а не loss.mean() / K
+        opt.step()
+    ```
+
+    **Проверки на числах** (PyTorch 2.16, CPU):
+
+    - `expected_init_loss([5] * 10)` возвращает 2,3026 ($\ln 10$); `[1, 99]` — 0,0560; `[55, 25, 12, 8]` — 1,1319, линию частот классов из демо выше.
+    - MLP 20 → 64 → 10 с последним слоем, умноженным на 0,01, начинает с loss 2,302–2,304 на случайном батче из 32 примеров (10 seed): $\ln 10$ с точностью до 0,001.
+    - `overfit_one_batch` на том же батче со **случайными** метками доходит до loss 0,03 за 300 шагов. Переобучение на одном батче доказывает, что цикл умеет учиться; оно не доказывает, что метки правильные.
+    - `add_nan_hooks` на входе, полном Inf, падает с `non-finite output in 0 (Linear)`: первый слой.
+    - `layer_report` после одного шага AdamW с LR $10^{-3}$: отношения обновления к весам примерно от $7 \cdot 10^{-3}$ до $2 \cdot 10^{-2}$. Они выше эмпирического $10^{-3}$, потому что это первый шаг свежего оптимизатора: первый шаг Adam сдвигает каждый вес примерно на LR, какой бы ни была величина его градиента.
+    - `accumulate_step` по трём micro-batch с разным числом валидных токенов даёт ровно градиент одного большого батча. Деление среднего каждого micro-batch на 3 — нет.
+
+# ---------- senior: fine-tuning ----------
+h.finetune: { en: "Fine-tuning failures", ru: "Сбои при fine-tuning" }
+finetune.teaser: { en: "Destroyed pretrained features, BatchNorm in fine-tuning, preprocessing that does not match the pretrained model, the new head, the step-0 check.", ru: "Разрушенные признаки предобученной модели, BatchNorm при fine-tuning, предобработка, не совпадающая с предобученной моделью, новая голова, проверка на шаге 0." }
+finetune.body:
+  en: |
+    A fine-tuning run starts from weights that already work. So most fine-tuning bugs show up as "it got worse than the model we started from".
+
+    **The LR destroys the pretrained features.** A learning rate that suits training from scratch is far too high for a pretrained model. The first few hundred steps rewrite the features the model came with, and it ends up worse than a linear probe on frozen features. The signs: the loss jumps up in the first steps instead of falling; general skills drop (see [catastrophic forgetting](../../llm/fine-tuning/#forgetting)). Fixes: a much lower LR with warmup, lower LRs for lower layers ([layer-wise LR decay](../optimizers/#tuning)), or train the new head first and then unfreeze. That last recipe is called LP-FT (Kumar et al., 2022). Their explanation: with a random head, the backbone changes while the head is still being learned, and that distorts the pretrained features (in their experiments it hurt out-of-distribution accuracy most). Training the head first avoids that.
+
+    **BatchNorm in fine-tuning.** With small batches (detection and segmentation often run 2–8 images per GPU), the batch statistics are noisy. And setting `requires_grad=False` does not freeze BatchNorm: in train mode its running statistics still update. Either keep BatchNorm in eval mode (torchvision's `FrozenBatchNorm2d` is common for detection backbones) or use SyncBatchNorm or GroupNorm. The details are in [BatchNorm bugs](../normalization/#bugs).
+
+    **Preprocessing that does not match the pretrained model.** The model learned on inputs prepared one way, and now gets them another way:
+
+    - normalisation constants: CLIP models use their own mean and std, not ImageNet's;
+    - resolution and resize method; for ViTs a different image size also needs interpolated position embeddings;
+    - for LLMs: the tokenizer, the chat template, special tokens. If the training answers do not end with the end-of-turn or EOS token, the model never learns to stop and runs to the token limit.
+
+    The check: take the base model, *before* any training step, run your data pipeline, and compare its loss or accuracy with what the model card reports for this kind of data. A large gap means the inputs are prepared differently.
+
+    **The step-0 check for fine-tuning.** At step 0, your training code must give the same loss as the base model evaluated separately on the same batch. If the loss jumps a lot in the first 10 steps, suspect the template, the label mask, or a head that was not loaded.
+
+    **The new head.** A newly added classification head should start small or at zero, so that the step-0 loss is near $\ln C$ and the first gradients into the backbone are small. A head with the wrong number of classes, or one loaded from a checkpoint with different classes, is a common silent bug: check that the head's output size equals the number of classes in your label map.
+
+    LLM-specific failures (LoRA not attached, all labels masked, loss on the prompt) are on the [fine-tuning](../../llm/fine-tuning/#hparams) page.
+  ru: |
+    Fine-tuning стартует с весов, которые уже работают. Поэтому большинство его багов выглядит как «стало хуже модели, с которой начинали».
+
+    **LR разрушает признаки предобученной модели.** Learning rate, который подходит для обучения с нуля, для предобученной модели слишком велик. Первые несколько сотен шагов переписывают признаки, с которыми пришла модель, и в итоге она хуже линейного классификатора на замороженных признаках (linear probe). Признаки: loss в первые шаги прыгает вверх, а не падает; общие навыки падают (см. [катастрофическое забывание](../../llm/fine-tuning/#forgetting)). Что делать: LR намного меньше и с warmup, меньший LR для нижних слоёв ([layer-wise LR decay](../optimizers/#tuning)) или сначала обучить новую голову, а потом разморозить остальное. Последний рецепт называется LP-FT (Kumar et al., 2022). Их объяснение: со случайной головой backbone меняется, пока голова ещё учится, и это искажает признаки предобученной модели (в их экспериментах сильнее всего страдала точность вне распределения обучения, OOD). Обучение головы сначала этого избегает.
+
+    **BatchNorm при fine-tuning.** С маленькими батчами (в детекции и сегментации часто 2–8 картинок на GPU) статистики батча шумные. И `requires_grad=False` не замораживает BatchNorm: в режиме train его running-статистики всё равно обновляются. Либо держите BatchNorm в режиме eval (для backbone в детекции часто берут `FrozenBatchNorm2d` из torchvision), либо используйте SyncBatchNorm или GroupNorm. Подробности — в [багах BatchNorm](../normalization/#bugs).
+
+    **Предобработка, не совпадающая с предобученной моделью.** Модель училась на входах, подготовленных одним способом, а теперь получает их другим:
+
+    - константы нормализации: у моделей CLIP свои mean и std, не как у ImageNet;
+    - разрешение и способ ресайза; для ViT другой размер картинки требует ещё и интерполяции позиционных эмбеддингов;
+    - для LLM: токенизатор, chat template, специальные токены. Если ответы в обучающих данных не заканчиваются токеном конца реплики или EOS, модель так и не учится останавливаться и пишет до лимита токенов.
+
+    Проверка: возьмите базовую модель *до* любого шага обучения, прогоните через свой пайплайн данных и сравните её loss или accuracy с тем, что указано в карточке модели для таких данных. Большой разрыв значит, что входы готовятся по-другому.
+
+    **Проверка на шаге 0 для fine-tuning.** На шаге 0 ваш код обучения должен давать тот же loss, что и базовая модель, отдельно оценённая на том же батче. Если loss сильно прыгает за первые 10 шагов, подозревайте шаблон, маску меток или голову, которая не загрузилась.
+
+    **Новая голова.** Новая голова классификации должна стартовать маленькой или с нуля, чтобы loss на шаге 0 был около $\ln C$, а первые градиенты в backbone были маленькими. Голова с неправильным числом классов или загруженная из checkpoint с другими классами — частый тихий баг: проверьте, что размер выхода головы равен числу классов в вашем словаре меток.
+
+    Сбои, специфичные для LLM (LoRA не подключена, замаскированы все метки, loss на промпте), — на странице [fine-tuning](../../llm/fine-tuning/#hparams).
+
+# ---------- senior: distributed and mixed precision ----------
+h.dist: { en: "Distributed and mixed-precision bugs", ru: "Баги распределённого обучения и mixed precision" }
+dist.teaser: { en: "set_epoch, padded samplers, BatchNorm per GPU, weights that differ between ranks, metrics on rank 0, no_sync, clipping order, non-determinism.", ru: "set_epoch, sampler с добавленными примерами, BatchNorm на каждой GPU, разные веса на разных rank, метрики на rank 0, no_sync, порядок клиппинга, недетерминизм." }
+dist.body:
+  en: |
+    "It worked on one GPU and is worse on eight" is a classic interview scenario. Go through these in order. How DDP, FSDP and the other kinds of parallelism work is on the [distributed training](../../llm/distributed-training/) page.
+
+    - **`DistributedSampler.set_epoch(epoch)` not called.** The sampler shuffles with the seed `seed + epoch`. Without `set_epoch`, the epoch stays 0, and every epoch uses the same order. Symptom: a loss pattern that repeats every epoch, slightly worse results.
+    - **The sampler pads.** With `drop_last=False` (the default), `DistributedSampler` repeats a few samples so that every rank gets the same number. For training that hardly matters. For evaluation it means a few examples are counted twice. Use an evaluation sampler without padding, or remove the duplicates before computing the metric.
+    - **Batch size and LR.** The global batch is the per-GPU batch × the number of GPUs × the accumulation steps. Eight GPUs with the same per-GPU batch give an 8× larger global batch, so the old LR is probably wrong (see [planning a large run](../optimizers/#plan)).
+    - **BatchNorm with tiny per-GPU batches.** Each GPU normalises over its own 2–4 images, even if the global batch is 64. Use `SyncBatchNorm` or GroupNorm (see [normalization](../normalization/)).
+    - **Weights that differ between ranks.** PyTorch's DDP broadcasts the parameters and buffers from rank 0 when you construct it, so different init seeds per rank do no harm there. By default it also re-broadcasts buffers, such as BatchNorm statistics, from rank 0 at the start of each forward. The bug appears elsewhere: you load a checkpoint into rank 0 only after wrapping the model; you use FSDP, whose `sync_module_states` is `False` by default; or you write your own all-reduce loop. Check: every few thousand steps, compare a checksum of the weights across ranks.
+    - **Metrics on rank 0 only.** Rank 0 sees only its share of the validation data. Sum the counts (correct, total) over all ranks with an all-reduce before dividing.
+    - **Gradient accumulation with `no_sync`.** All micro-batches except the last go inside `no_sync()`. If the last one is inside too, the gradients are never synchronised (see [the accumulation block](#silent)).
+    - **Loss scaling and clipping order.** `unscale_` before `clip_grad_norm_` (see [loss scaling](#nan)).
+    - **Different random augmentations per rank** are what you want; the same data on every rank is a bug. Check that the ranks see different sample ids.
+
+    **Non-determinism.** Two runs with the same seed can still differ. Sources: `torch.backends.cudnn.benchmark = True` picks convolution algorithms by timing them, and the choice can change between runs; GPU operations that add with atomics (for example `index_add_`, `scatter_add_` and the backward of `nn.Embedding` on CUDA) sum in a different order each time. `torch.use_deterministic_algorithms(True)` makes PyTorch use deterministic versions or raise an error when there is none; set `cudnn.benchmark = False` as well. Deterministic mode is slower. Use it to debug and to compare runs, not for every production run.
+  ru: |
+    «На одной GPU работало, а на восьми хуже» — классический сценарий на собеседовании. Пройдитесь по списку по порядку. Как устроены DDP, FSDP и другие виды параллелизма, см. на странице [распределённое обучение](../../llm/distributed-training/).
+
+    - **Не вызван `DistributedSampler.set_epoch(epoch)`.** Sampler перемешивает с seed, равным `seed + epoch`. Без `set_epoch` эпоха остаётся 0, и каждая эпоха идёт в одном и том же порядке. Симптом: узор loss, который повторяется каждую эпоху, результаты чуть хуже.
+    - **Sampler добавляет примеры.** При `drop_last=False` (по умолчанию) `DistributedSampler` повторяет несколько примеров, чтобы каждый rank получил одинаковое число. Для обучения это почти не важно. Для оценки это значит, что несколько примеров посчитаны дважды. Берите для оценки sampler без добавления или удаляйте дубли перед подсчётом метрики.
+    - **Размер батча и LR.** Глобальный батч = батч на GPU × число GPU × шаги накопления. Восемь GPU с тем же батчем на GPU дают глобальный батч в 8 раз больше, поэтому старый LR, скорее всего, уже не тот (см. [планирование большого обучения](../optimizers/#plan)).
+    - **BatchNorm с крошечными батчами на GPU.** Каждая GPU нормализует по своим 2–4 картинкам, даже если глобальный батч 64. Берите `SyncBatchNorm` или GroupNorm (см. [нормализацию](../normalization/)).
+    - **Веса, разные на разных rank.** DDP в PyTorch при создании рассылает параметры и буферы с rank 0, поэтому разные seed инициализации на разных rank ему не вредят. По умолчанию он ещё и заново рассылает буферы, например статистики BatchNorm, с rank 0 в начале каждого forward. Баг появляется в других местах: вы загружаете checkpoint только в rank 0 уже после обёртки модели; вы используете FSDP, у которого `sync_module_states` по умолчанию `False`; или пишете свой цикл all-reduce. Проверка: раз в несколько тысяч шагов сравнивайте контрольную сумму весов между rank.
+    - **Метрики только на rank 0.** Rank 0 видит только свою долю validation. Сложите счётчики (верные, всего) по всем rank через all-reduce, а уже потом делите.
+    - **Накопление градиентов с `no_sync`.** Все micro-batch, кроме последнего, идут внутри `no_sync()`. Если последний тоже внутри, градиенты никогда не синхронизируются (см. [блок про накопление](#silent)).
+    - **Порядок loss scaling и клиппинга.** `unscale_` до `clip_grad_norm_` (см. [loss scaling](#nan)).
+    - **Разные случайные аугментации на разных rank** — это то, что нужно; одинаковые данные на всех rank — баг. Проверьте, что rank видят разные id примеров.
+
+    **Недетерминизм.** Два прогона с одним seed всё равно могут различаться. Источники: `torch.backends.cudnn.benchmark = True` выбирает алгоритмы свёртки по замеру времени, и выбор может меняться от запуска к запуску; операции на GPU, которые складывают через атомарные операции (например, `index_add_`, `scatter_add_` и backward у `nn.Embedding` на CUDA), каждый раз суммируют в другом порядке. `torch.use_deterministic_algorithms(True)` заставляет PyTorch брать детерминированные версии или падать с ошибкой, если их нет; заодно поставьте `cudnn.benchmark = False`. Детерминированный режим медленнее. Используйте его для отладки и сравнения прогонов, а не в каждом боевом прогоне.
+
+# ---------- senior: throughput ----------
+h.speed: { en: "Throughput is also a bug", ru: "Скорость — тоже баг" }
+speed.teaser: { en: "Low GPU utilisation from the data loader, and a two-minute test that tells you.", ru: "Низкая загрузка GPU из-за загрузчика данных и двухминутный тест, который это показывает." }
+speed.body:
+  en: |
+    A run that is 3× slower than it should be costs 3× the money, and nothing in the loss shows it. The most common cause is the data loader: the GPU waits while the CPU decodes JPEGs or tokenises text.
+
+    **The test:** replace the real data with one fixed batch that is already on the GPU, and time the steps. If training gets much faster, the loader is the bottleneck. Fixes: more `num_workers`, `pin_memory=True` with `non_blocking=True` copies, `persistent_workers=True`, decoding on the GPU, and pre-processing (resize, tokenise) once instead of every epoch. Also look for `.item()` or `print` of a GPU value every step: each one makes the CPU wait for the GPU. `torch.profiler` shows where the time goes. Kernel-level speed-ups are on the [inference optimisation](../../llm/inference-optimization/) page; a page on profiling training is planned.
+  ru: |
+    Прогон, который в 3 раза медленнее, чем мог бы, стоит в 3 раза больше денег, и по loss этого не видно. Самая частая причина — загрузчик данных: GPU ждёт, пока CPU декодирует JPEG или токенизирует текст.
+
+    **Тест:** замените настоящие данные одним фиксированным батчем, который уже лежит на GPU, и замерьте время шага. Если обучение сильно ускорилось, узкое место — загрузчик. Что делать: больше `num_workers`, `pin_memory=True` вместе с копированием `non_blocking=True`, `persistent_workers=True`, декодирование на GPU и предобработка (ресайз, токенизация) один раз, а не каждую эпоху. Ещё ищите `.item()` или `print` значения с GPU на каждом шаге: каждый такой вызов заставляет CPU ждать GPU. `torch.profiler` показывает, куда уходит время. Ускорение на уровне ядер — на странице [оптимизации инференса](../../llm/inference-optimization/); страница про профилирование обучения запланирована.
+
+# ---------- senior: bisecting a regression ----------
+h.bisect: { en: "Bisecting a regression", ru: "Поиск регрессии бисекцией" }
+bisect.teaser: { en: "The run that worked last month is worse now: diff everything, compare the first steps against a stored curve, bisect with short runs.", ru: "Прогон, который работал месяц назад, теперь хуже: сравнить всё, сверить первые шаги с сохранённой кривой, искать бисекцией на коротких прогонах." }
+bisect.body:
+  en: |
+    "Last month this config reached 76.1%; today it reaches 74.3%." Something changed, and there are four places to look.
+
+    1. **The config.** Dump the fully resolved config of both runs (after defaults and command-line overrides) and diff them. A changed default in a library counts.
+    2. **The data.** Compare dataset versions: a hash of the file list, the number of samples per class or source, the preprocessing code version. A refreshed dataset or a new filter is a frequent cause.
+    3. **The software.** `pip freeze`, the CUDA and cuDNN versions, the driver. A new library version can change a default, such as an init, an `eps` or an attention kernel.
+    4. **The code.** If 1–3 are equal, bisect the commits.
+
+    **Make the comparison cheap: a reference curve.** Store the loss of the first N steps (say 200) of a known-good run, with its seed. A new run is compared against it in minutes, not days:
+
+    - **Step 0** is a single forward pass on the same weights and the same batch. On the same hardware and software it should match to about 5–6 significant digits or better (a rule of thumb; often it matches bit for bit). If it does not, the model, the init, the data or the loss changed. That narrows it down a lot.
+    - **The first 100–200 steps** should match closely too, if you run with deterministic settings on the same machine type. On other GPU types or library versions, tiny rounding differences grow step by step. Then compare against a band from 3–5 seeds of the reference, not a single curve.
+
+    **Bisect with short runs.** `git bisect` with a script that trains for those N steps and says "good" if the curve stays inside the band. Ten commits need about 4 short runs, a thousand commits about 10 ($\log_2 1000 \approx 10$). If the difference only shows after a long time, bisect on a smaller model or with a shorter LR schedule first, then confirm at full scale.
+  ru: |
+    «Месяц назад этот конфиг давал 76,1%, сегодня — 74,3%». Что-то изменилось, и искать надо в четырёх местах.
+
+    1. **Конфиг.** Выгрузите полностью разрешённый конфиг обоих прогонов (после значений по умолчанию и аргументов командной строки) и сравните. Изменившееся значение по умолчанию в библиотеке тоже считается.
+    2. **Данные.** Сравните версии датасета: хеш списка файлов, число примеров по классам или источникам, версию кода предобработки. Обновлённый датасет или новый фильтр — частая причина.
+    3. **Софт.** `pip freeze`, версии CUDA и cuDNN, драйвер. Новая версия библиотеки может поменять значение по умолчанию, например инициализацию, `eps` или ядро attention.
+    4. **Код.** Если 1–3 совпадают, ищите коммит бисекцией.
+
+    **Сделайте сравнение дешёвым: эталонная кривая.** Сохраните loss первых N шагов (скажем, 200) заведомо рабочего прогона вместе с его seed. Новый прогон сравнивается с ней за минуты, а не за дни:
+
+    - **Шаг 0** — это один прямой проход на тех же весах и том же батче. На том же железе и софте он должен совпадать примерно до 5–6 значащих цифр или точнее (эмпирическое правило; часто совпадает до бита). Если нет, изменилась модель, инициализация, данные или loss. Это сильно сужает поиск.
+    - **Первые 100–200 шагов** тоже должны совпадать почти точно, если запускать с детерминированными настройками на машине того же типа. На других GPU или версиях библиотек крошечные различия округления растут шаг за шагом. Тогда сравнивайте с полосой по 3–5 seed эталона, а не с одной кривой.
+
+    **Бисекция на коротких прогонах.** `git bisect` со скриптом, который учит эти N шагов и говорит «good», если кривая осталась внутри полосы. Десять коммитов требуют около 4 коротких прогонов, тысяча коммитов — около 10 ($\log_2 1000 \approx 10$). Если разница проявляется только через долгое время, сначала ищите на модели поменьше или с укороченным расписанием LR, а потом подтвердите на полном масштабе.
+
+# ---------- lead: a process for the team ----------
+h.team: { en: "A debugging process for a team", ru: "Процесс отладки для команды" }
+team.teaser: { en: "Canary runs in CI, golden curves per config, a resume test, dashboards, alert rules, postmortems, and how to budget debugging time.", ru: "Канареечные прогоны в CI, эталонные кривые для каждого конфига, тест возобновления, дашборды, правила алертов, разборы инцидентов и как планировать время на отладку." }
+team.body:
+  en: |
+    At Lead level the question is not "how do I find this bug" but "how does my team catch most bugs before they cost a week of GPU time".
+
+    **Canary runs in CI.** On every change to the training code, run a tiny model (a few layers) on a fixed small dataset for 100–200 steps, on one GPU or the CPU, in a few minutes. Assert:
+
+    - the step-0 loss is within a tolerance of the expected value ($\ln C$, $\ln V$, or the stored reference);
+    - the loss at the last step is below a threshold, and nothing is NaN;
+    - **save, load and resume:** after reloading a checkpoint at step 100, the next steps give the same losses as without the reload. This catches a forgotten optimiser state, scheduler step, RNG state or data-loader position (see [what to save](../optimizers/#monitor)).
+
+    **Golden curves.** For each important config, store the first few thousand steps of a known-good run, with the band from a few seeds. Every new run is plotted against its golden curve automatically. A curve outside the band after a code change is a regression until proven otherwise.
+
+    **Dashboards for large runs.** One view per question:
+
+    <div class="table-wrap">
+
+    | Question | Signals |
+    |---|---|
+    | is it learning? | training loss per data source or domain, held-out loss, the step-0 loss |
+    | is the optimiser healthy? | global gradient norm before clipping, clip rate, the LR actually applied, update-to-weight ratio per layer group |
+    | is the numerics healthy? | largest activation and attention logit, output-logit norm, loss scale and skipped steps (fp16), NaN/Inf counters |
+    | is the system healthy? | tokens per second, MFU, data-loader wait time, per-rank step time (a slow rank holds everyone up), restarts |
+
+    </div>
+
+    **Alert rules** that page a person: any NaN; gradient norm above, say, 5× its running median; a loss spike above the rolling median by more than $k$ times the median absolute deviation (the drill below implements this); throughput down by more than 10–20%; a rank much slower than the others. What happens automatically after a spike, rewind and skip batches as PaLM did, is described in [optimizers](../optimizers/#stability) and [monitoring](../optimizers/#monitor).
+
+    **Postmortems.** After every incident that cost real time: a blameless write-up with the timeline, the root cause, why the existing checks did not catch it, and one concrete action, usually a new CI test or a new alert. Over a year, these turn into the checklist on this page.
+
+    **Budget the debugging.** Debugging time competes with experiments. A rule that works: time-box an investigation (for example two days). If there is a known-good config or checkpoint, restart the production run from it, and keep debugging the failure at small scale in parallel. Never debug on the big cluster if the bug reproduces on one GPU.
+  ru: |
+    На уровне Lead вопрос не «как мне найти этот баг», а «как моя команда ловит большинство багов до того, как они стоят неделю GPU-времени».
+
+    **Канареечные прогоны (canary) в CI.** При каждом изменении кода обучения запускайте крошечную модель (несколько слоёв) на фиксированном маленьком датасете на 100–200 шагов, на одной GPU или на CPU, за несколько минут. Проверяйте:
+
+    - loss на шаге 0 в пределах допуска от ожидаемого ($\ln C$, $\ln V$ или сохранённый эталон);
+    - loss на последнем шаге ниже порога, и нигде нет NaN;
+    - **сохранить, загрузить и продолжить:** после загрузки checkpoint на шаге 100 следующие шаги дают те же loss, что и без перезагрузки. Это ловит забытое состояние оптимизатора, шаг scheduler, состояние генератора случайных чисел или позицию загрузчика данных (см. [что сохранять](../optimizers/#monitor)).
+
+    **Эталонные кривые (golden curves).** Для каждого важного конфига храните первые несколько тысяч шагов заведомо рабочего прогона вместе с полосой по нескольким seed. Каждый новый прогон автоматически рисуется поверх своей эталонной кривой. Кривая вне полосы после изменения кода — регрессия, пока не доказано обратное.
+
+    **Дашборды для больших прогонов.** Один вид на каждый вопрос:
+
+    <div class="table-wrap">
+
+    | Вопрос | Сигналы |
+    |---|---|
+    | учится ли? | training loss по источникам данных или доменам, held-out loss, loss на шаге 0 |
+    | здоров ли оптимизатор? | общая норма градиента до клиппинга, доля клиппинга, реально применённый LR, отношение обновления к весам по группам слоёв |
+    | здорова ли численная часть? | самая большая активация и логит attention, норма выходных логитов, масштаб loss и пропущенные шаги (fp16), счётчики NaN/Inf |
+    | здорова ли система? | токены в секунду, MFU, время ожидания загрузчика данных, время шага по rank (медленный rank тормозит всех), перезапуски |
+
+    </div>
+
+    **Правила алертов**, которые зовут человека: любой NaN; норма градиента выше, скажем, 5× своей скользящей медианы; всплеск loss выше скользящей медианы больше чем на $k$ медианных абсолютных отклонений (это реализует упражнение ниже); скорость упала больше чем на 10–20%; какой-то rank сильно медленнее остальных. Что происходит автоматически после всплеска — откат и пропуск батчей, как в PaLM, — описано в [оптимизаторах](../optimizers/#stability) и в [мониторинге](../optimizers/#monitor).
+
+    **Разборы инцидентов (postmortems).** После каждого инцидента, который стоил реального времени: разбор без поиска виноватых (blameless) с хронологией, первопричиной, объяснением, почему существующие проверки этого не поймали, и одним конкретным действием — обычно новый тест в CI или новый алерт. За год из этого вырастает список проверок вроде этой страницы.
+
+    **Планируйте время на отладку.** Время отладки конкурирует с экспериментами. Работающее правило: ограничьте расследование по времени (например, двумя днями). Если есть заведомо рабочий конфиг или checkpoint, перезапустите боевой прогон с него, а сбой продолжайте отлаживать на маленьком масштабе параллельно. Никогда не отлаживайте на большом кластере то, что воспроизводится на одной GPU.
+
+# ---------- lead: big runs and hardware ----------
+h.bigrun: { en: "Large runs: hardware faults and when to stop debugging", ru: "Большие прогоны: сбои железа и когда прекращать отладку" }
+bigrun.teaser: { en: "What the Llama 3 and OPT-175B reports say about failures, silent data corruption, isolating a bad node, restart vs debug, and ablation budgets.", ru: "Что отчёты Llama 3 и OPT-175B говорят о сбоях, тихое повреждение данных, как найти плохой узел, перезапуск или отладка, бюджет абляций." }
+bigrun.body:
+  en: |
+    On thousands of GPUs, hardware fails often enough that the training system must expect it. Two public reports give a sense of the scale:
+
+    - **Llama 3** (Meta, 2024): in a 54-day snapshot of pretraining there were 466 job interruptions: 47 planned and 419 unexpected. About 78% of the unexpected ones were attributed to confirmed or suspected hardware issues, and GPU issues were the largest category, 58.7%. The report lists silent data corruption among the causes. With automation, the team still kept more than 90% effective training time.
+    - **OPT-175B** (Meta, 2022): hardware failures caused at least 35 manual restarts and the cycling out of over 100 hosts in about 2 months; the authors estimated 70+ automatic restarts as well. Loss divergences were handled by lowering the LR and restarting from an earlier checkpoint. They published a logbook of the whole run.
+
+    **Silent data corruption (SDC)** is a chip that computes a wrong result without any error report. Meta has published on finding such faulty CPUs in its fleet (Dixit et al., "Silent Data Corruptions at Scale", 2021); in training, the same class of fault can come from GPUs. In a training run it looks like a loss spike or a NaN that **does not reproduce** when you replay the same batch from the same checkpoint on other machines.
+
+    **Isolating a bad node:**
+
+    1. Replay the failing step from the checkpoint on a different set of nodes. If it is clean there, suspect the hardware, not the code.
+    2. Compare per-rank numbers that should be similar: the local loss, the local gradient norm before all-reduce, the step time. One outlier rank points to one node.
+    3. Check the driver logs (NVIDIA Xid errors) and the GPU ECC error counters on that node, and run the vendor's diagnostics (for example DCGM).
+    4. Cordon the node, restart from the last good checkpoint, and keep a list of nodes that failed: some fail again.
+
+    **When to stop debugging and restart.** The rule: the cost of the cluster sitting idle versus the cost of the bug returning. Example: 1,024 GPUs at \$2 per GPU-hour cost \$2,048 per hour, about \$49,000 per day. If a spike recovers by itself, write it down and continue. If it repeats after a rewind-and-skip, restart from the last good checkpoint with a known mitigation (lower LR, longer warmup, tighter clipping) and debug the cause at small scale in parallel. Only stop the whole run when the problem reproduces deterministically and no mitigation holds.
+
+    **Budget the ablations.** Every fix you try on the big run is an expensive ablation. Try it first on a small proxy model with the same recipe, with 2–3 seeds so you know the noise. Then move to the big run with one change at a time, and write each change into the logbook.
+  ru: |
+    На тысячах GPU железо ломается достаточно часто, чтобы система обучения обязана была это предусматривать. Два публичных отчёта дают представление о масштабе:
+
+    - **Llama 3** (Meta, 2024): за 54-дневный срез предобучения было 466 прерываний задачи: 47 плановых и 419 неожиданных. Около 78% неожиданных отнесли к подтверждённым или предполагаемым проблемам железа, и самая большая категория — проблемы GPU, 58,7%. Среди причин отчёт называет тихое повреждение данных. Благодаря автоматизации команда всё равно сохранила больше 90% эффективного времени обучения.
+    - **OPT-175B** (Meta, 2022): сбои железа привели минимум к 35 ручным перезапускам и выводу из работы больше чем 100 хостов примерно за 2 месяца; авторы оценили, что автоматических перезапусков было ещё 70+. Расхождения loss лечили снижением LR и перезапуском с более раннего checkpoint. Они опубликовали журнал (logbook) всего прогона.
+
+    **Тихое повреждение данных (silent data corruption, SDC)** — это чип, который считает неверный результат без всякого сообщения об ошибке. Meta публиковала работу о поиске таких неисправных CPU в своём парке (Dixit et al., «Silent Data Corruptions at Scale», 2021); в обучении сбой того же класса может прийти и от GPU. В прогоне это выглядит как всплеск loss или NaN, который **не воспроизводится**, если повторить тот же батч с того же checkpoint на других машинах.
+
+    **Как найти плохой узел:**
+
+    1. Повторите упавший шаг с checkpoint на другом наборе узлов. Если там всё чисто, подозревайте железо, а не код.
+    2. Сравните числа по rank, которые должны быть похожи: локальный loss, локальную норму градиента до all-reduce, время шага. Один выделяющийся rank указывает на один узел.
+    3. Проверьте логи драйвера (ошибки Xid у NVIDIA) и счётчики ошибок ECC на GPU этого узла, запустите диагностику производителя (например, DCGM).
+    4. Выведите узел из работы, перезапуститесь с последнего хорошего checkpoint и ведите список узлов, которые сбоили: некоторые сбоят снова.
+
+    **Когда прекращать отладку и перезапускаться.** Правило: стоимость простоя кластера против стоимости возвращения бага. Пример: 1024 GPU по \$2 за GPU-час стоят \$2048 в час, около \$49 000 в день. Если всплеск проходит сам, запишите его и продолжайте. Если он повторяется после отката с пропуском батчей, перезапуститесь с последнего хорошего checkpoint с известной мерой (меньше LR, длиннее warmup, жёстче клиппинг) и параллельно отлаживайте причину на маленьком масштабе. Останавливайте весь прогон, только если проблема воспроизводится детерминированно и ни одна мера не держит.
+
+    **Бюджет абляций.** Каждое исправление, которое вы пробуете на большом прогоне, — дорогая абляция. Сначала пробуйте его на маленькой proxy-модели с тем же рецептом, с 2–3 seed, чтобы знать шум. Потом переходите на большой прогон с одним изменением за раз и записывайте каждое изменение в журнал.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "The loss goes down, so the pipeline is correct." A network can fit even shuffled labels, and a softmax applied twice still lowers the loss. Check the step-0 loss, decode a batch, and compare the final loss with the class-frequency entropy and a simple baseline.
+    - "Overfitting one batch proves the model is right." It proves only that the model, the loss and the optimiser can reduce the loss on those examples. The same test passes with random labels, and it says nothing about generalisation or the evaluation code.
+    - "NaN means the learning rate is too high." Often the cause is numerical or in the data: `log(softmax)` in two steps, division by a zero std, fp16 overflow, an empty sample. Find the first step and the first layer with a non-finite value before changing the LR.
+    - "Turn on `set_detect_anomaly` to be safe." It slows training a lot. Use it only to replay the failing step; in production check `torch.isfinite` on the loss and the gradient norm.
+    - "Validation loss below training loss means a bug." Usually it means dropout or augmentation are on only in training, or the training loss is averaged over an epoch in which the model was improving. It is a bug when the gap remains with both computed the same way: then look for duplicates between the splits.
+    - "Same seed, so the run is reproducible." Without deterministic algorithms, cuDNN autotuning and atomic additions on the GPU change the results; other hardware or library versions do too. Compare against a band from several seeds, not a single curve.
+    - "Accumulating 4 micro-batches equals a 4× batch." Only if you divide correctly: by K for mean losses, and by the total token count when micro-batches have different numbers of tokens. And BatchNorm still sees each micro-batch alone.
+  ru: |
+    - «Loss падает, значит, пайплайн правильный». Сеть может подогнаться даже под перемешанные метки, а softmax, применённый дважды, тоже снижает loss. Проверьте loss на шаге 0, декодируйте батч и сравните итоговый loss с энтропией частот классов и с простым baseline.
+    - «Переобучение на одном батче доказывает, что модель правильная». Оно доказывает только, что модель, loss и оптимизатор умеют снижать loss на этих примерах. Тот же тест проходит и со случайными метками и ничего не говорит об обобщении или коде оценки.
+    - «NaN — значит, learning rate слишком большой». Часто причина численная или в данных: `log(softmax)` в два шага, деление на нулевую std, переполнение fp16, пустой пример. Найдите первый шаг и первый слой с не-конечным значением, прежде чем менять LR.
+    - «Включу `set_detect_anomaly` на всякий случай». Он сильно замедляет обучение. Используйте его только для повтора упавшего шага; в продакшене проверяйте `torch.isfinite` у loss и нормы градиента.
+    - «Validation loss ниже training loss — значит, баг». Обычно это значит, что dropout или аугментации включены только при обучении или training loss усреднён за эпоху, в течение которой модель улучшалась. Баг — если разрыв остаётся, когда оба считаются одинаково: тогда ищите дубли между частями.
+    - «Тот же seed — значит, прогон воспроизводим». Без детерминированных алгоритмов автотюнинг cuDNN и атомарные сложения на GPU меняют результаты; другое железо или версии библиотек — тоже. Сравнивайте с полосой по нескольким seed, а не с одной кривой.
+    - «Накопить 4 micro-batch — то же, что батч в 4 раза больше». Только если правильно делить: на K для средних loss и на общее число токенов, если в micro-batch разное число токенов. И BatchNorm всё равно видит каждый micro-batch отдельно.

@@ -1056,3 +1056,98 @@ gradient-boosting.a:
       Каждое дерево кусочно-постоянно: входы за пределами диапазона обучения попадают в крайний лист, и предсказание упирается в уровни, виденные при обучении. Для таргетов с трендом предсказывайте таргет без тренда или относительный (отношение к индексу, цена за единицу), моделируйте тренд отдельно, чаще переобучайте и мониторьте входы вне диапазона.
     - |-
       Она считается на обучающих данных и любит непрерывные признаки и признаки с большим числом значений, у которых много порогов (ID может оказаться первым, просто запоминая строки); коррелирующие признаки делят заслугу. Берите permutation importance на отложенных данных и SHAP и проверяйте любой неожиданный верхний признак на утечку.
+
+# ---------------- debugging-training ----------------
+debugging-training.answer:
+  en: |
+    **Most training bugs do not crash;** the loss just looks a bit wrong. Debug from cheap to expensive and change one thing at a time.
+
+    **The core checks, in order:** (1) the **step-0 loss** must be $\ln C$ for $C$ balanced classes ($\ln 10 \approx 2.30$; an LLM with 50,257 tokens: $\approx 10.82$); with imbalance, remember the prior entropy $-\sum p \ln p$ too. (2) **Decode one batch** right before the model: images with labels drawn on, RGB/BGR, normalisation, label ids, tokens back to text, chat template, EOS. (3) **Overfit one small batch** to near-zero loss; if it cannot, the bug is in the model, loss or optimiser. It does not prove the labels are right: networks memorise random labels. (4) Start from a **known-good config** and add changes one at a time. (5) **LR range test.**
+
+    **Read the curve:** flat at $\ln C$ = LR too low, frozen weights or a cut graph; plateau at the class-frequency entropy = the model ignores the input (labels misaligned); stuck above an odd floor = softmax before `CrossEntropyLoss`; growing steps then explosion = missing `zero_grad()`; NaN = log(0), division by ~0, fp16 overflow (max 65,504), a bad sample or the LR.
+
+    **Silent PyTorch bugs:** `eval()`/`train()` mixed up, sigmoid before `BCEWithLogitsLoss`, `(N, 1)` vs `(N,)` in MSE, padding not `-100`, LLM labels shifted twice, scheduler per epoch, no shuffle, a numpy `Generator` in `Dataset.__init__`, AdamW still moving "frozen" weights whose grad is zero instead of `None`, accumulation without the right normalisation.
+
+    **At scale:** per-layer gradient norms and update ratios ($\sim 10^{-3}$ rule of thumb), loss scale and skipped steps in fp16, `set_epoch` and SyncBN in DDP, golden curves and canary runs in CI, hardware faults (Llama 3: ~78% of 419 unexpected interruptions in 54 days attributed to confirmed or suspected hardware).
+  ru: |
+    **Большинство багов обучения не падают с ошибкой;** loss просто выглядит немного неправильно. Отлаживайте от дешёвого к дорогому и меняйте что-то одно за раз.
+
+    **Основные проверки по порядку:** (1) **loss на шаге 0** должен быть $\ln C$ для $C$ сбалансированных классов ($\ln 10 \approx 2.30$; LLM на 50 257 токенов: $\approx 10.82$); при дисбалансе помните ещё энтропию априорного распределения $-\sum p \ln p$. (2) **Декодируйте один батч** прямо перед моделью: картинки с нарисованными метками, RGB/BGR, нормализация, id меток, токены обратно в текст, chat template, EOS. (3) **Переобучите один маленький батч** почти до нулевого loss; если не выходит, баг в модели, loss или оптимизаторе. Это не доказывает, что метки правильные: сети запоминают и случайные метки. (4) Стартуйте с **заведомо рабочего конфига** и добавляйте изменения по одному. (5) **Тест диапазона LR.**
+
+    **Читайте кривую:** плоская на $\ln C$ — LR слишком мал, веса заморожены или граф разорван; плато на уровне энтропии частот классов — модель не смотрит на вход (метки рассогласованы); застряла над странным «полом» — softmax перед `CrossEntropyLoss`; шаги растут, потом взрыв — забыт `zero_grad()`; NaN — log(0), деление почти на 0, переполнение fp16 (максимум 65 504), плохой пример или LR.
+
+    **Тихие баги PyTorch:** перепутаны `eval()`/`train()`, sigmoid перед `BCEWithLogitsLoss`, `(N, 1)` против `(N,)` в MSE, паддинг не `-100`, метки LLM сдвинуты дважды, scheduler раз в эпоху, нет перемешивания, numpy `Generator` в `Dataset.__init__`, AdamW двигает «замороженные» веса, у которых градиент ноль, а не `None`, накопление градиентов без правильной нормировки.
+
+    **На масштабе:** нормы градиента по слоям и отношение обновления к весам (эмпирическое правило $\sim 10^{-3}$), масштаб loss и пропущенные шаги в fp16, `set_epoch` и SyncBN в DDP, эталонные кривые и канареечные прогоны в CI, сбои железа (Llama 3: около 78% из 419 неожиданных прерываний за 54 дня отнесены к подтверждённым или предполагаемым проблемам железа).
+debugging-training.faster:
+  en: |
+    - **Cheap checks first:** step-0 loss, a decoded batch and a one-batch overfit take minutes and catch most bugs before a long run starts.
+    - **A reference curve:** store the first 200 steps of a good run with its seed; a new run is compared in minutes, and `git bisect` needs about $\log_2(\text{commits})$ short runs.
+    - **Canary runs in CI:** a tiny model, 100–200 steps, asserts on the step-0 loss, the final loss, NaN, and save → load → resume.
+    - **Debug small:** reproduce on one GPU with the saved batch and checkpoint; restart the big run from a known-good state instead of debugging with the cluster idle.
+    - **bf16 instead of fp16** removes most overflow and the need for loss scaling.
+    - **Throughput:** replace the data with one fixed batch on the GPU; if the step gets much faster, the data loader is the bottleneck.
+  ru: |
+    - **Сначала дешёвые проверки:** loss на шаге 0, декодированный батч и переобучение на одном батче занимают минуты и ловят большинство багов до старта долгого прогона.
+    - **Эталонная кривая:** храните первые 200 шагов хорошего прогона с его seed; новый прогон сравнивается за минуты, а `git bisect` требует около $\log_2 N$ коротких прогонов для $N$ коммитов.
+    - **Канареечные прогоны в CI:** крошечная модель, 100–200 шагов, проверки на loss на шаге 0, итоговый loss, NaN и «сохранить → загрузить → продолжить».
+    - **Отлаживайте на малом:** воспроизводите на одной GPU с сохранённым батчем и checkpoint; большой прогон перезапускайте с заведомо рабочего состояния, а не отлаживайте при простаивающем кластере.
+    - **bf16 вместо fp16** убирает большую часть переполнений и необходимость в loss scaling.
+    - **Скорость:** замените данные одним фиксированным батчем на GPU; если шаг сильно ускорился, узкое место — загрузчик данных.
+debugging-training.numbers:
+  en: |
+    - **Step-0 loss:** $\ln 2 = 0.693$, $\ln 10 = 2.303$, $\ln 1000 = 6.908$, $\ln 50{,}257 = 10.82$ (GPT-2 vocab), $\ln 128{,}256 = 11.76$ (Llama 3 vocab). 1% positives: prior entropy $0.056$.
+    - **Double softmax floor:** $\ln(e + C - 1) - 1$: 0.744 for 4 classes, 1.461 for 10. **Double sigmoid:** a negative never costs less than $\ln 2$.
+    - **fp16:** max 65,504; smallest normal $2^{-14} \approx 6.1 \cdot 10^{-5}$; subnormals to $2^{-24} \approx 6.0 \cdot 10^{-8}$; $e^x$ overflows above $x \approx 11.09$ (fp32: $\approx 88.7$). **bf16:** fp32's range, next number after 1.0 is $1.0078$.
+    - **GradScaler defaults:** init scale $2^{16} = 65{,}536$; on Inf/NaN skip the step and ×0.5; after 2,000 clean steps ×2.
+    - **Init:** Xavier $\sigma^2 = 2/(n_\text{in} + n_\text{out})$, He $\sigma^2 = 2/n_\text{in}$; `N(0, 0.01²)` at width 64 shrinks ReLU activations ≈ 0.057× per layer.
+    - **Accumulation example:** sums (200, 300), tokens (100, 300): per-token mean 1.25, mean of means 1.5.
+  ru: |
+    - **Loss на шаге 0:** $\ln 2 = 0.693$, $\ln 10 = 2.303$, $\ln 1000 = 6.908$, $\ln 50{,}257 = 10.82$ (словарь GPT-2), $\ln 128{,}256 = 11.76$ (словарь Llama 3). 1% позитивов: энтропия априорного распределения $0.056$.
+    - **«Пол» двойного softmax:** $\ln(e + C - 1) - 1$: 0,744 для 4 классов, 1,461 для 10. **Двойной sigmoid:** негатив никогда не стоит меньше $\ln 2$.
+    - **fp16:** максимум 65 504; наименьшее нормальное $2^{-14} \approx 6.1 \cdot 10^{-5}$; субнормальные до $2^{-24} \approx 6.0 \cdot 10^{-8}$; $e^x$ переполняется при $x$ больше $\approx 11.09$ (fp32: $\approx 88.7$). **bf16:** диапазон fp32, следующее число после 1,0 — $1.0078$.
+    - **GradScaler по умолчанию:** начальный масштаб $2^{16} = 65{,}536$; при Inf/NaN пропустить шаг и ×0,5; после 2000 чистых шагов ×2.
+    - **Инициализация:** Xavier $\sigma^2 = 2/(n_\text{in} + n_\text{out})$, He $\sigma^2 = 2/n_\text{in}$; `N(0, 0.01²)` при ширине 64 уменьшает активации ReLU примерно в 0,057 раза на слой.
+    - **Пример накопления:** суммы (200, 300), токены (100, 300): среднее по токенам 1,25, среднее из средних 1,5.
+debugging-training.q:
+  en:
+    - "Your 10-class model starts at loss 9.7. What did you expect, and what is wrong?"
+    - "What does overfitting one batch prove, and what does it not?"
+    - "The loss falls a little and then plateaus. How do you read the level it plateaus at?"
+    - "You get NaN after hours of training. How do you find the cause?"
+    - "fp16 or bf16: what breaks in each, and what does GradScaler do?"
+    - "Moving from 1 to 8 GPUs made results worse. What do you check?"
+  ru:
+    - "Ваша модель на 10 классов стартует с loss 9,7. Чего вы ожидали и что не так?"
+    - "Что доказывает переобучение на одном батче, а что нет?"
+    - "Loss немного падает и выходит на плато. Как прочитать уровень плато?"
+    - "После нескольких часов обучения получили NaN. Как найти причину?"
+    - "fp16 или bf16: что ломается в каждом и что делает GradScaler?"
+    - "После перехода с 1 на 8 GPU результаты стали хуже. Что проверить?"
+debugging-training.a:
+  en:
+    - |-
+      $\ln 10 \approx 2.30$: a fresh model with a small last layer gives each class about 1/10. 9.7 means it is confidently wrong (the correct class gets about $e^{-9.7} \approx 6 \cdot 10^{-5}$): the output layer is initialised too large, or the logits are scaled up. Scale the last layer down or init it at zero.
+    - |-
+      It proves the model, the loss and the optimiser can drive the loss to ~0 on a few examples: no cut graph, no frozen weights, right loss input. If it fails, the bug is there, not in the data size. It does not prove the labels are right (random labels can be memorised), nor generalisation or the eval code.
+    - |-
+      At $\ln C$: nothing learns (LR, frozen weights, cut graph). At the entropy of the class frequencies, $-\sum p \ln p$: the model learned only the prior and ignores the input, usually labels misaligned with inputs. Above an odd floor: often softmax applied before `CrossEntropyLoss`.
+    - |-
+      Stop at the first non-finite loss, save the batch and checkpoint, replay the step. Hooks find the first module with non-finite output; `set_detect_anomaly` (slow) finds the backward op. Usual causes: log(0), division by ~0, fp16 overflow, a bad sample, growing logits, the LR. Not reproducible on replay: suspect hardware.
+    - |-
+      fp16 overflows above 65,504 and underflows small gradients, so it needs loss scaling: GradScaler starts at $2^{16}$, skips the step and halves the scale on Inf/NaN, and doubles it after 2,000 clean steps; unscale before clipping. bf16 has fp32's range but 8 significant bits: no loss scaling, but fp32 master weights.
+    - |-
+      The global batch grew 8×: rescale LR and warmup. `DistributedSampler.set_epoch` each epoch. Metrics gathered over all ranks, without the sampler's padded duplicates. BatchNorm per GPU (SyncBN). Weights equal on all ranks (checkpoint loading, FSDP `sync_module_states`). `no_sync` and loss normalisation with accumulation.
+  ru:
+    - |-
+      $\ln 10 \approx 2.30$: свежая модель с маленьким последним слоем даёт каждому классу около 1/10. 9,7 значит, что она уверенно ошибается (правильный класс получает около $e^{-9.7} \approx 6 \cdot 10^{-5}$): выходной слой инициализирован слишком крупно или логиты масштабируются вверх. Уменьшите последний слой или инициализируйте его нулём.
+    - |-
+      Доказывает, что модель, loss и оптимизатор умеют довести loss почти до 0 на нескольких примерах: граф не разорван, веса не заморожены, вход loss правильный. Если не выходит, баг там, а не в объёме данных. Не доказывает, что метки правильные (случайные метки тоже запоминаются), ни обобщения, ни правильности кода оценки.
+    - |-
+      На $\ln C$: ничего не учится (LR, замороженные веса, разорванный граф). На энтропии частот классов, $-\sum p \ln p$: модель выучила только априорное распределение и не смотрит на вход, обычно метки рассогласованы со входами. Над странным «полом»: часто softmax перед `CrossEntropyLoss`.
+    - |-
+      Остановиться на первом не-конечном loss, сохранить батч и checkpoint, повторить шаг. Хуки находят первый модуль с не-конечным выходом; `set_detect_anomaly` (медленный) находит операцию backward. Обычные причины: log(0), деление почти на 0, переполнение fp16, плохой пример, растущие логиты, LR. Не воспроизводится при повторе — подозревайте железо.
+    - |-
+      fp16 переполняется выше 65 504 и обнуляет маленькие градиенты, поэтому ему нужен loss scaling: GradScaler начинает с $2^{16}$, при Inf/NaN пропускает шаг и уменьшает масштаб вдвое, после 2000 чистых шагов удваивает; unscale до клиппинга. У bf16 диапазон fp32, но 8 значащих бит: loss scaling не нужен, но нужны fp32 master-веса.
+    - |-
+      Глобальный батч вырос в 8 раз: пересчитать LR и warmup. `DistributedSampler.set_epoch` каждую эпоху. Метрики собраны со всех rank, без дублей, которые добавил sampler. BatchNorm на каждой GPU (SyncBN). Одинаковые веса на всех rank (загрузка checkpoint, `sync_module_states` у FSDP). `no_sync` и нормировка loss при накоплении.
