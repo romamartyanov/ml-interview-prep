@@ -1,0 +1,489 @@
+# Text of the loss functions concept page. Page structure: src/content/concepts/core/loss-functions.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Loss functions", ru: "Функции потерь (loss functions)" }
+summary:
+  en: "How a model turns \"how wrong am I\" into one number the optimizer can push down: MSE, MAE, Huber, cross-entropy, and the tricks around them (label smoothing, focal loss, contrastive losses)."
+  ru: "Как модель превращает «насколько я ошибаюсь» в одно число, которое оптимизатор может уменьшать: MSE, MAE, Huber, cross-entropy и приёмы вокруг них (label smoothing, focal loss, contrastive-лоссы)."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A model makes a prediction. The **loss** compares it with the right answer and returns **one number**: how wrong the model is. Training is just "make this number smaller": [backprop](../backprop/) computes the gradient of the loss, and the [optimizer](../optimizers/) moves the weights against it.
+
+    So the loss decides what "good" means for the model. Two families cover most of practice:
+
+    - **Regression** (predict a number): measure the size of the error. MSE squares it, MAE takes its absolute value, Huber is a mix.
+    - **Classification** (predict a class): the model outputs a probability for each class. **Cross-entropy** is $-\log$ of the probability given to the right class. Sure and right: close to 0. Sure and wrong: very large.
+
+    **The loss is not the metric.** The loss is what you **optimise**: it must be smooth so gradients exist. The [metric](../metrics/) is what you **report**: accuracy, F1, IoU, revenue. They often move together, but not always. A model can lower its cross-entropy and keep the same accuracy, or the other way round.
+
+    Everyday example: a teacher grades a test pass/fail (the metric), but during the term gives detailed points for every answer (the loss). The points tell the student which way to improve; pass/fail alone does not.
+  ru: |
+    Модель делает предсказание. **Лосс (loss, функция потерь)** сравнивает его с правильным ответом и возвращает **одно число**: насколько модель ошибается. Обучение — это просто «сделать это число меньше»: [backprop](../backprop/) считает градиент лосса, а [оптимизатор](../optimizers/) сдвигает веса против него.
+
+    Значит, именно лосс определяет, что для модели значит «хорошо». Две семьи покрывают большую часть практики:
+
+    - **Регрессия** (предсказать число): меряем размер ошибки. MSE возводит её в квадрат, MAE берёт модуль, Huber — что-то среднее.
+    - **Классификация** (предсказать класс): модель выдаёт вероятность для каждого класса. **Cross-entropy (перекрёстная энтропия)** — это $-\log$ вероятности, которую модель дала правильному классу. Уверена и права — почти 0. Уверена и ошиблась — очень много.
+
+    **Лосс — это не метрика.** Лосс — то, что вы **оптимизируете**: он должен быть гладким, чтобы существовали градиенты. [Метрика](../metrics/) — то, что вы **показываете в отчёте**: accuracy, F1, IoU, выручка. Обычно они двигаются вместе, но не всегда. Модель может уменьшить cross-entropy и не изменить accuracy — или наоборот.
+
+    Пример из жизни: учитель ставит за экзамен «сдал / не сдал» (метрика), но в течение семестра даёт подробные баллы за каждый ответ (лосс). Баллы подсказывают ученику, куда расти; одно «сдал / не сдал» — нет.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.body:
+  en: |
+    Switch between two views. *Classification*: losses as a function of the probability the model gives to the true class. *Regression*: losses as a function of the error. Watch where each curve is steep: that is where the gradient is large and the model learns fast.
+  ru: |
+    Переключайтесь между двумя видами. *Классификация*: лоссы в зависимости от вероятности, которую модель дала правильному классу. *Регрессия*: лоссы в зависимости от ошибки. Смотрите, где кривая крутая: там градиент большой и модель учится быстро.
+
+h.math: { en: "The math", ru: "Математика" }
+math.body:
+  en: |
+    Notation: $y$ is the true answer, $\hat y$ the prediction, $r = \hat y - y$ the error (residual). All losses below are for one example; in training you average them over the batch.
+
+    **Regression losses.**
+
+    <div class="table-wrap">
+
+    | Loss | Formula | Gradient w.r.t. $\hat y$ | Behaviour |
+    |---|---|---|---|
+    | MSE (L2) | $r^2$ | $2r$ | big errors dominate; sensitive to outliers |
+    | MAE (L1) | $\lvert r \rvert$ | $\operatorname{sign}(r)$ | every error pulls with the same force; robust |
+    | Huber | $\tfrac12 r^2$ if $\lvert r\rvert \le \delta$, else $\delta(\lvert r\rvert - \tfrac12\delta)$ | $r$, clipped to $[-\delta, \delta]$ | MSE near zero, MAE far away |
+
+    </div>
+
+    In words: Huber behaves like MSE for small errors (smooth, gradient shrinks near the target) and like MAE for big ones (an outlier cannot pull harder than $\delta$). $\delta$ is the error size where it switches.
+
+    **Binary cross-entropy (BCE).** The model outputs a logit $z$ (any real number). The sigmoid turns it into a probability $p = \sigma(z) = 1/(1 + e^{-z})$. With the label $y \in \{0, 1\}$:
+
+    $$
+    L_\text{BCE} = -\big[\,y \log p + (1 - y)\log(1 - p)\,\big]
+    $$
+
+    Only one of the two terms is active: for $y = 1$ the loss is $-\log p$, for $y = 0$ it is $-\log(1 - p)$.
+
+    **Softmax cross-entropy** for $K$ classes. The model outputs logits $z_1, \dots, z_K$. Softmax turns them into probabilities $p_k = e^{z_k} / \sum_j e^{z_j}$. If the true class is $y$:
+
+    $$
+    L_\text{CE} = -\log p_y = -z_y + \log \sum_{j=1}^{K} e^{z_j}
+    $$
+
+    The second form is the one you compute: the true-class logit, against the **log-sum-exp** of all logits. You never need $p$ itself.
+
+    **The gradient is beautiful.** For softmax-CE with respect to the logits:
+
+    $$
+    \frac{\partial L_\text{CE}}{\partial z_k} = p_k - \mathbb{1}[k = y]
+    $$
+
+    In words: predicted probabilities minus the one-hot target. The true class gets $p_y - 1$ (negative, so its logit goes up). Every other class gets $p_k$ (positive, so its logit goes down). The error signal is simply "how far off was each probability". BCE with a sigmoid has the same form: $\partial L/\partial z = p - y$.
+
+    **Why cross-entropy and not MSE for classification.** Put MSE on top of a sigmoid: $L = (\sigma(z) - y)^2$. Its gradient is $2(p - y)\,p(1-p)$. When the model is **confidently wrong** ($y = 1$, $p \approx 0$), the factor $p(1 - p)$ is almost zero, so the gradient is tiny exactly when the model most needs to learn. With cross-entropy the $p(1-p)$ factor cancels and the gradient stays $p - y \approx -1$. (Numbers in the example below.)
+
+    **Where these losses come from: maximum likelihood.** Each common loss is the negative log-likelihood of some noise model. Minimising the loss = finding the most likely parameters.
+
+    - **MSE** ↔ the target is the prediction plus **Gaussian** noise. The best constant prediction is the **mean**.
+    - **MAE** ↔ **Laplace** noise (heavier tails). The best constant prediction is the **median**, which is why MAE shrugs off outliers.
+    - **Cross-entropy** ↔ the label is drawn from a **categorical** distribution with probabilities $p$. CE is exactly its negative log-likelihood.
+
+    This is useful in interviews: "which loss?" often becomes "what does the noise in my targets look like?"
+  ru: |
+    Обозначения: $y$ — правильный ответ, $\hat y$ — предсказание, $r = \hat y - y$ — ошибка (residual). Все лоссы ниже — для одного примера; при обучении их усредняют по батчу.
+
+    **Лоссы для регрессии.**
+
+    <div class="table-wrap">
+
+    | Лосс | Формула | Градиент по $\hat y$ | Поведение |
+    |---|---|---|---|
+    | MSE (L2) | $r^2$ | $2r$ | большие ошибки доминируют; чувствителен к выбросам |
+    | MAE (L1) | $\lvert r \rvert$ | $\operatorname{sign}(r)$ | каждая ошибка тянет с одной силой; устойчив |
+    | Huber | $\tfrac12 r^2$, если $\lvert r\rvert \le \delta$, иначе $\delta(\lvert r\rvert - \tfrac12\delta)$ | $r$, обрезанный до $[-\delta, \delta]$ | рядом с нулём как MSE, далеко — как MAE |
+
+    </div>
+
+    Словами: Huber ведёт себя как MSE на маленьких ошибках (гладкий, градиент уменьшается у цели) и как MAE на больших (выброс не может тянуть сильнее, чем $\delta$). $\delta$ — размер ошибки, на котором происходит переключение.
+
+    **Бинарная cross-entropy (BCE).** Модель выдаёт логит (logit) $z$ — любое вещественное число. Сигмоида превращает его в вероятность $p = \sigma(z) = 1/(1 + e^{-z})$. С меткой $y \in \{0, 1\}$:
+
+    $$
+    L_\text{BCE} = -\big[\,y \log p + (1 - y)\log(1 - p)\,\big]
+    $$
+
+    Работает только одно из двух слагаемых: при $y = 1$ лосс равен $-\log p$, при $y = 0$ — $-\log(1 - p)$.
+
+    **Softmax cross-entropy** для $K$ классов. Модель выдаёт логиты $z_1, \dots, z_K$. Softmax превращает их в вероятности $p_k = e^{z_k} / \sum_j e^{z_j}$. Если правильный класс — $y$:
+
+    $$
+    L_\text{CE} = -\log p_y = -z_y + \log \sum_{j=1}^{K} e^{z_j}
+    $$
+
+    На практике считают именно вторую форму: логит правильного класса против **log-sum-exp** всех логитов. Сами вероятности $p$ при этом не нужны.
+
+    **Градиент получается очень простым.** Для softmax-CE по логитам:
+
+    $$
+    \frac{\partial L_\text{CE}}{\partial z_k} = p_k - \mathbb{1}[k = y]
+    $$
+
+    Словами: предсказанные вероятности минус one-hot вектор правильного ответа. Правильный класс получает $p_y - 1$ (отрицательное число, значит его логит растёт). Каждый другой класс получает $p_k$ (положительное, значит его логит падает). Сигнал ошибки — просто «насколько промахнулась каждая вероятность». У BCE с сигмоидой та же форма: $\partial L/\partial z = p - y$.
+
+    **Почему для классификации cross-entropy, а не MSE.** Поставим MSE поверх сигмоиды: $L = (\sigma(z) - y)^2$. Градиент равен $2(p - y)\,p(1-p)$. Когда модель **уверенно ошибается** ($y = 1$, $p \approx 0$), множитель $p(1 - p)$ почти ноль — градиент крошечный ровно тогда, когда модели больше всего нужно учиться. В cross-entropy множитель $p(1-p)$ сокращается, и градиент остаётся $p - y \approx -1$. (Числа — в примере ниже.)
+
+    **Откуда берутся эти лоссы: метод максимального правдоподобия (MLE).** Каждый популярный лосс — это отрицательный логарифм правдоподобия (negative log-likelihood) для какой-то модели шума. Минимизировать лосс = искать самые правдоподобные параметры.
+
+    - **MSE** ↔ цель равна предсказанию плюс **гауссов** шум. Лучшее константное предсказание — **среднее**.
+    - **MAE** ↔ шум **Лапласа** (тяжелее хвосты). Лучшее константное предсказание — **медиана**, поэтому MAE почти не замечает выбросов.
+    - **Cross-entropy** ↔ метка выбирается из **категориального** распределения с вероятностями $p$. CE — ровно его отрицательное лог-правдоподобие.
+
+    Это полезно на собеседовании: вопрос «какой лосс?» часто превращается в «как выглядит шум в моих целях?»
+
+h.example: { en: "A worked example you can do by hand", ru: "Пример, который можно посчитать вручную" }
+example.body:
+  en: |
+    All logs are natural (base $e$), as in PyTorch and NumPy. The loss is then measured in **nats**.
+
+    **Part 1: cross-entropy for a few probabilities of the true class.**
+
+    - $p_y = 0.9$: $L = -\ln 0.9 \approx 0.105$. Right and confident: small loss.
+    - $p_y = 0.5$: $L = -\ln 0.5 \approx 0.693$. A coin flip.
+    - $p_y = 0.1$: $L = -\ln 0.1 \approx 2.303$. Wrong and confident: about 22× the loss at 0.9.
+    - $p_y \to 0$: $L \to \infty$. One very confident mistake can dominate a whole batch.
+
+    Sanity check worth remembering: a model that guesses uniformly over $K$ classes has $L = \ln K$. For $K = 10$ that is $\ln 10 \approx 2.303$. If your first training step shows a loss far above $\ln K$, the initialisation is too confident.
+
+    **Part 2: softmax-CE from logits.** Logits $z = (2.0,\ 1.0,\ 0.1)$, true class is the first one.
+
+    - Exponents: $e^{2} \approx 7.389$, $e^{1} \approx 2.718$, $e^{0.1} \approx 1.105$. Sum $\approx 11.212$.
+    - Probabilities: $p \approx (0.659,\ 0.242,\ 0.099)$.
+    - Loss: $-\ln 0.659 \approx 0.417$. The same through log-sum-exp: $-2.0 + \ln 11.212 \approx -2.0 + 2.417 = 0.417$. ✓
+    - Gradient on the logits, $p - \text{onehot}$: $(0.659 - 1,\ 0.242,\ 0.099) = (-0.341,\ 0.242,\ 0.099)$. The entries sum to 0: softmax only cares about differences between logits.
+
+    **Part 3: MSE vs CE when confidently wrong.** True label $y = 1$, logit $z = -5$, so $p = \sigma(-5) \approx 0.0067$.
+
+    - MSE on the sigmoid: gradient $2(p - 1)\,p(1 - p) \approx 2 \cdot (-0.993) \cdot 0.0067 \cdot 0.993 \approx -0.013$.
+    - BCE: gradient $p - 1 \approx -0.993$.
+    - CE pushes about **75× harder**, exactly in the case where the model is most wrong.
+  ru: |
+    Все логарифмы натуральные (по основанию $e$), как в PyTorch и NumPy. Лосс тогда измеряется в **натах (nats)**.
+
+    **Часть 1: cross-entropy для нескольких вероятностей правильного класса.**
+
+    - $p_y = 0.9$: $L = -\ln 0.9 \approx 0.105$. Права и уверена — маленький лосс.
+    - $p_y = 0.5$: $L = -\ln 0.5 \approx 0.693$. Подбрасывание монетки.
+    - $p_y = 0.1$: $L = -\ln 0.1 \approx 2.303$. Ошиблась и уверена — примерно в 22 раза больше, чем при 0.9.
+    - $p_y \to 0$: $L \to \infty$. Одна очень уверенная ошибка может перевесить весь батч.
+
+    Полезная проверка: модель, которая угадывает равномерно из $K$ классов, имеет $L = \ln K$. Для $K = 10$ это $\ln 10 \approx 2.303$. Если на первом шаге обучения лосс намного выше $\ln K$, инициализация слишком уверенная.
+
+    **Часть 2: softmax-CE из логитов.** Логиты $z = (2.0,\ 1.0,\ 0.1)$, правильный — первый класс.
+
+    - Экспоненты: $e^{2} \approx 7.389$, $e^{1} \approx 2.718$, $e^{0.1} \approx 1.105$. Сумма $\approx 11.212$.
+    - Вероятности: $p \approx (0.659,\ 0.242,\ 0.099)$.
+    - Лосс: $-\ln 0.659 \approx 0.417$. То же через log-sum-exp: $-2.0 + \ln 11.212 \approx -2.0 + 2.417 = 0.417$. ✓
+    - Градиент по логитам, $p - \text{onehot}$: $(0.659 - 1,\ 0.242,\ 0.099) = (-0.341,\ 0.242,\ 0.099)$. Сумма компонент равна 0: softmax важны только разности логитов.
+
+    **Часть 3: MSE против CE при уверенной ошибке.** Правильная метка $y = 1$, логит $z = -5$, значит $p = \sigma(-5) \approx 0.0067$.
+
+    - MSE поверх сигмоиды: градиент $2(p - 1)\,p(1 - p) \approx 2 \cdot (-0.993) \cdot 0.0067 \cdot 0.993 \approx -0.013$.
+    - BCE: градиент $p - 1 \approx -0.993$.
+    - CE толкает примерно **в 75 раз сильнее** — ровно в том случае, когда модель ошибается сильнее всего.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    Numerically stable losses in NumPy. The trick is the same everywhere: never exponentiate a big number, never take the log of 0.
+
+    ```python
+    import numpy as np
+
+    def logsumexp(z, axis=-1):
+        m = z.max(axis=axis, keepdims=True)          # subtract the max: exp() never overflows
+        return (m + np.log(np.exp(z - m).sum(axis=axis, keepdims=True))).squeeze(axis)
+
+    def softmax_ce(logits, y):
+        """logits: (B, K), y: (B,) integer labels. Mean loss and grad w.r.t. logits."""
+        B = logits.shape[0]
+        lse = logsumexp(logits)                       # (B,)
+        loss = (lse - logits[np.arange(B), y]).mean() # -z_y + log sum exp z
+        p = np.exp(logits - lse[:, None])             # softmax, already stable
+        grad = p.copy()
+        grad[np.arange(B), y] -= 1                    # p - onehot
+        return loss, grad / B                         # / B because of the mean
+
+    def bce_with_logits(z, y):
+        """z: logits, y: 0/1 labels. Stable form of -[y log s(z) + (1-y) log(1 - s(z))]."""
+        return (np.maximum(z, 0) - z * y + np.log1p(np.exp(-np.abs(z)))).mean()
+    ```
+
+    The BCE line is the same formula rewritten so that `exp` only ever sees a non-positive number. With $z = 1000$ the naive `sigmoid` then `log` gives `log(0) = -inf`; this version returns a finite number.
+
+    In PyTorch, use the versions that take **logits**:
+
+    ```python
+    import torch.nn.functional as F
+
+    loss = F.cross_entropy(logits, labels)                      # multi-class: raw logits in, no softmax
+    loss = F.cross_entropy(logits, labels, label_smoothing=0.1) # with label smoothing
+    loss = F.binary_cross_entropy_with_logits(logits, targets)  # binary or multi-label: raw logits in
+    loss = F.huber_loss(pred, target, delta=1.0)                # regression with outliers
+    ```
+  ru: |
+    Численно устойчивые лоссы на NumPy. Приём везде один: никогда не берём экспоненту от большого числа и никогда не берём логарифм от 0.
+
+    ```python
+    import numpy as np
+
+    def logsumexp(z, axis=-1):
+        m = z.max(axis=axis, keepdims=True)          # вычитаем максимум: exp() не переполнится
+        return (m + np.log(np.exp(z - m).sum(axis=axis, keepdims=True))).squeeze(axis)
+
+    def softmax_ce(logits, y):
+        """logits: (B, K), y: (B,) целые метки. Средний лосс и градиент по логитам."""
+        B = logits.shape[0]
+        lse = logsumexp(logits)                       # (B,)
+        loss = (lse - logits[np.arange(B), y]).mean() # -z_y + log sum exp z
+        p = np.exp(logits - lse[:, None])             # softmax, уже устойчивый
+        grad = p.copy()
+        grad[np.arange(B), y] -= 1                    # p - onehot
+        return loss, grad / B                         # / B из-за усреднения
+
+    def bce_with_logits(z, y):
+        """z: логиты, y: метки 0/1. Устойчивая форма -[y log s(z) + (1-y) log(1 - s(z))]."""
+        return (np.maximum(z, 0) - z * y + np.log1p(np.exp(-np.abs(z)))).mean()
+    ```
+
+    Строка BCE — та же формула, переписанная так, чтобы `exp` видел только неположительные числа. При $z = 1000$ наивные `sigmoid`, а потом `log` дают `log(0) = -inf`; эта версия возвращает конечное число.
+
+    В PyTorch используйте версии, которые принимают **логиты**:
+
+    ```python
+    import torch.nn.functional as F
+
+    loss = F.cross_entropy(logits, labels)                      # многоклассовая: сырые логиты, без softmax
+    loss = F.cross_entropy(logits, labels, label_smoothing=0.1) # с label smoothing
+    loss = F.binary_cross_entropy_with_logits(logits, targets)  # бинарная или multi-label: сырые логиты
+    loss = F.huber_loss(pred, target, delta=1.0)                # регрессия с выбросами
+    ```
+
+h.practice: { en: "Choosing and fixing the loss in practice", ru: "Выбор и настройка лосса на практике" }
+
+smoothing.teaser: { en: "label smoothing, focal loss and class weights", ru: "label smoothing, focal loss и веса классов" }
+smoothing.body:
+  en: |
+    Why it matters: plain cross-entropy rewards the model for becoming ever more confident and treats every example the same. These three tweaks change that.
+
+    **Label smoothing.** Instead of the one-hot target, train on a softened one: put $1 - \varepsilon$ on the true class and spread $\varepsilon$ evenly over all $K$ classes:
+
+    $$
+    q_k = (1 - \varepsilon)\,\mathbb{1}[k = y] + \frac{\varepsilon}{K}
+    $$
+
+    With $K = 10$ and $\varepsilon = 0.1$: the true class gets $0.9 + 0.01 = 0.91$, every other class $0.01$. The model can no longer drive the loss to 0 by pushing logits to infinity, so it stays less over-confident and often generalises a little better. $\varepsilon = 0.1$ is the common default; it was popularised by Szegedy et al. (2016, Inception-v3). Side effect: the smallest possible loss is now the entropy of $q$, not 0 (about 0.50 nats in this example).
+
+    **Focal loss.** In dense object detection, almost all candidate boxes are easy background. Their many small losses add up and drown the few hard objects. Focal loss down-weights easy examples:
+
+    $$
+    \text{FL}(p_y) = -\alpha\,(1 - p_y)^{\gamma}\,\log p_y
+    $$
+
+    The factor $(1 - p_y)^\gamma$ is near 0 for well-classified examples and near 1 for hard ones. With $\gamma = 2$: at $p_y = 0.9$ the loss is multiplied by $0.1^2 = 0.01$ (100× smaller), at $p_y = 0.1$ only by $0.81$. RetinaNet (Lin et al., 2017) used $\gamma = 2$, $\alpha = 0.25$. $\gamma = 0$ gives back plain (weighted) cross-entropy.
+
+    **Class weights.** The simplest fix for imbalance: multiply each example's loss by a weight for its class, for example inversely proportional to the class frequency (`weight=` in `F.cross_entropy`, `pos_weight=` in BCE with logits). Alternatives: re-sampling the data, or moving the decision threshold after training. Check the effect on the metric you care about (recall on the rare class, PR-AUC), not on the loss.
+  ru: |
+    Почему это важно: обычная cross-entropy поощряет модель становиться всё увереннее и считает все примеры одинаково важными. Эти три приёма это меняют.
+
+    **Label smoothing (сглаживание меток).** Вместо one-hot цели учим на смягчённой: правильному классу даём $1 - \varepsilon$, а $\varepsilon$ поровну размазываем по всем $K$ классам:
+
+    $$
+    q_k = (1 - \varepsilon)\,\mathbb{1}[k = y] + \frac{\varepsilon}{K}
+    $$
+
+    При $K = 10$ и $\varepsilon = 0.1$: правильный класс получает $0.9 + 0.01 = 0.91$, каждый другой — $0.01$. Модель больше не может свести лосс к 0, раздувая логиты до бесконечности, поэтому она меньше переуверена и часто чуть лучше обобщает. $\varepsilon = 0.1$ — обычное значение; приём популяризировали Szegedy et al. (2016, Inception-v3). Побочный эффект: минимально возможный лосс теперь равен энтропии $q$, а не 0 (в этом примере около 0.50 ната).
+
+    **Focal loss.** В плотной детекции объектов (dense detection) почти все кандидаты-боксы — лёгкий фон. Их многочисленные маленькие лоссы складываются и заглушают немногие трудные объекты. Focal loss уменьшает вес лёгких примеров:
+
+    $$
+    \text{FL}(p_y) = -\alpha\,(1 - p_y)^{\gamma}\,\log p_y
+    $$
+
+    Множитель $(1 - p_y)^\gamma$ почти 0 для хорошо распознанных примеров и почти 1 для трудных. При $\gamma = 2$: при $p_y = 0.9$ лосс умножается на $0.1^2 = 0.01$ (в 100 раз меньше), при $p_y = 0.1$ — всего на $0.81$. В RetinaNet (Lin et al., 2017) брали $\gamma = 2$, $\alpha = 0.25$. При $\gamma = 0$ получается обычная (взвешенная) cross-entropy.
+
+    **Веса классов (class weights).** Самое простое средство от дисбаланса: умножить лосс каждого примера на вес его класса, например обратно пропорциональный частоте класса (`weight=` в `F.cross_entropy`, `pos_weight=` в BCE with logits). Альтернативы: пересэмплировать данные или сдвинуть порог решения после обучения. Проверяйте эффект по нужной метрике (recall на редком классе, PR-AUC), а не по лоссу.
+
+stability.teaser: { en: "numerical traps, multi-label, outliers and quantile loss", ru: "численные ловушки, multi-label, выбросы и quantile loss" }
+stability.body:
+  en: |
+    Why it matters: a wrong loss setup rarely crashes. It trains quietly to a worse model, or turns into NaN after hours.
+
+    **Numerical stability.**
+
+    - $\log(0) = -\infty$. If you compute `log(softmax(z))` in two steps, a probability that rounds to 0 gives `inf`, then `NaN` gradients. Use log-softmax / log-sum-exp in one step.
+    - `exp(z)` overflows for large logits (in float32 above roughly 88). Subtract the max logit first; softmax does not change.
+    - In PyTorch, `F.cross_entropy` and `BCEWithLogitsLoss` take **raw logits** and do the stable maths inside. Feeding them probabilities (after softmax or sigmoid) is a bug: the model still trains, just worse.
+    - Clamping probabilities like `p.clamp(1e-7, 1 - 1e-7)` is a patch. Working in logits is the real fix.
+
+    **Multi-label ≠ multi-class.** If one image can be "dog" **and** "outdoor" at the same time, use an independent sigmoid per class + BCE. Softmax forces the probabilities to sum to 1, so the classes compete, which is wrong when several can be true.
+
+    **Regression with outliers.** MSE squares the error, so one bad label 10× off pulls 100× harder than a normal one. Use Huber (pick $\delta$ around the size of a "normal" error) or MAE. Remember MAE predicts the median and has a constant-size gradient, so it can be slower to settle near the optimum.
+
+    **Quantile (pinball) loss: predicting intervals.** To predict the $\tau$-quantile instead of the mean, with $r = y - \hat y$:
+
+    $$
+    L_\tau(r) = \max\big(\tau\,r,\ (\tau - 1)\,r\big)
+    $$
+
+    For $\tau = 0.9$, predicting too low costs $0.9$ per unit and too high only $0.1$, so the model learns to sit above about 90% of targets. Train heads for $\tau = 0.1$ and $\tau = 0.9$ and you get an 80% prediction interval. $\tau = 0.5$ is MAE up to a factor of 2.
+  ru: |
+    Почему это важно: неправильно настроенный лосс редко падает с ошибкой. Он тихо учит модель хуже или через несколько часов превращается в NaN.
+
+    **Численная устойчивость.**
+
+    - $\log(0) = -\infty$. Если считать `log(softmax(z))` в два шага, вероятность, округлившаяся до 0, даёт `inf`, а потом `NaN` в градиентах. Используйте log-softmax / log-sum-exp за один шаг.
+    - `exp(z)` переполняется на больших логитах (во float32 — примерно выше 88). Сначала вычтите максимальный логит; softmax от этого не меняется.
+    - В PyTorch `F.cross_entropy` и `BCEWithLogitsLoss` принимают **сырые логиты** и сами делают устойчивую математику. Подавать им вероятности (после softmax или sigmoid) — ошибка: модель всё равно учится, просто хуже.
+    - Обрезать вероятности вроде `p.clamp(1e-7, 1 - 1e-7)` — заплатка. Настоящее решение — работать с логитами.
+
+    **Multi-label ≠ multi-class.** Если на картинке одновременно может быть «собака» **и** «улица», используйте отдельную сигмоиду на каждый класс + BCE. Softmax заставляет вероятности давать в сумме 1, и классы конкурируют — это неверно, когда правдой может быть несколько сразу.
+
+    **Регрессия с выбросами (outliers).** MSE возводит ошибку в квадрат, поэтому одна плохая метка, ошибочная в 10 раз, тянет в 100 раз сильнее обычной. Используйте Huber (берите $\delta$ порядка «нормальной» ошибки) или MAE. Помните: MAE предсказывает медиану, а его градиент постоянной величины, поэтому он может дольше успокаиваться у оптимума.
+
+    **Quantile (pinball) loss: предсказание интервалов.** Чтобы предсказывать $\tau$-квантиль, а не среднее, при $r = y - \hat y$:
+
+    $$
+    L_\tau(r) = \max\big(\tau\,r,\ (\tau - 1)\,r\big)
+    $$
+
+    При $\tau = 0.9$ недооценка стоит $0.9$ за единицу, а переоценка — только $0.1$, и модель учится держаться выше примерно 90% целей. Обучите головы для $\tau = 0.1$ и $\tau = 0.9$ — получите 80% интервал предсказания. $\tau = 0.5$ — это MAE с точностью до множителя 2.
+
+h.beyond: { en: "Beyond one label per example", ru: "Когда одной метки на пример мало" }
+
+contrastive.teaser: { en: "contrastive and ranking losses, and how the loss ties to the product metric", ru: "contrastive- и ranking-лоссы и связь лосса с продуктовой метрикой" }
+contrastive.body:
+  en: |
+    Why it matters: retrieval, embeddings, recommendation and CLIP-style models are not trained with "one correct class". They learn from **comparisons**.
+
+    **InfoNCE (contrastive loss).** Take a query $q$ (an image embedding), one positive $k^+$ (its caption) and many negatives $k_j$ (other captions in the batch). Score each pair with a similarity $s$ (usually cosine) and apply softmax cross-entropy where the "correct class" is the positive:
+
+    $$
+    L = -\log \frac{e^{s(q, k^+)/T}}{\sum_j e^{s(q, k_j)/T}}
+    $$
+
+    It is exactly the cross-entropy from above, over one positive and $N - 1$ negatives. The **temperature** $T$ sets how sharp the softmax is: a small $T$ focuses on the hardest negatives, a large $T$ treats them more evenly. More negatives (bigger batch) usually means a harder, more useful task. CLIP-style training applies it in both directions, image→text and text→image.
+
+    **Triplet / margin loss.** For an anchor $a$, a positive $p$ and a negative $n$, with distance $d$ and margin $m$:
+
+    $$
+    L = \max\big(0,\ d(a, p) - d(a, n) + m\big)
+    $$
+
+    In words: the positive must be closer than the negative by at least $m$; once it is, the loss is 0 and the triplet stops teaching. Hence the need to mine hard negatives.
+
+    **Pairwise ranking.** For a relevant item $i$ and a less relevant item $j$, push score $s_i$ above $s_j$, e.g. with $-\log \sigma(s_i - s_j)$. The model learns an **order**, not an absolute value, which is what ranking metrics (NDCG, recall@k) measure.
+
+    **Tie the loss to the product metric.** Ask what the product actually rewards and pick the loss whose optimum matches it:
+
+    - The product shows a top-10 list → a ranking or contrastive loss, not per-item MSE on ratings.
+    - The product needs calibrated probabilities (pricing, risk, thresholds set by the business) → cross-entropy, no focal loss, check calibration.
+    - Missing a rare positive costs far more than a false alarm → class weights or a different threshold, chosen on the business cost.
+    - Then verify offline (metric, not loss) and online (A/B). A lower loss that does not move the product metric is not progress.
+  ru: |
+    Почему это важно: поиск, эмбеддинги, рекомендации и модели в стиле CLIP учатся не на «одном правильном классе». Они учатся на **сравнениях**.
+
+    **InfoNCE (contrastive loss).** Возьмём запрос $q$ (эмбеддинг картинки), один позитив $k^+$ (её подпись) и много негативов $k_j$ (другие подписи в батче). Оценим каждую пару сходством $s$ (обычно косинусным) и применим softmax cross-entropy, где «правильный класс» — позитив:
+
+    $$
+    L = -\log \frac{e^{s(q, k^+)/T}}{\sum_j e^{s(q, k_j)/T}}
+    $$
+
+    Это ровно та же cross-entropy, что выше, — по одному позитиву и $N - 1$ негативам. **Температура (temperature)** $T$ задаёт, насколько острый softmax: маленькое $T$ фокусируется на самых трудных негативах, большое — относится к ним ровнее. Больше негативов (больше батч) — обычно задача труднее и полезнее. Обучение в стиле CLIP применяет лосс в обе стороны: картинка→текст и текст→картинка.
+
+    **Triplet / margin loss.** Для якоря (anchor) $a$, позитива $p$ и негатива $n$, с расстоянием $d$ и зазором (margin) $m$:
+
+    $$
+    L = \max\big(0,\ d(a, p) - d(a, n) + m\big)
+    $$
+
+    Словами: позитив должен быть ближе негатива хотя бы на $m$; как только это так, лосс равен 0 и тройка больше ничему не учит. Поэтому нужно искать трудные негативы (hard negative mining).
+
+    **Попарное ранжирование (pairwise ranking).** Для релевантного объекта $i$ и менее релевантного $j$ толкаем оценку $s_i$ выше $s_j$, например через $-\log \sigma(s_i - s_j)$. Модель учит **порядок**, а не абсолютное значение — именно его меряют метрики ранжирования (NDCG, recall@k).
+
+    **Свяжите лосс с продуктовой метрикой.** Спросите, что на самом деле вознаграждает продукт, и выберите лосс, чей оптимум с этим совпадает:
+
+    - Продукт показывает топ-10 → ranking- или contrastive-лосс, а не MSE по рейтингам каждого объекта.
+    - Продукту нужны калиброванные вероятности (цены, риски, пороги задаёт бизнес) → cross-entropy, без focal loss, проверяйте калибровку.
+    - Пропуск редкого позитива стоит намного дороже ложной тревоги → веса классов или другой порог, выбранный по бизнес-стоимости.
+    - Потом проверяйте офлайн (по метрике, не по лоссу) и онлайн (A/B-тест). Меньший лосс, который не двигает продуктовую метрику, — не прогресс.
+
+multitask.teaser: { en: "multi-task loss weighting and losses you cannot differentiate", ru: "веса в multi-task лоссе и лоссы, которые нельзя продифференцировать" }
+multitask.body:
+  en: |
+    Why it matters: real systems optimise several things at once, and the thing you really want is often not differentiable.
+
+    **Multi-task weighting.** A detector has a classification loss and a box regression loss; a multi-head model has one loss per task. The total is $L = \sum_i w_i L_i$. The losses have different scales (cross-entropy around 1, a box loss in pixels could be in the hundreds), so with equal weights one task silently takes over.
+
+    - **Fixed weights** tuned on validation: simple and the common default. Normalise the losses to similar scales first.
+    - **Learned weights**: one known method (Kendall et al., 2018) learns a weight per task from that task's uncertainty, so noisier tasks get less weight.
+    - Watch each task's metric separately. A falling total loss can hide one task getting worse.
+
+    **When the loss you want is not differentiable.** Accuracy, IoU, F1 and "the user liked the answer" have zero or undefined gradients almost everywhere. You optimise a smooth **surrogate** and report the real metric:
+
+    <div class="table-wrap">
+
+    | What you want | What you train on |
+    |---|---|
+    | accuracy | cross-entropy |
+    | IoU in segmentation | soft IoU / Dice loss on probabilities, often plus CE |
+    | IoU of boxes | IoU-based box losses (1 − IoU and variants) next to L1 |
+    | ranking quality (NDCG) | pairwise or listwise ranking losses |
+    | human preference | a reward model + RL, or a preference loss (see [fine-tuning](../../llm/fine-tuning/)) |
+
+    </div>
+
+    A Lead-level answer names the gap: the surrogate and the metric can disagree, so you pick checkpoints and hyperparameters by the **metric** on validation, not by the training loss.
+  ru: |
+    Почему это важно: реальные системы оптимизируют сразу несколько вещей, а то, что вы на самом деле хотите, часто не дифференцируемо.
+
+    **Веса в multi-task лоссе.** У детектора есть лосс классификации и лосс регрессии боксов; у модели с несколькими головами — свой лосс на каждую задачу. Итог: $L = \sum_i w_i L_i$. Масштабы лоссов разные (cross-entropy порядка 1, лосс бокса в пикселях может быть в сотнях), поэтому при равных весах одна задача тихо забирает всё.
+
+    - **Фиксированные веса**, подобранные на валидации: просто, и это обычный вариант по умолчанию. Сначала приведите лоссы к похожим масштабам.
+    - **Обучаемые веса**: один известный метод (Kendall et al., 2018) учит вес каждой задачи по её неопределённости (uncertainty), и более шумные задачи получают меньший вес.
+    - Смотрите метрику каждой задачи отдельно. Падающий общий лосс может скрывать, что одна задача стала хуже.
+
+    **Когда нужный лосс не дифференцируем.** У accuracy, IoU, F1 и «пользователю понравился ответ» градиент почти везде нулевой или не определён. Вы оптимизируете гладкую **замену (surrogate)**, а в отчёт пишете настоящую метрику:
+
+    <div class="table-wrap">
+
+    | Что хотим | На чём учим |
+    |---|---|
+    | accuracy | cross-entropy |
+    | IoU в сегментации | soft IoU / Dice loss по вероятностям, часто плюс CE |
+    | IoU боксов | лоссы на основе IoU (1 − IoU и варианты) вместе с L1 |
+    | качество ранжирования (NDCG) | попарные или списочные (listwise) ranking-лоссы |
+    | предпочтения людей | reward-модель + RL или preference-лосс (см. [fine-tuning](../../llm/fine-tuning/)) |
+
+    </div>
+
+    Ответ уровня Lead называет этот разрыв: замена и метрика могут расходиться, поэтому чекпойнты и гиперпараметры выбирают по **метрике** на валидации, а не по лоссу на обучении.
+
+h.traps: { en: "Common traps", ru: "Частые ошибки" }
+traps.list:
+  en: |
+    - Applying softmax before `nn.CrossEntropyLoss`. It expects raw logits and applies log-softmax itself; a double softmax squashes the gradients and the model trains worse without any error.
+    - Softmax for multi-label. When several labels can be true at once, use a sigmoid per class + BCE.
+    - MSE for classification. With a sigmoid on top, the gradient almost vanishes when the model is confidently wrong. Use cross-entropy.
+    - Ignoring class imbalance. 99% accuracy on 1% positives can mean "always predict negative". Use class weights, focal loss or re-sampling, and judge by recall / PR-AUC.
+    - "Lower loss means a better model." The loss is not the metric: pick checkpoints by the validation metric you report.
+    - Comparing loss values across label-smoothing settings. With $\varepsilon > 0$ the loss can never reach 0, so its numbers are not comparable with a run without smoothing.
+    - Mixing up log bases. PyTorch reports cross-entropy in nats (natural log); papers sometimes use bits (log base 2). 1 nat ≈ 1.44 bits.
+  ru: |
+    - Применять softmax перед `nn.CrossEntropyLoss`. Он ждёт сырые логиты и сам делает log-softmax; двойной softmax сплющивает градиенты, и модель учится хуже без всякой ошибки.
+    - Softmax для multi-label. Если одновременно может быть верно несколько меток, нужна сигмоида на каждый класс + BCE.
+    - MSE для классификации. С сигмоидой сверху градиент почти исчезает, когда модель уверенно ошибается. Используйте cross-entropy.
+    - Игнорировать дисбаланс классов. 99% accuracy при 1% позитивов может значить «всегда отвечай „нет“». Используйте веса классов, focal loss или пересэмплирование и смотрите на recall / PR-AUC.
+    - «Меньше лосс — лучше модель». Лосс — не метрика: выбирайте чекпойнт по метрике на валидации, которую вы показываете.
+    - Сравнивать лоссы при разном label smoothing. При $\varepsilon > 0$ лосс никогда не дойдёт до 0, поэтому его числа нельзя сравнивать с запуском без сглаживания.
+    - Путать основания логарифма. PyTorch выдаёт cross-entropy в натах (натуральный логарифм); в статьях иногда используют биты (логарифм по основанию 2). 1 нат ≈ 1.44 бита.
