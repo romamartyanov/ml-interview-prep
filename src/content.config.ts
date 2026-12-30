@@ -63,6 +63,8 @@ export const VIZ = [
   "EarlySignal",
   "LossDoctor",
   "HealthMonitor",
+  "ParallelismPlanner",
+  "PipelineSchedule",
 ] as const;
 
 export type Block =
