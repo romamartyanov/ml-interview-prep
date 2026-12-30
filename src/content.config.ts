@@ -55,6 +55,8 @@ export const VIZ = [
   "DetrMatching",
   "BiasVariance",
   "DecisionBoundary",
+  "TreeExplorer",
+  "BoostingStepper",
 ] as const;
 
 export type Block =

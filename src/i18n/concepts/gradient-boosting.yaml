@@ -1,0 +1,1095 @@
+# Text of the trees and gradient boosting concept page. Page structure: src/content/concepts/core/gradient-boosting.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Trees and gradient boosting", ru: "Деревья и градиентный бустинг" }
+summary:
+  en: "Decision trees, random forests and gradient boosting: split criteria with worked numbers, why averaging deep trees lowers variance, boosting as gradient descent over functions, what XGBoost, LightGBM and CatBoost each added, feature importance, tuning, and when a boosted-tree model is the right production choice."
+  ru: "Деревья решений, случайный лес и градиентный бустинг: критерии разбиения с посчитанными примерами, почему усреднение глубоких деревьев снижает variance, бустинг как градиентный спуск по функциям, что добавили XGBoost, LightGBM и CatBoost, важность признаков, настройка и когда модель на бустинге — правильный выбор для прода."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    A **decision tree** predicts by asking a short chain of yes/no questions about the features: "is income ≤ 40,000?", then "is age ≤ 30?". Each answer sends the example left or right. At the end of the path, a **leaf** holds the prediction: a class or a number. Training picks the questions from the data, one at a time, choosing each time the question that best separates the labels.
+
+    One deep tree is a poor model. It memorises the training data, so a small change in the data gives a very different tree (high variance, see [classic ML](../classic-ml/)). There are two standard ways to combine many trees into a strong model:
+
+    - **Random forest** (bagging): train hundreds of deep trees, each on a random resample of the data and with random features at each split, then **average** them. Averaging cancels much of each tree's noise. The trees are independent, so they can be trained in parallel.
+    - **Gradient boosting:** train small trees **one after another**. Each new tree fixes the errors that the trees so far still make. The sum of many weak trees becomes a strong model. Each step is a gradient step on the loss, which is where the name comes from.
+
+    Everyday example: estimating the price of a flat. A forest is like asking 500 estate agents independently and averaging their guesses. Boosting is like one agent who makes a rough guess, then looks at where they were most wrong and adds a correction, again and again.
+
+    Gradient-boosted trees (XGBoost, LightGBM, CatBoost) are the usual strongest model for **tabular data**: rows and columns of mixed numbers and categories, as in fraud detection, credit scoring, pricing or ranking. That is why they come up in almost every ML interview, even for LLM and computer-vision roles.
+  ru: |
+    **Дерево решений (decision tree)** предсказывает, задавая короткую цепочку вопросов «да/нет» о признаках: «доход ≤ 40 000?», затем «возраст ≤ 30?». Каждый ответ отправляет пример налево или направо. В конце пути **лист (leaf)** хранит предсказание: класс или число. Обучение выбирает вопросы по данным, по одному, каждый раз беря тот вопрос, который лучше всего разделяет метки.
+
+    Одно глубокое дерево — плохая модель. Оно запоминает обучающие данные, и небольшое изменение данных даёт совсем другое дерево (большая variance, см. [классический ML](../classic-ml/)). Есть два стандартных способа собрать из многих деревьев сильную модель:
+
+    - **Случайный лес (random forest, bagging):** обучить сотни глубоких деревьев, каждое на случайной перевыборке данных и со случайными признаками в каждом разбиении, а потом **усреднить** их. Усреднение гасит большую часть шума каждого дерева. Деревья независимы, поэтому их можно обучать параллельно.
+    - **Градиентный бустинг (gradient boosting):** обучать маленькие деревья **одно за другим**. Каждое новое дерево исправляет ошибки, которые ещё делают предыдущие. Сумма многих слабых деревьев становится сильной моделью. Каждый шаг — это шаг градиента по лоссу, отсюда и название.
+
+    Пример из жизни: оценить цену квартиры. Лес — это спросить 500 риелторов независимо друг от друга и усреднить их оценки. Бустинг — это один риелтор, который делает грубую оценку, потом смотрит, где ошибся сильнее всего, и добавляет поправку, снова и снова.
+
+    Бустинг над деревьями (XGBoost, LightGBM, CatBoost) — обычно самая сильная модель для **табличных данных**: строки и столбцы из чисел и категорий вперемешку, как в антифроде, кредитном скоринге, ценообразовании или ранжировании. Поэтому эта тема всплывает почти на каждом ML-собеседовании, даже на позиции по LLM и компьютерному зрению.
+
+h.see: { en: "See it: how a tree grows", ru: "Посмотреть вживую: как растёт дерево" }
+see.body:
+  en: |
+    Step through the depth from 0 to 10. Watch three things: each new level cuts every leaf once more along one axis; the impurity numbers in the tree fall as the leaves get purer; and the test accuracy stops improving long before the training accuracy reaches 100%.
+  ru: |
+    Пройдите глубину от 0 до 10. Смотрите на три вещи: каждый новый уровень ещё раз режет каждый лист вдоль одной оси; числа impurity в дереве падают, когда листья становятся чище; а accuracy на тесте перестаёт расти задолго до того, как accuracy на обучении дойдёт до 100%.
+
+h.tree: { en: "Decision trees", ru: "Деревья решений" }
+tree.body:
+  en: |
+    **How a tree is built.** The standard algorithm is CART (Breiman et al., 1984). It builds binary trees greedily, from the root down:
+
+    1. For every feature $j$ and every threshold $t$, try the split "$x_j \le t$ goes left, the rest goes right".
+    2. Score each split by how much it lowers the **impurity**: how mixed the labels in a node are.
+    3. Take the best split, send the rows to the two children, and repeat in each child.
+    4. Stop when a node is pure, or a limit is reached (depth, number of rows in a leaf). The leaf predicts the majority class (or the class shares) for classification, and the mean of $y$ for regression.
+
+    **Impurity for classification.** Let $p_k$ be the share of class $k$ in a node.
+
+    $$
+    \text{Gini} = 1 - \sum_k p_k^2, \qquad \text{Entropy} = -\sum_k p_k \log_2 p_k
+    $$
+
+    In words: Gini is the chance that two labels drawn at random from the node (with replacement) differ. Entropy is how many bits you need on average to say the label. Both are 0 for a pure node and largest for a 50/50 node (Gini 0.5, entropy 1 bit for two classes).
+
+    The quality of a split is the **impurity decrease**: parent impurity minus the children's impurity, weighted by their sizes:
+
+    $$
+    \Delta = I(\text{parent}) - \frac{n_L}{n}\, I(L) - \frac{n_R}{n}\, I(R)
+    $$
+
+    With entropy, $\Delta$ is called **information gain** (ID3 and C4.5, the trees of Quinlan, use it; C4.5 divides it by the split's own entropy, the *gain ratio*, to avoid favouring splits into many small parts).
+
+    **A worked example.** A node has 10 rows: 5 of class 1, 5 of class 0. A split sends 5 rows left (4 of class 1, 1 of class 0) and 5 right (1 and 4).
+
+    - Parent: Gini $= 1 - 0.5^2 - 0.5^2 = 0.5$. Entropy $= 1$ bit.
+    - Each child: Gini $= 1 - 0.8^2 - 0.2^2 = 1 - 0.64 - 0.04 = 0.32$. Entropy $= -0.8\log_2 0.8 - 0.2\log_2 0.2 = 0.258 + 0.464 = 0.722$.
+    - Gini decrease $= 0.5 - (0.5 \cdot 0.32 + 0.5 \cdot 0.32) = 0.18$. Information gain $= 1 - 0.722 = 0.278$ bits.
+    - A weaker split into (3, 2) and (2, 3) gives child Gini $1 - 0.36 - 0.16 = 0.48$ and a decrease of only $0.02$.
+
+    Gini and entropy almost always choose the same splits. Gini is a little cheaper (no logarithm) and is scikit-learn's default.
+
+    **Impurity for regression** is the variance (mean squared error) of $y$ in the node. A split's gain is the drop in the **sum of squared errors** (SSE) around the node means. Example: six rows with $y = 1, 2, 3, 10, 11, 12$. The mean is 6.5, so the parent SSE is $2 \times (5.5^2 + 4.5^2 + 3.5^2) = 2 \times 62.75 = 125.5$. Split between 3 and 10: the left mean is 2 (SSE 2), the right mean is 11 (SSE 2). The gain is $125.5 - 4 = 121.5$: this one question explains 97% of the spread.
+
+    **Finding the threshold.** Only thresholds between consecutive distinct values matter, so use the midpoints. Sort the rows by the feature once, then sweep from left to right, keeping running counts (or running sums of $y$ and $y^2$ for regression). Each candidate then costs $O(1)$, so one feature costs $O(n \log n)$ for the sort plus $O(n)$ for the sweep. The search is **greedy**: each split is the best one now, not the best for the whole tree. Finding the best whole tree is NP-hard, so nobody does it.
+
+    **Why a deep tree overfits.** Without limits, a tree keeps splitting until every leaf is pure. With noisy labels, the last splits cut out single rows: the tree memorises the noise. Training accuracy reaches 100%, test accuracy falls (in the explorer above: 88.1% at depth 3, 80.7% at depth 8). A tiny change in the data can change the root split, and then everything below it changes too. A single deep tree has **low bias and high variance**. The usual limits:
+
+    - `max_depth`: the number of questions on any path;
+    - `min_samples_leaf` (or `min_child_weight` in boosting libraries): the fewest rows a leaf may have;
+    - `min_impurity_decrease` / `gamma`: do not split unless the gain is large enough;
+    - **cost-complexity pruning** (CART): grow a big tree, then cut back branches whose gain does not pay for the extra leaves, choosing the penalty $\alpha$ by cross-validation (`ccp_alpha` in scikit-learn).
+
+    **What trees need, and what they do not.**
+
+    - **No feature scaling.** A split only compares a feature with a threshold. Any monotonic transform (log, standardising, ranks) gives the same splits, just with different threshold values.
+    - **Mixed types are fine.** Numbers, counts and binary flags work as they are. Categories need one-hot or ordinal codes, or the native handling of the boosting libraries (see below).
+    - **Robust to outliers in the features**, because only the order of values matters. Outliers in the target still pull the leaf means (squared error), as in any regression.
+    - **Interactions for free.** A path "income ≤ 40k, then age ≤ 30" is an interaction of two features. A linear model needs you to add $x_1 x_2$ by hand.
+    - **Axis-aligned boundaries.** Each split is parallel to an axis, so a diagonal boundary becomes a staircase that needs many splits (try the explorer).
+    - **Piecewise-constant predictions.** A regression tree predicts one number per leaf. The prediction surface is a set of flat steps, not a smooth curve.
+    - **No extrapolation.** Beyond the range of the training data, the prediction stays at the value of the outermost leaf. A tree trained on prices up to 2023 predicts 2023 levels for 2026. If the target has a trend, model the trend separately (or predict differences or ratios) and let the tree fit what is left.
+  ru: |
+    **Как строится дерево.** Стандартный алгоритм — CART (Breiman et al., 1984). Он жадно строит бинарные деревья, от корня вниз:
+
+    1. Для каждого признака $j$ и каждого порога $t$ пробуем разбиение «$x_j \le t$ — налево, остальное — направо».
+    2. Оцениваем каждое разбиение по тому, насколько оно снижает **impurity** (неоднородность): насколько перемешаны метки в узле.
+    3. Берём лучшее разбиение, отправляем строки в два дочерних узла и повторяем в каждом.
+    4. Останавливаемся, когда узел чистый или достигнут предел (глубина, число строк в листе). Лист предсказывает самый частый класс (или доли классов) для классификации и среднее $y$ для регрессии.
+
+    **Impurity для классификации.** Пусть $p_k$ — доля класса $k$ в узле.
+
+    $$
+    \text{Gini} = 1 - \sum_k p_k^2, \qquad \text{Entropy} = -\sum_k p_k \log_2 p_k
+    $$
+
+    Словами: Gini — вероятность, что две метки, вытянутые из узла наугад (с возвращением), различаются. Энтропия — сколько бит в среднем нужно, чтобы назвать метку. Обе равны 0 для чистого узла и максимальны для узла 50/50 (Gini 0.5, энтропия 1 бит для двух классов).
+
+    Качество разбиения — это **уменьшение impurity**: impurity родителя минус impurity детей, взвешенная по их размерам:
+
+    $$
+    \Delta = I(\text{parent}) - \frac{n_L}{n}\, I(L) - \frac{n_R}{n}\, I(R)
+    $$
+
+    С энтропией $\Delta$ называют **приростом информации (information gain)**. Его используют ID3 и C4.5 — деревья Квинлана (Quinlan); C4.5 делит его на энтропию самого разбиения (*gain ratio*), чтобы не любить разбиения на много мелких частей.
+
+    **Пример.** В узле 10 строк: 5 класса 1 и 5 класса 0. Разбиение отправляет 5 строк налево (4 класса 1, 1 класса 0) и 5 направо (1 и 4).
+
+    - Родитель: Gini $= 1 - 0.5^2 - 0.5^2 = 0.5$. Энтропия $= 1$ бит.
+    - Каждый ребёнок: Gini $= 1 - 0.8^2 - 0.2^2 = 1 - 0.64 - 0.04 = 0.32$. Энтропия $= -0.8\log_2 0.8 - 0.2\log_2 0.2 = 0.258 + 0.464 = 0.722$.
+    - Уменьшение Gini $= 0.5 - (0.5 \cdot 0.32 + 0.5 \cdot 0.32) = 0.18$. Прирост информации $= 1 - 0.722 = 0.278$ бит.
+    - Разбиение похуже, на (3, 2) и (2, 3), даёт Gini детей $1 - 0.36 - 0.16 = 0.48$ и уменьшение всего $0.02$.
+
+    Gini и энтропия почти всегда выбирают одни и те же разбиения. Gini чуть дешевле (нет логарифма) и стоит по умолчанию в scikit-learn.
+
+    **Impurity для регрессии** — дисперсия (средний квадрат ошибки) $y$ в узле. Выигрыш разбиения — насколько падает **сумма квадратов ошибок** (SSE) вокруг средних в узлах. Пример: шесть строк с $y = 1, 2, 3, 10, 11, 12$. Среднее 6.5, значит, SSE родителя $= 2 \times (5.5^2 + 4.5^2 + 3.5^2) = 2 \times 62.75 = 125.5$. Режем между 3 и 10: среднее слева 2 (SSE 2), справа 11 (SSE 2). Выигрыш $125.5 - 4 = 121.5$: один вопрос объясняет 97% разброса.
+
+    **Поиск порога.** Важны только пороги между соседними различными значениями, поэтому берут середины. Один раз отсортируйте строки по признаку, потом пройдите слева направо, ведя накопленные счётчики (или накопленные суммы $y$ и $y^2$ для регрессии). Тогда каждый кандидат стоит $O(1)$, а один признак — $O(n \log n)$ на сортировку плюс $O(n)$ на проход. Поиск **жадный (greedy)**: каждое разбиение лучшее сейчас, а не лучшее для всего дерева. Найти лучшее дерево целиком — NP-трудная задача, так никто не делает.
+
+    **Почему глубокое дерево переобучается.** Без ограничений дерево делится, пока каждый лист не станет чистым. Если метки шумные, последние разбиения вырезают отдельные строки: дерево запоминает шум. Accuracy на обучении доходит до 100%, а на тесте падает (в песочнице выше: 88.1% на глубине 3 и 80.7% на глубине 8). Крошечное изменение данных может поменять разбиение в корне, а тогда меняется и всё ниже. У одного глубокого дерева **малое смещение и большая дисперсия** (low bias, high variance). Обычные ограничения:
+
+    - `max_depth`: сколько вопросов на любом пути;
+    - `min_samples_leaf` (или `min_child_weight` в библиотеках бустинга): минимальное число строк в листе;
+    - `min_impurity_decrease` / `gamma`: не делить, если выигрыш недостаточно велик;
+    - **отсечение по сложности (cost-complexity pruning)** из CART: вырастить большое дерево, потом срезать ветви, выигрыш которых не окупает лишние листья; штраф $\alpha$ подбирают кросс-валидацией (`ccp_alpha` в scikit-learn).
+
+    **Что деревьям нужно, а что нет.**
+
+    - **Масштабировать признаки не нужно.** Разбиение лишь сравнивает признак с порогом. Любое монотонное преобразование (логарифм, стандартизация, ранги) даёт те же разбиения, только с другими значениями порогов.
+    - **Смесь типов — не проблема.** Числа, счётчики и бинарные флаги работают как есть. Категориям нужен one-hot или порядковые коды, либо встроенная обработка в библиотеках бустинга (см. ниже).
+    - **Устойчивы к выбросам в признаках**, потому что важен только порядок значений. Выбросы в таргете всё равно тянут средние в листьях (квадратичная ошибка), как в любой регрессии.
+    - **Взаимодействия бесплатно.** Путь «доход ≤ 40k, затем возраст ≤ 30» — это взаимодействие двух признаков. Линейной модели $x_1 x_2$ надо добавлять руками.
+    - **Границы параллельны осям.** Каждое разбиение параллельно оси, поэтому диагональная граница превращается в лесенку из многих разбиений (попробуйте в песочнице).
+    - **Кусочно-постоянные предсказания.** Дерево регрессии предсказывает одно число на лист. Поверхность предсказаний — набор плоских ступенек, а не гладкая кривая.
+    - **Нет экстраполяции.** За пределами диапазона обучающих данных предсказание остаётся на значении крайнего листа. Дерево, обученное на ценах до 2023 года, для 2026-го предскажет уровень 2023-го. Если у таргета есть тренд, моделируйте тренд отдельно (или предсказывайте разности или отношения), а дерево пусть подгоняет остаток.
+
+h.forest: { en: "Bagging and random forests", ru: "Bagging и случайный лес" }
+forest.body:
+  en: |
+    **Bagging** (bootstrap aggregating, Breiman 1996) trains the same model many times on different resamples of the data and averages the results.
+
+    - A **bootstrap sample** draws $n$ rows **with replacement** from the $n$ training rows. Some rows appear twice or more, some not at all. The chance that a given row is never drawn is $(1 - 1/n)^n$, which tends to $e^{-1} \approx 0.368$. For $n = 1000$: $0.999^{1000} \approx 0.368$. So each sample holds about 63.2% of the distinct rows.
+    - Train one deep tree on each sample. For regression, average their predictions; for classification, average the class probabilities (or take a majority vote).
+
+    **Why averaging lowers variance.** Take $B$ trees whose predictions at a point each have variance $\sigma^2$, and any two of them have correlation $\rho$. The variance of their average is
+
+    $$
+    \operatorname{Var}\Big(\frac1B\sum_{b=1}^{B} T_b\Big) = \rho\,\sigma^2 + \frac{1 - \rho}{B}\,\sigma^2
+    $$
+
+    In words: the second term vanishes as you add trees, but the first one does not. With $\sigma^2 = 1$ and $\rho = 0.6$, 500 trees give $0.6 + 0.4/500 \approx 0.60$. Lower the correlation to $\rho = 0.3$ and 500 trees give about $0.30$. More trees help only up to the floor $\rho\sigma^2$; to go lower, you must make the trees **less alike**. The bias stays roughly that of one tree, which is why bagging uses deep, low-bias trees.
+
+    **Random forest** (Breiman, 2001) is bagging plus one more source of randomness: at **every split**, the tree may only choose among a random subset of $m$ of the $d$ features. If one feature is very strong, plain bagged trees all split on it first and look alike; restricting the choice forces the trees to differ, which lowers $\rho$. Common choices: $m \approx \sqrt d$ for classification and $m \approx d/3$ for regression (the textbook defaults). In scikit-learn, `RandomForestClassifier` uses $\sqrt d$ by default and `RandomForestRegressor` uses all features, which makes it plain bagging unless you change `max_features`.
+
+    **Out-of-bag (OOB) error.** Each row is left out of about 36.8% of the bootstrap samples. Predict each row using only the trees that did not see it, and compare with its label. This gives a validation estimate for free, without a separate split (`oob_score=True` in scikit-learn).
+
+    **Number of trees.** Adding trees does **not** overfit a random forest: the average converges, and the test error levels off. More trees only cost time and memory. Each tree can still be too deep for noisy data, so `min_samples_leaf` or `max_depth` still matter. In boosting, by contrast, more trees **do** overfit (next section).
+
+    **Extremely randomised trees** (Geurts et al., 2006) go further: they also draw the threshold at random instead of searching for the best one. The trees are faster to build and even less correlated.
+  ru: |
+    **Bagging** (bootstrap aggregating, Breiman 1996) обучает одну и ту же модель много раз на разных перевыборках данных и усредняет результаты.
+
+    - **Бутстрэп-выборка (bootstrap sample)** берёт $n$ строк **с возвращением** из $n$ обучающих. Одни строки попадают дважды и больше, другие — ни разу. Вероятность, что данная строка не попадёт ни разу, равна $(1 - 1/n)^n$ и стремится к $e^{-1} \approx 0.368$. При $n = 1000$: $0.999^{1000} \approx 0.368$. Значит, в каждой выборке около 63.2% различных строк.
+    - На каждой выборке обучаем одно глубокое дерево. Для регрессии усредняем предсказания; для классификации — вероятности классов (или берём голосование большинством).
+
+    **Почему усреднение снижает variance.** Возьмём $B$ деревьев: предсказание каждого в точке имеет дисперсию $\sigma^2$, а любые два коррелируют с коэффициентом $\rho$. Дисперсия их среднего:
+
+    $$
+    \operatorname{Var}\Big(\frac1B\sum_{b=1}^{B} T_b\Big) = \rho\,\sigma^2 + \frac{1 - \rho}{B}\,\sigma^2
+    $$
+
+    Словами: второе слагаемое исчезает, когда деревьев становится больше, а первое — нет. При $\sigma^2 = 1$ и $\rho = 0.6$ 500 деревьев дают $0.6 + 0.4/500 \approx 0.60$. Снизьте корреляцию до $\rho = 0.3$ — и 500 деревьев дадут около $0.30$. Больше деревьев помогают только до пола $\rho\sigma^2$; чтобы опуститься ниже, деревья надо сделать **менее похожими**. Смещение остаётся примерно как у одного дерева, поэтому в bagging берут глубокие деревья с малым смещением.
+
+    **Случайный лес (random forest)** (Breiman, 2001) — это bagging плюс ещё один источник случайности: в **каждом разбиении** дерево выбирает только среди случайного подмножества из $m$ признаков из $d$. Если один признак очень сильный, обычные bagged-деревья все начинают с него и похожи друг на друга; ограничение выбора заставляет деревья различаться, и $\rho$ падает. Обычный выбор: $m \approx \sqrt d$ для классификации и $m \approx d/3$ для регрессии (значения из учебников). В scikit-learn `RandomForestClassifier` по умолчанию берёт $\sqrt d$, а `RandomForestRegressor` — все признаки, то есть это обычный bagging, пока вы не поменяете `max_features`.
+
+    **Ошибка out-of-bag (OOB).** Каждая строка не попадает примерно в 36.8% бутстрэп-выборок. Предскажите каждую строку только деревьями, которые её не видели, и сравните с меткой. Это бесплатная оценка на валидации без отдельного разбиения (`oob_score=True` в scikit-learn).
+
+    **Число деревьев.** Добавление деревьев **не** переобучает случайный лес: среднее сходится, и ошибка на тесте выходит на плато. Больше деревьев стоят только времени и памяти. Каждое дерево всё ещё может быть слишком глубоким для шумных данных, поэтому `min_samples_leaf` или `max_depth` по-прежнему важны. В бустинге, наоборот, больше деревьев **переобучают** (следующий раздел).
+
+    **Extremely randomised trees** (Geurts et al., 2006) идут дальше: порог тоже выбирается случайно, а не ищется лучший. Деревья строятся быстрее и коррелируют ещё меньше.
+
+h.boost: { en: "Boosting: adding weak learners one at a time", ru: "Бустинг: слабые модели одна за другой" }
+boost.body:
+  en: |
+    **The idea.** Bagging averages strong, independent models to cut variance. **Boosting** adds weak models (here: small trees) one after another, and each new one focuses on what the current ensemble still gets wrong. It mainly cuts **bias**: a stump alone is a crude model, but the sum of hundreds of stumps can fit almost any shape.
+
+    **AdaBoost in one paragraph** (Freund and Schapire, 1997). For classification with labels $\pm 1$. Give every training row the same weight. At each round, train a weak classifier on the weighted data and compute its weighted error $\varepsilon$. Give it a vote $\alpha = \tfrac12 \ln\frac{1 - \varepsilon}{\varepsilon}$; for $\varepsilon = 0.2$, $\alpha = \tfrac12 \ln 4 \approx 0.69$. Then multiply the weights of the rows it got wrong by $e^{\alpha} = 2$ and of the rows it got right by $e^{-\alpha} = 0.5$, and renormalise. The next classifier is forced to work on the hard rows. The final prediction is the sign of $\sum_m \alpha_m h_m(x)$. Friedman, Hastie and Tibshirani (2000) showed that AdaBoost is the same as fitting an additive model step by step under the **exponential loss** $e^{-yF(x)}$. That view leads directly to gradient boosting, which works with any differentiable loss.
+
+    **Gradient boosting** (Friedman, 2001). The model is a sum of trees:
+
+    $$
+    F_M(x) = F_0 + \eta \sum_{m=1}^{M} h_m(x)
+    $$
+
+    Think of the $n$ training predictions $F(x_1), \dots, F(x_n)$ as the parameters. Gradient descent on the loss $\sum_i L(y_i, F(x_i))$ would move each prediction against its gradient. But this "gradient" exists only at the training points, and we need a model that also predicts at new $x$. So at each step, **fit a regression tree to the negative gradient**, and add that tree. That is gradient descent **in function space**: every step is a function (a tree), not a vector of weights.
+
+    The algorithm:
+
+    1. Start with the best constant: $F_0 = \arg\min_c \sum_i L(y_i, c)$. For squared error this is the mean of $y$; for log-loss it is the log-odds of the base rate, $\ln\frac{\bar y}{1 - \bar y}$.
+    2. For $m = 1, \dots, M$:
+       - Compute the **pseudo-residuals**, the negative gradient at each training row: $r_i = -\dfrac{\partial L(y_i, F)}{\partial F}\Big|_{F = F_{m-1}(x_i)}$.
+       - Fit a small regression tree $h_m$ to the pairs $(x_i, r_i)$ with squared error. This picks the **regions** (leaves).
+       - Set each leaf's value to the best constant step for the real loss in that leaf (for squared error, the mean residual; for other losses, see the table).
+       - Update $F_m(x) = F_{m-1}(x) + \eta\, h_m(x)$.
+
+    **What the pseudo-residuals are for common losses** (more on the losses themselves on the [loss functions](../loss-functions/) page):
+
+    <div class="table-wrap">
+
+    | Loss | $F_0$ | Pseudo-residual $r_i$ | Leaf value |
+    |---|---|---|---|
+    | Squared error $\tfrac12 (y - F)^2$ | mean of $y$ | $y - F$, the plain residual | mean of the residuals in the leaf |
+    | Absolute error $\lvert y - F \rvert$ | median of $y$ | $\operatorname{sign}(y - F)$ | median of the residuals $y - F$ in the leaf |
+    | Log-loss, $F$ = logit, $p = \sigma(F)$ | $\ln\frac{\bar y}{1 - \bar y}$ | $y - p$ | one Newton step: $\dfrac{\sum (y - p)}{\sum p(1 - p)}$ |
+
+    </div>
+
+    Only for squared error is "fit the next tree to the residuals" literally true. In general the tree fits the negative gradient, which for log-loss is $y - p$ on the logit scale. A row with label 1 and $p = 0.9$ pulls with only 0.1, so rows that are already right count for little, a soft version of AdaBoost's reweighting.
+
+    **The three main knobs.**
+
+    - **Learning rate $\eta$ (shrinkage).** Each tree is added at a fraction of its size, typically 0.01–0.3. Friedman found that small $\eta$ gives clearly better test error, at the price of more trees. Roughly, halving $\eta$ needs about twice as many trees to reach the same training loss.
+    - **Number of trees $M$.** Unlike a random forest, boosting **does overfit** when $M$ grows too large: each tree fits a bit more of the noise. Choose $M$ by **early stopping**: watch the loss on a validation set and stop when it has not improved for, say, 50–100 rounds (see the step-through below).
+    - **Tree size.** Boosting uses shallow trees: depth 3–8, or a fixed number of leaves. A tree of depth $d$ can model interactions of up to $d$ features; stumps (depth 1) give an additive model with no interactions at all.
+
+    **Stochastic gradient boosting** (Friedman, 2002) fits each tree on a random fraction of the rows, drawn without replacement (`subsample`, often 0.5–0.9). It adds randomness that lowers variance, and each tree is cheaper. Libraries also sample columns per tree or per split, as in random forests.
+  ru: |
+    **Идея.** Bagging усредняет сильные независимые модели, чтобы снизить variance. **Бустинг (boosting)** добавляет слабые модели (здесь — маленькие деревья) одну за другой, и каждая новая сосредотачивается на том, в чём текущий ансамбль ещё ошибается. В основном он снижает **смещение (bias)**: один пень (stump) — грубая модель, а сумма сотен пней может подогнать почти любую форму.
+
+    **AdaBoost в одном абзаце** (Freund и Schapire, 1997). Для классификации с метками $\pm 1$. Всем обучающим строкам даём одинаковый вес. На каждом раунде обучаем слабый классификатор на взвешенных данных и считаем его взвешенную ошибку $\varepsilon$. Даём ему голос $\alpha = \tfrac12 \ln\frac{1 - \varepsilon}{\varepsilon}$; при $\varepsilon = 0.2$ $\alpha = \tfrac12 \ln 4 \approx 0.69$. Затем умножаем веса строк, где он ошибся, на $e^{\alpha} = 2$, а где угадал — на $e^{-\alpha} = 0.5$, и нормируем заново. Следующий классификатор вынужден работать с трудными строками. Итоговое предсказание — знак $\sum_m \alpha_m h_m(x)$. Friedman, Hastie и Tibshirani (2000) показали, что AdaBoost — это пошаговая подгонка аддитивной модели с **экспоненциальным лоссом** $e^{-yF(x)}$. Этот взгляд прямо ведёт к градиентному бустингу, который работает с любым дифференцируемым лоссом.
+
+    **Градиентный бустинг** (Friedman, 2001). Модель — сумма деревьев:
+
+    $$
+    F_M(x) = F_0 + \eta \sum_{m=1}^{M} h_m(x)
+    $$
+
+    Представьте, что $n$ предсказаний на обучении $F(x_1), \dots, F(x_n)$ — это параметры. Градиентный спуск по лоссу $\sum_i L(y_i, F(x_i))$ сдвинул бы каждое предсказание против его градиента. Но этот «градиент» есть только в обучающих точках, а нам нужна модель, которая предсказывает и в новых $x$. Поэтому на каждом шаге **обучаем дерево регрессии на антиградиенте** и добавляем это дерево. Это градиентный спуск **в пространстве функций**: каждый шаг — функция (дерево), а не вектор весов.
+
+    Алгоритм:
+
+    1. Начинаем с лучшей константы: $F_0 = \arg\min_c \sum_i L(y_i, c)$. Для квадратичной ошибки это среднее $y$; для log-loss — log-odds базовой частоты, $\ln\frac{\bar y}{1 - \bar y}$.
+    2. Для $m = 1, \dots, M$:
+       - Считаем **псевдоостатки (pseudo-residuals)** — антиградиент в каждой обучающей строке: $r_i = -\dfrac{\partial L(y_i, F)}{\partial F}\Big|_{F = F_{m-1}(x_i)}$.
+       - Обучаем маленькое дерево регрессии $h_m$ на парах $(x_i, r_i)$ с квадратичной ошибкой. Оно выбирает **области** (листья).
+       - Ставим в каждый лист лучший постоянный шаг для настоящего лосса в этом листе (для квадратичной ошибки — средний остаток; для других лоссов — см. таблицу).
+       - Обновляем $F_m(x) = F_{m-1}(x) + \eta\, h_m(x)$.
+
+    **Чему равны псевдоостатки для частых лоссов** (о самих лоссах — на странице [функции потерь](../loss-functions/)):
+
+    <div class="table-wrap">
+
+    | Лосс | $F_0$ | Псевдоостаток $r_i$ | Значение листа |
+    |---|---|---|---|
+    | Квадратичная ошибка $\tfrac12 (y - F)^2$ | среднее $y$ | $y - F$, обычный остаток | среднее остатков в листе |
+    | Абсолютная ошибка $\lvert y - F \rvert$ | медиана $y$ | $\operatorname{sign}(y - F)$ | медиана остатков $y - F$ в листе |
+    | Log-loss, $F$ — логит, $p = \sigma(F)$ | $\ln\frac{\bar y}{1 - \bar y}$ | $y - p$ | один шаг Ньютона: $\dfrac{\sum (y - p)}{\sum p(1 - p)}$ |
+
+    </div>
+
+    Только для квадратичной ошибки фраза «следующее дерево учится на остатках» верна буквально. В общем случае дерево подгоняет антиградиент, а для log-loss это $y - p$ на шкале логитов. Строка с меткой 1 и $p = 0.9$ тянет всего на 0.1, так что уже угаданные строки почти не важны — мягкая версия перевзвешивания из AdaBoost.
+
+    **Три главные ручки.**
+
+    - **Learning rate $\eta$ (shrinkage).** Каждое дерево добавляется с долей от своего размера, обычно 0.01–0.3. Friedman обнаружил, что маленький $\eta$ даёт заметно лучшую ошибку на тесте ценой большего числа деревьев. Грубо: если уменьшить $\eta$ вдвое, нужно примерно вдвое больше деревьев, чтобы прийти к тому же лоссу на обучении.
+    - **Число деревьев $M$.** В отличие от случайного леса, бустинг **переобучается**, когда $M$ слишком велико: каждое дерево подгоняет ещё немного шума. $M$ выбирают **ранней остановкой (early stopping)**: следят за лоссом на валидации и останавливаются, когда он не улучшался, скажем, 50–100 раундов (см. пошаговую визуализацию ниже).
+    - **Размер дерева.** В бустинге берут мелкие деревья: глубина 3–8 или фиксированное число листьев. Дерево глубины $d$ может описать взаимодействия до $d$ признаков; пни (глубина 1) дают аддитивную модель вообще без взаимодействий.
+
+    **Стохастический градиентный бустинг** (Friedman, 2002) обучает каждое дерево на случайной доле строк, взятой без возвращения (`subsample`, часто 0.5–0.9). Это добавляет случайность, которая снижает variance, и каждое дерево дешевле. Библиотеки также сэмплируют столбцы на дерево или на разбиение, как в случайном лесе.
+
+h.see2: { en: "See it: gradient boosting step by step", ru: "Посмотреть вживую: градиентный бустинг по шагам" }
+see2.body:
+  en: |
+    Add trees one at a time. The top panel shows the model and the gap to each label. The lower panel shows those gaps (the residuals) and the next tree fitted to them. Then change $\eta$ and the depth, and watch where the test curve has its minimum. Switch to classification to see the pseudo-residuals $y - p$.
+  ru: |
+    Добавляйте деревья по одному. Верхняя панель показывает модель и разрыв до каждой метки. Нижняя — эти разрывы (остатки) и следующее дерево, обученное на них. Потом меняйте $\eta$ и глубину и смотрите, где у кривой на тесте минимум. Переключитесь на классификацию, чтобы увидеть псевдоостатки $y - p$.
+
+h.example: { en: "Worked examples you can do by hand", ru: "Примеры, которые можно посчитать вручную" }
+example.body:
+  en: |
+    **1. Two rounds of boosting with stumps.** Four rows: $x = 1, 2, 3, 4$ and $y = 1, 2, 6, 7$. Squared error, $\eta = 0.5$.
+
+    - $F_0 = \text{mean}(y) = 4$. The residuals are $-3, -2, 2, 3$. MSE $= (9 + 4 + 4 + 9)/4 = 6.5$.
+    - Stump 1 on the residuals: the best cut is between 2 and 3. Leaf means: $-2.5$ (left) and $+2.5$ (right).
+    - Add $0.5 \times$ the stump: $F_1 = 4 - 1.25 = 2.75$ for $x \le 2.5$, and $4 + 1.25 = 5.25$ for $x > 2.5$. New residuals: $-1.75, -0.75, 0.75, 1.75$. MSE $= (3.0625 + 0.5625) \times 2 / 4 = 1.8125$.
+    - Stump 2: the same cut is still best (leaf means $\pm 1.25$). $F_2 = 2.125$ and $5.875$. MSE $= (1.125^2 + 0.125^2) \times 2/4 \approx 0.64$.
+    - With $\eta = 1$, stump 1 would have reached $1.5$ and $6.5$ at once (MSE 0.25). A small $\eta$ takes more steps to get there, and each step can be corrected by the next trees.
+
+    **2. A log-loss leaf, with and without regularisation.** Four rows, $y = 0, 0, 1, 1$. The base rate is 0.5, so $F_0 = \ln 1 = 0$ and every $p = 0.5$. The pseudo-residuals are $y - p = -0.5, -0.5, 0.5, 0.5$, and each $p(1 - p) = 0.25$. A stump separates the two classes.
+
+    - Right leaf: $\sum (y - p) = 1$, $\sum p(1 - p) = 0.5$. The Newton step is $1 / 0.5 = 2$: the logit of the right rows moves from 0 towards 2. With $\eta = 0.1$ it moves to 0.2, and $p = \sigma(0.2) \approx 0.55$.
+    - XGBoost adds an L2 penalty $\lambda$ on the leaf values: the step becomes $1/(0.5 + \lambda)$. With its default $\lambda = 1$: $1/1.5 \approx 0.67$. The penalty matters most for leaves with few rows or tiny $p(1 - p)$, where the plain Newton step would explode.
+
+    **3. Is the split worth it? XGBoost's gain.** Same four rows, written with the gradient $g = p - y$ (the sign is flipped compared to the pseudo-residual) and the Hessian $h = p(1-p)$. Left: $G_L = 1$, $H_L = 0.5$. Right: $G_R = -1$, $H_R = 0.5$. With $\lambda = 1$:
+
+    $$
+    \text{gain} = \tfrac12\Big[\frac{1^2}{1.5} + \frac{(-1)^2}{1.5} - \frac{0^2}{2}\Big] - \gamma = \tfrac12 \times 1.333 - \gamma = 0.667 - \gamma
+    $$
+
+    With $\gamma = 0$ the split is made. With $\gamma = 1$ the gain is negative, so XGBoost does not make it: $\gamma$ is the price of one extra leaf.
+
+    **4. Out-of-bag share.** With $n = 1000$ rows, the chance that a row is missing from one bootstrap sample is $0.999^{1000} \approx e^{-1} \approx 0.368$. In a forest of 500 trees, each row is out of bag for about $0.368 \times 500 \approx 184$ trees, which is plenty for its OOB prediction.
+
+    **5. Decorrelation in numbers.** Trees with variance $\sigma^2 = 1$ and correlation $\rho$. With $\rho = 0.6$: 10 trees give $0.6 + 0.4/10 = 0.64$; 500 trees give $0.6008$. With $\rho = 0.3$ (feature subsampling): 10 trees give $0.37$; 500 trees give $0.3014$. Going from 10 to 500 trees helps less than making the trees less alike.
+  ru: |
+    **1. Два раунда бустинга на пнях.** Четыре строки: $x = 1, 2, 3, 4$ и $y = 1, 2, 6, 7$. Квадратичная ошибка, $\eta = 0.5$.
+
+    - $F_0 = \text{mean}(y) = 4$. Остатки: $-3, -2, 2, 3$. MSE $= (9 + 4 + 4 + 9)/4 = 6.5$.
+    - Пень 1 на остатках: лучший разрез — между 2 и 3. Средние в листьях: $-2.5$ (слева) и $+2.5$ (справа).
+    - Добавляем $0.5 \times$ пень: $F_1 = 4 - 1.25 = 2.75$ при $x \le 2.5$ и $4 + 1.25 = 5.25$ при $x > 2.5$. Новые остатки: $-1.75, -0.75, 0.75, 1.75$. MSE $= (3.0625 + 0.5625) \times 2 / 4 = 1.8125$.
+    - Пень 2: тот же разрез всё ещё лучший (средние в листьях $\pm 1.25$). $F_2 = 2.125$ и $5.875$. MSE $= (1.125^2 + 0.125^2) \times 2/4 \approx 0.64$.
+    - При $\eta = 1$ пень 1 сразу дошёл бы до $1.5$ и $6.5$ (MSE 0.25). Маленький $\eta$ идёт туда за больше шагов, и каждый шаг могут поправить следующие деревья.
+
+    **2. Лист для log-loss, с регуляризацией и без.** Четыре строки, $y = 0, 0, 1, 1$. Базовая частота 0.5, значит, $F_0 = \ln 1 = 0$ и каждое $p = 0.5$. Псевдоостатки $y - p = -0.5, -0.5, 0.5, 0.5$, и каждое $p(1 - p) = 0.25$. Пень разделяет два класса.
+
+    - Правый лист: $\sum (y - p) = 1$, $\sum p(1 - p) = 0.5$. Шаг Ньютона: $1 / 0.5 = 2$ — логит правых строк движется от 0 к 2. При $\eta = 0.1$ он доходит до 0.2, и $p = \sigma(0.2) \approx 0.55$.
+    - XGBoost добавляет L2-штраф $\lambda$ на значения листьев: шаг становится $1/(0.5 + \lambda)$. С его значением по умолчанию $\lambda = 1$: $1/1.5 \approx 0.67$. Штраф важнее всего для листьев с малым числом строк или крошечным $p(1 - p)$, где обычный шаг Ньютона улетел бы.
+
+    **3. Стоит ли делать разбиение? Выигрыш в XGBoost.** Те же четыре строки, записанные через градиент $g = p - y$ (знак обратный псевдоостатку) и гессиан $h = p(1-p)$. Слева: $G_L = 1$, $H_L = 0.5$. Справа: $G_R = -1$, $H_R = 0.5$. При $\lambda = 1$:
+
+    $$
+    \text{gain} = \tfrac12\Big[\frac{1^2}{1.5} + \frac{(-1)^2}{1.5} - \frac{0^2}{2}\Big] - \gamma = \tfrac12 \times 1.333 - \gamma = 0.667 - \gamma
+    $$
+
+    При $\gamma = 0$ разбиение делается. При $\gamma = 1$ выигрыш отрицательный, и XGBoost его не делает: $\gamma$ — цена одного лишнего листа.
+
+    **4. Доля out-of-bag.** При $n = 1000$ строк вероятность, что строки нет в одной бутстрэп-выборке, равна $0.999^{1000} \approx e^{-1} \approx 0.368$. В лесу из 500 деревьев каждая строка — out-of-bag примерно для $0.368 \times 500 \approx 184$ деревьев; для OOB-предсказания этого с запасом.
+
+    **5. Декорреляция в цифрах.** Деревья с дисперсией $\sigma^2 = 1$ и корреляцией $\rho$. При $\rho = 0.6$: 10 деревьев дают $0.6 + 0.4/10 = 0.64$; 500 деревьев — $0.6008$. При $\rho = 0.3$ (сэмплирование признаков): 10 деревьев дают $0.37$; 500 — $0.3014$. Переход от 10 к 500 деревьям помогает меньше, чем сделать деревья менее похожими.
+
+h.libs: { en: "XGBoost, LightGBM and CatBoost: what each added", ru: "XGBoost, LightGBM и CatBoost: что добавила каждая" }
+libs.body:
+  en: |
+    All three are gradient-boosted decision trees (GBDT). They differ in how they find splits, how they grow trees, and how they treat categories. Interviewers ask "what is the difference?" to see whether you know the ideas, not the marketing.
+
+    **XGBoost** (Chen and Guestrin, 2016) made two changes to the objective and several to the engineering.
+
+    - **A regularised objective.** Each tree $f$ with $T$ leaves and leaf values $w_j$ pays a penalty $\Omega(f) = \gamma T + \tfrac12 \lambda \sum_j w_j^2$ (plus an optional L1 term $\alpha \sum_j \lvert w_j \rvert$).
+    - **A second-order (Newton) step.** Expand the loss around the current prediction to second order. For row $i$, let $g_i$ be the first derivative of the loss with respect to the prediction and $h_i$ the second (the *Hessian*). For a fixed tree shape, let $G_j$ and $H_j$ be the sums of $g_i$ and $h_i$ over the rows in leaf $j$. Then the best leaf value and the best objective have closed forms:
+
+      $$
+      w_j^* = -\frac{G_j}{H_j + \lambda}, \qquad \text{obj}^* = -\frac12 \sum_{j=1}^{T} \frac{G_j^2}{H_j + \lambda} + \gamma T
+      $$
+
+      So the gain of splitting a leaf into $L$ and $R$ is
+
+      $$
+      \text{gain} = \frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\Big] - \gamma
+      $$
+
+      In words: a split is good when the rows on each side agree on which direction to move. A negative gain means "do not split". For squared error, $g = \hat y - y$ and $h = 1$, so $w^* = \sum (y - \hat y) / (n_j + \lambda)$: the mean residual, shrunk towards 0. For log-loss, $g = p - y$ and $h = p(1-p)$. Any loss with a gradient and a Hessian works, which makes custom objectives easy.
+    - **`min_child_weight`** is the smallest allowed $H_j$ in a child. For squared error that is a row count. For log-loss, each row adds $p(1-p) \le 0.25$, so `min_child_weight = 1` needs at least 4 rows, and many more where $p$ is near 0 or 1.
+    - **Sparsity-aware split finding.** For each split, XGBoost tries sending all rows with a missing value left, then right, and keeps the better choice as that split's **default direction**. Missing values need no imputation.
+    - **Approximate and histogram split finding** (weighted quantile sketch, then the `hist` method), parallel and cache-aware computation, out-of-core training, row and column subsampling.
+
+    **LightGBM** (Ke et al., 2017, Microsoft) focused on speed on large data.
+
+    - **Histogram-based splits.** Before training, each feature is bucketed into at most `max_bin` bins (default 255). Finding the best split for a feature in a leaf then costs $O(\text{bins})$ instead of $O(\text{rows})$. **Histogram subtraction:** a child's histogram equals the parent's minus its sibling's, so only the smaller child needs a pass over the data.
+    - **Leaf-wise (best-first) growth.** Instead of splitting every node at one depth (level-wise), it always splits the leaf with the largest gain. For the same number of leaves this reaches a lower loss, but on small data it can grow deep, narrow branches and overfit. Control it with `num_leaves` (default 31), `min_data_in_leaf` (default 20) and, if needed, `max_depth`. For scale: a full depth-5 tree has $2^5 = 32$ leaves.
+    - **GOSS** (gradient-based one-side sampling): keep the rows with the largest gradients (they are the ones still badly fit), randomly sample a fraction of the rest, and up-weight that sample so the gradient sums stay unbiased.
+    - **EFB** (exclusive feature bundling): sparse features that are rarely non-zero at the same time (for example, one-hot columns) are packed into one feature, which cuts the number of histograms to build.
+    - **Native categorical splits:** for a categorical feature, sort its categories by the sum of gradients divided by the sum of Hessians in the node, then search for the best cut in that order. This finds a good split of the categories into two groups in $O(k \log k)$ for $k$ categories, without trying all $2^{k-1}$ partitions.
+
+    **CatBoost** (Prokhorenkova et al., 2018, Yandex) focused on categorical features and on a subtle bias in boosting.
+
+    - **Ordered target statistics.** Target encoding replaces a category by an average of $y$ in that category, which leaks the label (see [classic ML](../classic-ml/)). CatBoost draws a random order of the rows and encodes each row using **only the rows before it** in that order, with a prior $P$ and strength $a$: $\hat x_i = \dfrac{\sum_{j < i,\ x_j = x_i} y_j + aP}{\#\{j < i : x_j = x_i\} + a}$. A row's own label is never used to encode it.
+    - **Ordered boosting.** In plain boosting, the residuals of a row are computed by trees that were trained on that same row, so they are biased (the paper calls it *prediction shift*). Ordered boosting computes each row's residual with a model trained only on rows earlier in the random order. It costs time and helps most on small datasets.
+    - **Symmetric (oblivious) trees** by default: every node at the same depth uses the same split. A depth-6 tree is then just 6 (feature, threshold) pairs, and a row's leaf index is 6 bits. This acts as regularisation and makes prediction very fast.
+    - Combinations of categorical features are built greedily during training, and the defaults are good, so CatBoost often needs little tuning.
+
+    **In practice the gap has narrowed.** XGBoost now uses histograms by default and can grow trees leaf-wise (`grow_policy="lossguide"`); all three handle missing values, run on GPUs, and support monotonic constraints. scikit-learn's `HistGradientBoostingClassifier` / `Regressor` is a histogram GBDT inspired by LightGBM, with native missing values and categorical features.
+
+    <div class="table-wrap">
+
+    | | XGBoost | LightGBM | CatBoost |
+    |---|---|---|---|
+    | Main idea | regularised objective, Newton step | histograms, leaf-wise growth, GOSS, EFB | ordered target statistics, ordered boosting |
+    | Default tree growth | level-wise, `max_depth=6` | leaf-wise, `num_leaves=31` | symmetric trees, `depth=6` |
+    | Default learning rate | 0.3 | 0.1 | chosen automatically for common losses (otherwise 0.03) |
+    | L2 on leaf values (default) | `lambda=1` | `lambda_l2=0` | `l2_leaf_reg=3` |
+    | Categorical features | one-hot, or native (`enable_categorical`) | native (sorted by gradient statistics) | native (ordered target statistics) |
+    | Missing values | learned default direction per split | learned direction | treated as smaller than all values by default (`nan_mode="Min"`) |
+
+    </div>
+  ru: |
+    Все три — градиентный бустинг над деревьями решений (GBDT). Они различаются тем, как ищут разбиения, как растят деревья и как обращаются с категориями. Вопрос «в чём разница?» задают, чтобы проверить, знаете ли вы идеи, а не маркетинг.
+
+    **XGBoost** (Chen и Guestrin, 2016) изменил две вещи в целевой функции и несколько — в инженерии.
+
+    - **Регуляризованная целевая функция.** Каждое дерево $f$ с $T$ листьями и значениями листьев $w_j$ платит штраф $\Omega(f) = \gamma T + \tfrac12 \lambda \sum_j w_j^2$ (плюс необязательное L1-слагаемое $\alpha \sum_j \lvert w_j \rvert$).
+    - **Шаг второго порядка (Ньютона).** Разложим лосс вокруг текущего предсказания до второго порядка. Для строки $i$ пусть $g_i$ — первая производная лосса по предсказанию, а $h_i$ — вторая (*гессиан*). При фиксированной форме дерева пусть $G_j$ и $H_j$ — суммы $g_i$ и $h_i$ по строкам листа $j$. Тогда у лучшего значения листа и лучшей целевой функции есть замкнутая форма:
+
+      $$
+      w_j^* = -\frac{G_j}{H_j + \lambda}, \qquad \text{obj}^* = -\frac12 \sum_{j=1}^{T} \frac{G_j^2}{H_j + \lambda} + \gamma T
+      $$
+
+      Значит, выигрыш от разбиения листа на $L$ и $R$:
+
+      $$
+      \text{gain} = \frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\Big] - \gamma
+      $$
+
+      Словами: разбиение хорошее, когда строки с каждой стороны согласны, куда двигаться. Отрицательный выигрыш значит «не делить». Для квадратичной ошибки $g = \hat y - y$ и $h = 1$, поэтому $w^* = \sum (y - \hat y) / (n_j + \lambda)$: средний остаток, сжатый к 0. Для log-loss $g = p - y$ и $h = p(1-p)$. Подходит любой лосс с градиентом и гессианом, поэтому свои целевые функции (custom objectives) пишутся легко.
+    - **`min_child_weight`** — наименьшее допустимое $H_j$ в дочернем узле. Для квадратичной ошибки это число строк. Для log-loss каждая строка добавляет $p(1-p) \le 0.25$, поэтому `min_child_weight = 1` требует хотя бы 4 строки, а там, где $p$ близко к 0 или 1, — гораздо больше.
+    - **Поиск разбиений с учётом разреженности (sparsity-aware).** Для каждого разбиения XGBoost пробует отправить все строки с пропуском налево, потом направо, и оставляет лучший вариант как **направление по умолчанию** для этого разбиения. Пропуски не нужно заполнять.
+    - **Приближённый поиск и поиск по гистограммам** (weighted quantile sketch, потом метод `hist`), параллельные и дружественные к кэшу вычисления, обучение на данных больше памяти (out-of-core), сэмплирование строк и столбцов.
+
+    **LightGBM** (Ke et al., 2017, Microsoft) делал упор на скорость на больших данных.
+
+    - **Разбиения по гистограммам.** До обучения каждый признак раскладывается максимум на `max_bin` корзин (бинов; по умолчанию 255). Поиск лучшего разбиения по признаку в листе стоит тогда $O(\text{bins})$ (число бинов) вместо $O(\text{rows})$ (число строк). **Вычитание гистограмм (histogram subtraction):** гистограмма ребёнка равна гистограмме родителя минус гистограмма соседа, поэтому проход по данным нужен только для меньшего ребёнка.
+    - **Рост по листьям (leaf-wise, best-first).** Вместо того чтобы делить все узлы одной глубины (level-wise), всегда делится лист с наибольшим выигрышем. При том же числе листьев это даёт меньший лосс, но на маленьких данных может вырастить глубокие узкие ветки и переобучиться. Управляют этим через `num_leaves` (по умолчанию 31), `min_data_in_leaf` (по умолчанию 20) и при необходимости `max_depth`. Для масштаба: у полного дерева глубины 5 — $2^5 = 32$ листа.
+    - **GOSS** (gradient-based one-side sampling): оставить строки с наибольшими градиентами (это те, что ещё плохо подогнаны), из остальных случайно взять долю и увеличить её вес, чтобы суммы градиентов остались несмещёнными.
+    - **EFB** (exclusive feature bundling): разреженные признаки, которые редко бывают ненулевыми одновременно (например, столбцы one-hot), упаковываются в один признак — гистограмм нужно строить меньше.
+    - **Встроенные разбиения по категориям:** для категориального признака категории сортируются по отношению суммы градиентов к сумме гессианов в узле, а потом ищется лучший разрез в этом порядке. Так хорошее разбиение категорий на две группы находится за $O(k \log k)$ для $k$ категорий, без перебора всех $2^{k-1}$ вариантов.
+
+    **CatBoost** (Prokhorenkova et al., 2018, Яндекс) делал упор на категориальные признаки и на тонкое смещение в бустинге.
+
+    - **Упорядоченные target statistics.** Target encoding заменяет категорию средним $y$ в этой категории, и это протекает меткой (см. [классический ML](../classic-ml/)). CatBoost берёт случайный порядок строк и кодирует каждую строку **только по строкам перед ней** в этом порядке, с априорным значением $P$ и силой $a$: $\hat x_i = \dfrac{\sum_{j < i,\ x_j = x_i} y_j + aP}{\#\{j < i : x_j = x_i\} + a}$. Собственная метка строки никогда не используется для её кодирования.
+    - **Упорядоченный бустинг (ordered boosting).** В обычном бустинге остатки строки считают деревья, обученные на этой же строке, поэтому остатки смещены (в статье это называют *сдвигом предсказаний, prediction shift*). Упорядоченный бустинг считает остаток каждой строки моделью, обученной только на строках раньше неё в случайном порядке. Это стоит времени и сильнее всего помогает на небольших данных.
+    - **Симметричные (oblivious) деревья** по умолчанию: все узлы одной глубины используют одно и то же разбиение. Дерево глубины 6 — это просто 6 пар (признак, порог), а номер листа строки — 6 бит. Это работает как регуляризация и делает предсказание очень быстрым.
+    - Комбинации категориальных признаков строятся жадно во время обучения, а настройки по умолчанию хорошие, поэтому CatBoost часто почти не надо настраивать.
+
+    **На практике разница стала меньше.** XGBoost теперь по умолчанию использует гистограммы и умеет растить деревья по листьям (`grow_policy="lossguide"`); все три обрабатывают пропуски, работают на GPU и поддерживают монотонные ограничения. `HistGradientBoostingClassifier` / `Regressor` в scikit-learn — GBDT на гистограммах по мотивам LightGBM, со встроенной обработкой пропусков и категориальных признаков.
+
+    <div class="table-wrap">
+
+    | | XGBoost | LightGBM | CatBoost |
+    |---|---|---|---|
+    | Главная идея | регуляризованная целевая функция, шаг Ньютона | гистограммы, рост по листьям, GOSS, EFB | упорядоченные target statistics, упорядоченный бустинг |
+    | Рост дерева по умолчанию | по уровням, `max_depth=6` | по листьям, `num_leaves=31` | симметричные деревья, `depth=6` |
+    | Learning rate по умолчанию | 0.3 | 0.1 | подбирается автоматически для частых лоссов (иначе 0.03) |
+    | L2 на значения листьев (по умолчанию) | `lambda=1` | `lambda_l2=0` | `l2_leaf_reg=3` |
+    | Категориальные признаки | one-hot или встроенные (`enable_categorical`) | встроенные (сортировка по статистикам градиента) | встроенные (упорядоченные target statistics) |
+    | Пропуски | выученное направление по умолчанию для каждого разбиения | выученное направление | по умолчанию считаются меньше всех значений (`nan_mode="Min"`) |
+
+    </div>
+
+h.importance: { en: "Feature importance and its pitfalls", ru: "Важность признаков и её подводные камни" }
+importance.body:
+  en: |
+    "Which features matter?" has three common answers, and they can disagree.
+
+    **1. Split count and gain importance** (built in, free). Count how often a feature is used for a split ("weight" or "split"), or sum the impurity decrease or loss gain of those splits ("gain"; in random forests: mean decrease in impurity, MDI). Libraries use different defaults: XGBoost's `get_score` reports `weight` by default while its scikit-learn wrapper reports `gain`; LightGBM reports `split` by default. Always say which one you used. Pitfalls:
+
+    - **Bias towards features with many distinct values.** A continuous feature or a high-cardinality ID offers many thresholds, so by chance it finds splits that look good on the training data. Strobl et al. (2007) showed this bias for random-forest importances. An "importance" for `user_id` is often just memorisation.
+    - **Computed on the training data.** Gain importance says what the model used, not what generalises. A feature that only helps the model overfit still gets credit.
+    - **Correlated features share credit** in an arbitrary way: whichever one a tree picked first takes most of the gain.
+
+    **2. Permutation importance** (Breiman, 2001 for forests; model-agnostic). On **held-out** data, shuffle one column and measure how much the metric drops. Repeat a few times and report the mean and spread. It measures what the model **needs** on new data, in the units of your metric. Pitfalls: with two strongly correlated features, shuffling one barely hurts, because the model can use the other, so both look unimportant. Shuffling also creates unrealistic rows (a 5-year-old with a mortgage). Permute correlated features as a group, or use drop-column importance (retrain without the feature; slow but clear).
+
+    **3. SHAP values** (Lundberg and Lee, 2017). For one prediction, they split the difference between the prediction and the average prediction into one contribution per feature, using Shapley values from game theory: $f(x) = \phi_0 + \sum_j \phi_j(x)$. For classifiers, this sum is usually in log-odds, not probability. **TreeSHAP** (Lundberg et al., 2020) computes them exactly for tree ensembles in polynomial time, so they are cheap enough for every prediction. XGBoost and LightGBM can return them directly (`pred_contribs=True` / `pred_contrib=True`). Use mean $\lvert\phi_j\rvert$ over a dataset as a global importance, and per-row values to explain single decisions. Pitfalls: SHAP explains **the model**, not the world, so a large value is not a causal effect; with correlated features, the two TreeSHAP variants (path-dependent and interventional) can give quite different answers.
+
+    **What to say in an interview:** use gain importance for a quick look, permutation importance on a validation set to decide what to drop, and SHAP to explain individual predictions. Check any surprising top feature for leakage first.
+  ru: |
+    У вопроса «какие признаки важны?» три распространённых ответа, и они могут не совпадать.
+
+    **1. Число разбиений и важность по выигрышу (gain)** (встроены, бесплатны). Посчитайте, как часто признак используется в разбиениях («weight» или «split»), или сложите уменьшение impurity или выигрыш лосса в этих разбиениях («gain»; в случайном лесе — mean decrease in impurity, MDI). У библиотек разные значения по умолчанию: `get_score` в XGBoost по умолчанию даёт `weight`, а его обёртка для scikit-learn — `gain`; LightGBM по умолчанию даёт `split`. Всегда говорите, какую вы взяли. Подводные камни:
+
+    - **Смещение в пользу признаков с большим числом различных значений.** Непрерывный признак или ID с большим числом значений даёт много порогов, и случайно находит разбиения, которые хорошо выглядят на обучении. Strobl et al. (2007) показали это смещение для важностей в случайном лесе. «Важность» `user_id` — чаще всего просто запоминание.
+    - **Считается на обучающих данных.** Важность по gain говорит, чем модель пользовалась, а не что обобщается. Признак, который только помогает модели переобучиться, всё равно получает вклад.
+    - **Коррелирующие признаки делят заслугу** произвольно: какой из них дерево взяло первым, тот и забирает большую часть выигрыша.
+
+    **2. Permutation importance (перестановочная важность)** (Breiman, 2001 для лесов; подходит для любой модели). На **отложенных** данных перемешайте один столбец и измерьте, насколько упала метрика. Повторите несколько раз и укажите среднее и разброс. Она измеряет, что модели **нужно** на новых данных, в единицах вашей метрики. Подводные камни: если два признака сильно коррелируют, перемешивание одного почти не вредит — модель берёт другой, и оба выглядят неважными. Ещё перемешивание создаёт нереалистичные строки (пятилетний ребёнок с ипотекой). Перемешивайте коррелирующие признаки группой или используйте drop-column importance (переобучить без признака; медленно, но понятно).
+
+    **3. SHAP values** (Lundberg и Lee, 2017). Для одного предсказания они раскладывают разницу между предсказанием и средним предсказанием на вклады признаков с помощью значений Шепли (Shapley values) из теории игр: $f(x) = \phi_0 + \sum_j \phi_j(x)$. Для классификаторов эта сумма обычно в log-odds, а не в вероятности. **TreeSHAP** (Lundberg et al., 2020) считает их точно для ансамблей деревьев за полиномиальное время, так что их можно считать для каждого предсказания. XGBoost и LightGBM умеют возвращать их сами (`pred_contribs=True` / `pred_contrib=True`). Среднее $\lvert\phi_j\rvert$ по набору данных — глобальная важность, а значения по строкам объясняют отдельные решения. Подводные камни: SHAP объясняет **модель**, а не мир, поэтому большое значение — не причинный эффект; при коррелирующих признаках два варианта TreeSHAP (path-dependent и interventional) могут давать заметно разные ответы.
+
+    **Что сказать на собеседовании:** важность по gain — для быстрого взгляда, permutation importance на валидации — чтобы решить, что выбросить, SHAP — чтобы объяснить отдельные предсказания. Любой неожиданный признак на первом месте сначала проверьте на утечку.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    From scratch in NumPy: a regression tree and the boosting loop. This is what an interviewer expects you to sketch.
+
+    ```python
+    import numpy as np
+
+    def best_split(x, r):
+        """Best threshold on one feature for squared error, via prefix sums: O(n log n)."""
+        o = np.argsort(x); xs, rs = x[o], r[o]
+        n = len(rs); cs, cs2 = np.cumsum(rs), np.cumsum(rs ** 2)
+        nl = np.arange(1, n)                                         # rows on the left for a cut after row i
+        sse_l = cs2[:-1] - cs[:-1] ** 2 / nl
+        sse_r = (cs2[-1] - cs2[:-1]) - (cs[-1] - cs[:-1]) ** 2 / (n - nl)
+        gain = (cs2[-1] - cs[-1] ** 2 / n) - sse_l - sse_r
+        gain[xs[1:] == xs[:-1]] = -np.inf                            # never cut between equal values
+        i = int(np.argmax(gain))
+        return (xs[i] + xs[i + 1]) / 2, gain[i]
+
+    def fit_tree(X, r, depth, min_leaf=5):
+        """Leaf = float (mean target); node = (feature, threshold, left, right)."""
+        if depth == 0 or len(r) < 2 * min_leaf:
+            return r.mean()
+        j, t, g = max(((j, *best_split(X[:, j], r)) for j in range(X.shape[1])), key=lambda s: s[2])
+        left = X[:, j] <= t
+        if not np.isfinite(g) or min(left.sum(), (~left).sum()) < min_leaf:   # (simplified leaf-size rule)
+            return r.mean()
+        return (j, t, fit_tree(X[left], r[left], depth - 1, min_leaf), fit_tree(X[~left], r[~left], depth - 1, min_leaf))
+
+    def predict_tree(node, X):
+        if not isinstance(node, tuple):
+            return np.full(len(X), node)
+        j, t, l, r = node
+        m = X[:, j] <= t
+        out = np.empty(len(X)); out[m] = predict_tree(l, X[m]); out[~m] = predict_tree(r, X[~m])
+        return out
+
+    def gbm_fit(X, y, n_trees=300, lr=0.1, depth=3, loss="squared"):
+        f0 = y.mean() if loss == "squared" else np.log(y.mean() / (1 - y.mean()))   # best constant
+        F, trees = np.full(len(y), f0), []
+        for _ in range(n_trees):
+            r = y - F if loss == "squared" else y - 1 / (1 + np.exp(-F))           # negative gradient
+            tree = fit_tree(X, r, depth)       # for log-loss, libraries then set each leaf to a Newton step
+            trees.append(tree)
+            F += lr * predict_tree(tree, X)
+        return lambda Xn: f0 + lr * sum(predict_tree(t, Xn) for t in trees)       # raw score (logit for log-loss)
+    ```
+
+    In practice, with the libraries. Always pass a validation set and stop early:
+
+    ```python
+    import lightgbm as lgb, xgboost as xgb
+    from catboost import CatBoostClassifier
+    from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+    from sklearn.inspection import permutation_importance
+
+    lgbm = lgb.LGBMClassifier(n_estimators=5000, learning_rate=0.05, num_leaves=31, min_child_samples=20,
+                              subsample=0.8, subsample_freq=1, colsample_bytree=0.8)   # subsample needs subsample_freq > 0
+    lgbm.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], eval_metric="binary_logloss",
+             callbacks=[lgb.early_stopping(100), lgb.log_evaluation(0)])
+
+    xgbc = xgb.XGBClassifier(n_estimators=5000, learning_rate=0.05, max_depth=6, min_child_weight=1,
+                             subsample=0.8, colsample_bytree=0.8, reg_lambda=1.0, tree_method="hist",
+                             eval_metric="logloss", early_stopping_rounds=100)
+    xgbc.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], verbose=False)                  # xgbc.best_iteration
+
+    cat = CatBoostClassifier(iterations=5000, learning_rate=0.05, depth=6, eval_metric="Logloss", verbose=False)
+    cat.fit(X_tr, y_tr, cat_features=cat_cols, eval_set=(X_val, y_val), early_stopping_rounds=100)
+
+    hgb = HistGradientBoostingClassifier(learning_rate=0.05, max_iter=2000, early_stopping=True,
+                                         validation_fraction=0.1, n_iter_no_change=50)  # native NaN and categoricals
+    rf = RandomForestClassifier(n_estimators=500, max_features="sqrt", oob_score=True, n_jobs=-1)
+
+    imp = permutation_importance(lgbm, X_val, y_val, scoring="neg_log_loss", n_repeats=10)  # on held-out data
+    ```
+  ru: |
+    С нуля на NumPy: дерево регрессии и цикл бустинга. Именно это интервьюер ждёт на доске.
+
+    ```python
+    import numpy as np
+
+    def best_split(x, r):
+        """Лучший порог по одному признаку для квадратичной ошибки, через префиксные суммы: O(n log n)."""
+        o = np.argsort(x); xs, rs = x[o], r[o]
+        n = len(rs); cs, cs2 = np.cumsum(rs), np.cumsum(rs ** 2)
+        nl = np.arange(1, n)                                         # строк слева при разрезе после строки i
+        sse_l = cs2[:-1] - cs[:-1] ** 2 / nl
+        sse_r = (cs2[-1] - cs2[:-1]) - (cs[-1] - cs[:-1]) ** 2 / (n - nl)
+        gain = (cs2[-1] - cs[-1] ** 2 / n) - sse_l - sse_r
+        gain[xs[1:] == xs[:-1]] = -np.inf                            # никогда не резать между равными значениями
+        i = int(np.argmax(gain))
+        return (xs[i] + xs[i + 1]) / 2, gain[i]
+
+    def fit_tree(X, r, depth, min_leaf=5):
+        """Лист = float (среднее таргета); узел = (признак, порог, лево, право)."""
+        if depth == 0 or len(r) < 2 * min_leaf:
+            return r.mean()
+        j, t, g = max(((j, *best_split(X[:, j], r)) for j in range(X.shape[1])), key=lambda s: s[2])
+        left = X[:, j] <= t
+        if not np.isfinite(g) or min(left.sum(), (~left).sum()) < min_leaf:   # (упрощённое правило размера листа)
+            return r.mean()
+        return (j, t, fit_tree(X[left], r[left], depth - 1, min_leaf), fit_tree(X[~left], r[~left], depth - 1, min_leaf))
+
+    def predict_tree(node, X):
+        if not isinstance(node, tuple):
+            return np.full(len(X), node)
+        j, t, l, r = node
+        m = X[:, j] <= t
+        out = np.empty(len(X)); out[m] = predict_tree(l, X[m]); out[~m] = predict_tree(r, X[~m])
+        return out
+
+    def gbm_fit(X, y, n_trees=300, lr=0.1, depth=3, loss="squared"):
+        f0 = y.mean() if loss == "squared" else np.log(y.mean() / (1 - y.mean()))   # лучшая константа
+        F, trees = np.full(len(y), f0), []
+        for _ in range(n_trees):
+            r = y - F if loss == "squared" else y - 1 / (1 + np.exp(-F))           # антиградиент
+            tree = fit_tree(X, r, depth)       # для log-loss библиотеки затем ставят в лист шаг Ньютона
+            trees.append(tree)
+            F += lr * predict_tree(tree, X)
+        return lambda Xn: f0 + lr * sum(predict_tree(t, Xn) for t in trees)       # сырой score (логит для log-loss)
+    ```
+
+    На практике — библиотеки. Всегда передавайте валидацию и останавливайтесь рано:
+
+    ```python
+    import lightgbm as lgb, xgboost as xgb
+    from catboost import CatBoostClassifier
+    from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+    from sklearn.inspection import permutation_importance
+
+    lgbm = lgb.LGBMClassifier(n_estimators=5000, learning_rate=0.05, num_leaves=31, min_child_samples=20,
+                              subsample=0.8, subsample_freq=1, colsample_bytree=0.8)   # subsample работает только при subsample_freq > 0
+    lgbm.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], eval_metric="binary_logloss",
+             callbacks=[lgb.early_stopping(100), lgb.log_evaluation(0)])
+
+    xgbc = xgb.XGBClassifier(n_estimators=5000, learning_rate=0.05, max_depth=6, min_child_weight=1,
+                             subsample=0.8, colsample_bytree=0.8, reg_lambda=1.0, tree_method="hist",
+                             eval_metric="logloss", early_stopping_rounds=100)
+    xgbc.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], verbose=False)                  # xgbc.best_iteration
+
+    cat = CatBoostClassifier(iterations=5000, learning_rate=0.05, depth=6, eval_metric="Logloss", verbose=False)
+    cat.fit(X_tr, y_tr, cat_features=cat_cols, eval_set=(X_val, y_val), early_stopping_rounds=100)
+
+    hgb = HistGradientBoostingClassifier(learning_rate=0.05, max_iter=2000, early_stopping=True,
+                                         validation_fraction=0.1, n_iter_no_change=50)  # NaN и категории из коробки
+    rf = RandomForestClassifier(n_estimators=500, max_features="sqrt", oob_score=True, n_jobs=-1)
+
+    imp = permutation_importance(lgbm, X_val, y_val, scoring="neg_log_loss", n_repeats=10)  # на отложенных данных
+    ```
+
+h.practice: { en: "In practice: tuning, validation and cost", ru: "На практике: настройка, валидация и стоимость" }
+
+tune.teaser: { en: "the main hyperparameters and how they interact", ru: "главные гиперпараметры и как они влияют друг на друга" }
+tune.body:
+  en: |
+    Why it matters: "how would you tune it?" is the standard Senior follow-up. A good answer names the few knobs that matter, says how they interact, and gives an order.
+
+    <div class="table-wrap">
+
+    | What it controls | XGBoost | LightGBM | CatBoost | Effect of a larger value |
+    |---|---|---|---|---|
+    | Step size | `eta` / `learning_rate` | `learning_rate` | `learning_rate` | faster fit, needs fewer trees, overfits sooner |
+    | Number of trees | `n_estimators` | `num_iterations` / `n_estimators` | `iterations` | lower training loss; set it by early stopping |
+    | Tree size | `max_depth` (also `max_leaves`) | `num_leaves` (and `max_depth`) | `depth` | more interactions, more variance |
+    | Smallest leaf | `min_child_weight` (sum of Hessians) | `min_data_in_leaf`, `min_sum_hessian_in_leaf` | `min_data_in_leaf` (non-symmetric trees) | smoother, more bias |
+    | Row sampling | `subsample` | `bagging_fraction` + `bagging_freq` | `subsample` / `bootstrap_type` | (smaller value) more randomness, less variance |
+    | Column sampling | `colsample_bytree`, `_bylevel`, `_bynode` | `feature_fraction` | `rsm` | (smaller value) decorrelated trees, faster |
+    | L2 / L1 on leaf values | `lambda`, `alpha` | `lambda_l2`, `lambda_l1` | `l2_leaf_reg` | smaller leaf values, more bias |
+    | Minimum gain to split | `gamma` | `min_gain_to_split` | — | fewer, larger leaves |
+
+    </div>
+
+    **How they interact.**
+
+    - **Learning rate × number of trees.** These two trade against each other: roughly, half the learning rate needs about twice the trees. So never tune the number of trees as a grid value. Fix the learning rate, and let **early stopping** pick the number of trees.
+    - **Depth or leaves × minimum leaf size.** Together they set how complex one tree can be. With leaf-wise growth (LightGBM), `num_leaves` is the main knob; a `num_leaves` close to $2^{\text{max\_depth}}$ makes leaf-wise growth similar to a full level-wise tree, so keep it smaller if you also set a depth limit.
+    - **Sampling and regularisation** fight variance. They matter more when the data is small or noisy, and they let you use deeper trees safely.
+    - **`min_child_weight` depends on the loss.** For log-loss, each row contributes $p(1-p)$ to the Hessian sum. Where the model is already confident ($p = 0.01$, so $p(1-p) \approx 0.0099$), `min_child_weight = 1` needs about 100 rows in a leaf. The same number means very different leaf sizes on different datasets.
+
+    **A tuning order that works.**
+
+    1. Start from the library defaults with a moderate learning rate (0.05–0.1) and early stopping (patience 50–200 rounds).
+    2. Tune tree size first (`max_depth` about 4–10, or `num_leaves` about 15–255) together with the minimum leaf size.
+    3. Then row and column sampling (common values 0.6–0.9), then L2 / L1 and `gamma`.
+    4. Use random search or Bayesian optimisation (for example Optuna) on a validation scheme that matches production (time-based for time data).
+    5. For the final model, lower the learning rate by 2–5× and let early stopping add trees. This often gains a little more, at the cost of a bigger, slower model.
+
+    These ranges are common starting points, not rules. The order matters more than the exact numbers.
+  ru: |
+    Почему это важно: «как бы вы это настраивали?» — стандартный уточняющий вопрос на Senior. Хороший ответ называет несколько важных ручек, объясняет, как они связаны, и даёт порядок действий.
+
+    <div class="table-wrap">
+
+    | Что управляет | XGBoost | LightGBM | CatBoost | Эффект большего значения |
+    |---|---|---|---|---|
+    | Размер шага | `eta` / `learning_rate` | `learning_rate` | `learning_rate` | быстрее подгонка, меньше деревьев, раньше переобучается |
+    | Число деревьев | `n_estimators` | `num_iterations` / `n_estimators` | `iterations` | меньше лосс на обучении; задаётся ранней остановкой |
+    | Размер дерева | `max_depth` (ещё `max_leaves`) | `num_leaves` (и `max_depth`) | `depth` | больше взаимодействий, больше variance |
+    | Минимальный лист | `min_child_weight` (сумма гессианов) | `min_data_in_leaf`, `min_sum_hessian_in_leaf` | `min_data_in_leaf` (для несимметричных деревьев) | глаже, больше bias |
+    | Сэмплирование строк | `subsample` | `bagging_fraction` + `bagging_freq` | `subsample` / `bootstrap_type` | (меньшее значение) больше случайности, меньше variance |
+    | Сэмплирование столбцов | `colsample_bytree`, `_bylevel`, `_bynode` | `feature_fraction` | `rsm` | (меньшее значение) деревья менее похожи, быстрее |
+    | L2 / L1 на значения листьев | `lambda`, `alpha` | `lambda_l2`, `lambda_l1` | `l2_leaf_reg` | значения листьев меньше, больше bias |
+    | Минимальный выигрыш для разбиения | `gamma` | `min_gain_to_split` | — | меньше листьев, но крупнее |
+
+    </div>
+
+    **Как они связаны.**
+
+    - **Learning rate × число деревьев.** Они обмениваются друг на друга: грубо, вдвое меньший learning rate требует примерно вдвое больше деревьев. Поэтому число деревьев никогда не перебирают по сетке. Зафиксируйте learning rate, а число деревьев пусть выберет **ранняя остановка**.
+    - **Глубина или число листьев × минимальный размер листа.** Вместе они задают, насколько сложным может быть одно дерево. При росте по листьям (LightGBM) главная ручка — `num_leaves`; если `num_leaves` близко к $2^{\text{max\_depth}}$, рост по листьям похож на полное дерево по уровням, поэтому при ограничении глубины держите его меньше.
+    - **Сэмплирование и регуляризация** борются с variance. Они важнее на маленьких или шумных данных и позволяют безопасно брать деревья поглубже.
+    - **`min_child_weight` зависит от лосса.** Для log-loss каждая строка добавляет $p(1-p)$ к сумме гессианов. Там, где модель уже уверена ($p = 0.01$, значит $p(1-p) \approx 0.0099$), `min_child_weight = 1` требует около 100 строк в листе. Одно и то же число означает очень разный размер листа на разных данных.
+
+    **Порядок настройки, который работает.**
+
+    1. Начните с настроек по умолчанию, умеренного learning rate (0.05–0.1) и ранней остановки (терпение 50–200 раундов).
+    2. Сначала настройте размер дерева (`max_depth` примерно 4–10 или `num_leaves` примерно 15–255) вместе с минимальным размером листа.
+    3. Потом сэмплирование строк и столбцов (частые значения 0.6–0.9), потом L2 / L1 и `gamma`.
+    4. Используйте случайный поиск или байесовскую оптимизацию (например, Optuna) на схеме валидации, похожей на прод (по времени — для данных во времени).
+    5. Для финальной модели уменьшите learning rate в 2–5 раз и дайте ранней остановке добавить деревья. Это часто даёт ещё немного качества ценой модели побольше и помедленнее.
+
+    Эти диапазоны — частые отправные точки, а не правила. Порядок важнее точных чисел.
+
+early.teaser: { en: "early stopping, validation design and the leaks they hide", ru: "ранняя остановка, схема валидации и утечки, которые они прячут" }
+early.body:
+  en: |
+    Why it matters: early stopping is the main regulariser of boosting, and it is also the easiest place to leak information.
+
+    **How it works.** After each tree, compute the metric on a validation set. Keep the best iteration so far. Stop when it has not improved for `patience` rounds, and use the model **up to the best iteration**. The step-through above shows the shape: validation loss falls, flattens and then rises.
+
+    **Leakage risks.**
+
+    - **Early stopping on the test set.** The number of trees is then tuned on the test set, and the test score is optimistic. Use three splits: train, validation (for early stopping and tuning) and test (touched once).
+    - **The validation score is itself a little optimistic,** because you picked the best of many iterations on it. With heavy tuning on the same validation set, this bias grows. Report the test score, not the early-stopping score.
+    - **The validation split must match production.** For time-ordered data, validate on a later period than you train on; a random split lets the model "see the future" (for example, rolling features that include the target period). For data with groups (users, patients, shops), keep each group in one split only, or the model memorises the group.
+    - **Target encoding or other fitted features computed on all data** before the split leak the validation labels into the features (see [classic ML](../classic-ml/)). Fit them on the training part only, inside the cross-validation loop.
+
+    **With cross-validation.** Run early stopping inside each fold on that fold's validation part. Then either average the fold models, or retrain on all training data with roughly the average best number of trees (a little more, since there is more data).
+
+    **The early-stopping metric must match the goal.** Stop on log-loss if you need probabilities, on PR-AUC for a rare-positive detector, on NDCG@k for ranking. Accuracy is a poor choice: it changes in jumps and ignores confidence. With several validation sets or metrics, check which one the library uses for stopping: XGBoost uses the **last** entry of `eval_set` and the last metric.
+  ru: |
+    Почему это важно: ранняя остановка — главный регуляризатор бустинга, и это же самое простое место для утечки.
+
+    **Как она работает.** После каждого дерева считаем метрику на валидации. Запоминаем лучшую итерацию. Останавливаемся, когда метрика не улучшалась `patience` раундов, и используем модель **до лучшей итерации**. Пошаговая визуализация выше показывает форму: лосс на валидации падает, выходит на плато, а потом растёт.
+
+    **Риски утечки.**
+
+    - **Ранняя остановка по тесту.** Тогда число деревьев подобрано по тесту, и оценка на тесте завышена. Нужны три части: train, validation (для ранней остановки и настройки) и test (трогаем один раз).
+    - **Оценка на валидации сама немного завышена,** потому что вы выбрали лучшую из многих итераций по ней. Если долго настраиваться на одной валидации, это смещение растёт. Сообщайте оценку на тесте, а не на ранней остановке.
+    - **Разбиение для валидации должно быть похоже на прод.** Для данных во времени валидируйтесь на более позднем периоде, чем обучаетесь; случайное разбиение позволяет модели «видеть будущее» (например, скользящие признаки, которые захватывают период таргета). Для данных с группами (пользователи, пациенты, магазины) держите каждую группу только в одной части, иначе модель запоминает группу.
+    - **Target encoding и другие обучаемые признаки, посчитанные на всех данных** до разбиения, протаскивают метки валидации в признаки (см. [классический ML](../classic-ml/)). Обучайте их только на обучающей части, внутри цикла кросс-валидации.
+
+    **С кросс-валидацией.** Делайте раннюю остановку внутри каждого фолда по его валидационной части. Потом либо усредните модели фолдов, либо переобучите на всех обучающих данных с примерно средним лучшим числом деревьев (чуть больше, ведь данных больше).
+
+    **Метрика для ранней остановки должна совпадать с целью.** Останавливайтесь по log-loss, если нужны вероятности; по PR-AUC для детектора редких позитивов; по NDCG@k для ранжирования. Accuracy — плохой выбор: она меняется скачками и не смотрит на уверенность. Если валидаций или метрик несколько, проверьте, какую библиотека использует для остановки: XGBoost берёт **последний** элемент `eval_set` и последнюю метрику.
+
+imbalance.teaser: { en: "class imbalance and calibrated probabilities", ru: "дисбаланс классов и калиброванные вероятности" }
+imbalance.body:
+  en: |
+    Why it matters: fraud, churn and click prediction are imbalanced, and their products often use the probability itself. Boosting libraries make it easy to fix the first and quietly break the second.
+
+    **Imbalance options.**
+
+    - **Weight the positives:** `scale_pos_weight` in XGBoost and CatBoost, `scale_pos_weight` or `is_unbalance` in LightGBM, or sample weights. The XGBoost documentation suggests $\sum \text{negatives} / \sum \text{positives}$ as a typical value: with 1% positives, $99/1 = 99$. Each positive then counts like 99 negatives in the gradients and Hessians.
+    - **Do not weight; move the threshold.** Train on the real class ratio with log-loss, then pick the decision threshold from the costs of errors (see [metrics](../metrics/)). This keeps the probabilities honest and is often enough for GBDTs.
+    - **Pick a metric that sees the rare class** for early stopping and model selection: log-loss, PR-AUC, or recall at a fixed precision. Not accuracy: with 1% positives, predicting "no" everywhere is 99% accurate.
+    - XGBoost's `max_delta_step` caps each leaf's step; its documentation notes that values of about 1–10 may help logistic regression when the classes are extremely imbalanced.
+
+    **Weights break the probabilities.** A model trained with weight 99 on the positives predicts as if positives were about 99 times more common, so its probabilities are far too high. The LightGBM documentation says the same about `is_unbalance`: it may improve the metric but gives poor estimates of individual class probabilities. For logistic regression the shift is close to a constant $\ln 99 \approx 4.6$ on the logit (see [classic ML](../classic-ml/)). For trees it is not exactly constant, so **recalibrate** on unweighted held-out data instead of subtracting a number.
+
+    **Are boosted probabilities calibrated?**
+
+    - A GBDT trained with log-loss and stopped early on log-loss is often reasonably calibrated on data like its training data, because log-loss rewards honest probabilities.
+    - It becomes **over-confident** with too many trees (the model pushes $p$ towards 0 and 1 on training rows: watch the test log-loss rise in the step-through above), with class weights, with early stopping on a ranking metric such as AUC (AUC ignores calibration), and after the data drifts.
+    - **Random forests** average votes and rarely predict very close to 0 or 1, so their probabilities are often squeezed towards the middle. Niculescu-Mizil and Caruana (2005) compared many models and found that boosted trees (AdaBoost-style) and random forests both benefit from calibration.
+    - **Fix:** fit Platt scaling (a 1-feature logistic regression on the scores) or isotonic regression on a held-out split that neither the model nor early stopping used. Check it with a reliability diagram and the log-loss or Brier score ([metrics](../metrics/)). Isotonic needs more data (roughly a thousand points or more).
+  ru: |
+    Почему это важно: фрод, отток и клики — задачи с дисбалансом, и их продукты часто используют саму вероятность. Библиотеки бустинга позволяют легко исправить первое и тихо сломать второе.
+
+    **Варианты при дисбалансе.**
+
+    - **Увеличить вес позитивов:** `scale_pos_weight` в XGBoost и CatBoost, `scale_pos_weight` или `is_unbalance` в LightGBM, или веса примеров. Документация XGBoost советует как типичное значение $\sum \text{negatives} / \sum \text{positives}$: при 1% позитивов $99/1 = 99$. Каждый позитив тогда весит в градиентах и гессианах как 99 негативов.
+    - **Не взвешивать, а сдвинуть порог.** Обучите на реальном соотношении классов с log-loss, потом выберите порог решения по стоимости ошибок (см. [метрики](../metrics/)). Вероятности остаются честными, и для GBDT этого часто достаточно.
+    - **Выбрать метрику, которая видит редкий класс,** для ранней остановки и выбора модели: log-loss, PR-AUC или recall при фиксированной precision. Не accuracy: при 1% позитивов ответ «нет» везде даёт 99% accuracy.
+    - `max_delta_step` в XGBoost ограничивает шаг каждого листа; документация отмечает, что значения примерно 1–10 могут помочь логистической регрессии при крайнем дисбалансе классов.
+
+    **Веса ломают вероятности.** Модель, обученная с весом 99 на позитивах, предсказывает так, будто позитивы встречаются примерно в 99 раз чаще, и её вероятности сильно завышены. Документация LightGBM говорит то же про `is_unbalance`: метрика может стать лучше, но оценки вероятностей отдельных классов будут плохими. Для логистической регрессии сдвиг близок к постоянному $\ln 99 \approx 4.6$ на логите (см. [классический ML](../classic-ml/)). Для деревьев он не постоянный, поэтому **перекалибруйте** модель на невзвешенных отложенных данных, а не вычитайте число.
+
+    **Калиброваны ли вероятности бустинга?**
+
+    - GBDT, обученный с log-loss и остановленный по log-loss, на данных, похожих на обучающие, часто откалиброван неплохо: log-loss поощряет честные вероятности.
+    - Он становится **слишком уверенным** при слишком большом числе деревьев (модель толкает $p$ к 0 и 1 на обучающих строках: посмотрите, как растёт log-loss на тесте в пошаговой визуализации выше), с весами классов, при ранней остановке по метрике ранжирования вроде AUC (AUC не смотрит на калибровку) и после дрейфа данных.
+    - **Случайный лес** усредняет голоса и редко предсказывает очень близко к 0 или 1, поэтому его вероятности часто прижаты к середине. Niculescu-Mizil и Caruana (2005) сравнили много моделей и обнаружили, что и бустинг деревьев (в стиле AdaBoost), и случайный лес выигрывают от калибровки.
+    - **Что делать:** обучите Platt scaling (логистическая регрессия с одним признаком — score) или изотоническую регрессию на отложенной части, которую не видели ни модель, ни ранняя остановка. Проверьте диаграммой надёжности и log-loss или Brier score ([метрики](../metrics/)). Изотонической нужно больше данных (примерно от тысячи точек).
+
+cat.teaser: { en: "categorical features and monotonic constraints", ru: "категориальные признаки и монотонные ограничения" }
+cat.body:
+  en: |
+    Why it matters: real tables are full of categories (city, product, device), and many products need the model to respect common sense ("a higher income never lowers the credit limit").
+
+    **Categorical features: three options.**
+
+    - **One-hot.** Fine for a few categories. For a high-cardinality feature, each split can only peel off one category, so trees become unbalanced and deep, and each column has little data. The LightGBM documentation says exactly this. Ordinal codes (0, 1, 2…) are cheap, but they impose an order the tree must cut through with many splits.
+    - **Native categorical splits** (LightGBM, XGBoost with `enable_categorical`, scikit-learn's `HistGradientBoosting*`). The split groups categories into two sets by their gradient statistics. Strong, but with many rare categories it can overfit; LightGBM has `min_data_per_group`, `cat_smooth` and `max_cat_threshold` to limit it.
+    - **Target statistics.** Replace the category by an average target. Done naively, this leaks the label; the fixes (out-of-fold encoding, smoothing, time order) are on the [classic ML](../classic-ml/) page. CatBoost's ordered target statistics apply the time-order idea with a random order, so the leak is handled for you.
+
+    Also useful: frequency encoding (how common the category is), grouping rare categories into "other", and embeddings learned by a neural network and then fed to the GBDT.
+
+    **Monotonic constraints.** You can require the prediction to never decrease (+1) or never increase (−1) as a feature grows, with the others fixed. Examples: credit risk should not fall as the number of late payments rises; demand should not rise with price. The libraries enforce it inside the tree: for a split on a constrained feature, the left and right values must keep the order, and that bound is passed down to all nodes below. Parameters: `monotone_constraints` in XGBoost, LightGBM and CatBoost (CatBoost: CPU only), `monotonic_cst` in scikit-learn.
+
+    - **Gain:** behaviour that matches domain knowledge, fewer absurd predictions in sparse regions, easier approval in regulated settings.
+    - **Cost:** usually a little accuracy, sometimes none. If a constraint costs a lot, either the data has a real non-monotonic effect, or a confounder is involved. Look before forcing it.
+
+    **Interaction constraints** (XGBoost, LightGBM, scikit-learn) go further: they list which features may appear together on one path. With every feature in its own group, you get an additive model, which is easy to explain.
+  ru: |
+    Почему это важно: реальные таблицы полны категорий (город, товар, устройство), а многим продуктам нужно, чтобы модель уважала здравый смысл («больший доход никогда не снижает кредитный лимит»).
+
+    **Категориальные признаки: три варианта.**
+
+    - **One-hot.** Нормально для нескольких категорий. Для признака с большим числом значений каждое разбиение отщепляет только одну категорию, поэтому деревья становятся несбалансированными и глубокими, а данных на столбец мало. Документация LightGBM говорит ровно это. Порядковые коды (0, 1, 2…) дешёвые, но навязывают порядок, через который дереву приходится пробиваться многими разбиениями.
+    - **Встроенные разбиения по категориям** (LightGBM, XGBoost с `enable_categorical`, `HistGradientBoosting*` в scikit-learn). Разбиение делит категории на два множества по статистикам градиента. Сильно, но при множестве редких категорий может переобучаться; в LightGBM для этого есть `min_data_per_group`, `cat_smooth` и `max_cat_threshold`.
+    - **Target statistics.** Заменить категорию средним таргетом. Наивно — это утечка метки; как её исправить (кодирование вне фолда, сглаживание, порядок по времени) — на странице [классический ML](../classic-ml/). Упорядоченные target statistics в CatBoost применяют идею порядка по времени со случайным порядком, так что утечку библиотека закрывает за вас.
+
+    Ещё полезно: частотное кодирование (насколько часто встречается категория), объединение редких категорий в «другое» и эмбеддинги, выученные нейросетью и поданные в GBDT.
+
+    **Монотонные ограничения (monotonic constraints).** Можно потребовать, чтобы предсказание никогда не убывало (+1) или не возрастало (−1) с ростом признака при остальных фиксированных. Примеры: кредитный риск не должен падать с ростом числа просрочек; спрос не должен расти с ценой. Библиотеки обеспечивают это внутри дерева: при разбиении по ограниченному признаку значения слева и справа должны сохранять порядок, и эта граница передаётся всем узлам ниже. Параметры: `monotone_constraints` в XGBoost, LightGBM и CatBoost (в CatBoost — только на CPU), `monotonic_cst` в scikit-learn.
+
+    - **Выигрыш:** поведение согласуется со знанием предметной области, меньше абсурдных предсказаний в редких областях, проще согласование в регулируемых отраслях.
+    - **Цена:** обычно немного качества, иногда нисколько. Если ограничение стоит много, то либо у данных правда немонотонный эффект, либо замешан конфаундер. Разберитесь, прежде чем навязывать.
+
+    **Ограничения на взаимодействия (interaction constraints)** (XGBoost, LightGBM, scikit-learn) идут дальше: задают, какие признаки могут встречаться вместе на одном пути. Если каждый признак в своей группе, получается аддитивная модель, которую легко объяснить.
+
+tabular.teaser: { en: "why boosted trees beat neural networks on tables, and when they do not", ru: "почему бустинг обыгрывает нейросети на таблицах и когда нет" }
+tabular.body:
+  en: |
+    Why it matters: "why not a neural network?" is asked in every tabular interview. The answer is a set of reasons and exceptions, not a slogan.
+
+    **The evidence.** Grinsztajn, Oyallon and Varoquaux (2022), "Why do tree-based models still outperform deep learning on tabular data?", benchmarked tree models (XGBoost, random forests and others) against deep models on 45 datasets. On medium-sized data (around 10,000 rows), tree-based models stayed ahead, even before counting their speed. They traced the gap to three properties of tabular data:
+
+    - **The target is often irregular:** sharp jumps and thresholds. Trees produce steps easily; neural networks are biased towards smooth functions.
+    - **Many features are uninformative.** Trees mostly ignore them (they never get picked for splits); MLPs are hurt more by them.
+    - **Each column has its own meaning.** A tree works on one column at a time. An MLP mixes columns from the first layer, as if any rotation of the features were equally natural, which wastes data on tabular inputs.
+
+    Practical reasons add to this: GBDTs need no feature scaling, handle missing values and categories, train in minutes on a CPU, and have robust defaults.
+
+    **When a neural network (or a hybrid) wins.**
+
+    - The input is not really tabular: text, images, audio, or long sequences of events (clickstreams, transactions over time).
+    - There are huge ID vocabularies whose meaning must be learned as embeddings, as in recommender systems.
+    - The data is very large and the model must learn shared structure across many tasks or markets, or use transfer learning.
+    - You need one model trained end to end with other neural components.
+
+    A common hybrid: learn embeddings with a neural network (or take them from a pretrained model) and feed them as features to a GBDT.
+
+    **Newer option for small tables.** Pretrained tabular models such as TabPFN (Hollmann et al.; TabPFN v2 in Nature, 2025) predict a new small dataset in one forward pass, using the training rows as context. On small tables (up to about 10,000 rows in that paper) they match or beat tuned GBDTs. They are worth a quick test there, with an eye on inference cost and data limits.
+  ru: |
+    Почему это важно: «а почему не нейросеть?» спрашивают на каждом собеседовании по табличным данным. Ответ — набор причин и исключений, а не лозунг.
+
+    **Данные исследований.** Grinsztajn, Oyallon и Varoquaux (2022), «Why do tree-based models still outperform deep learning on tabular data?», сравнили модели на деревьях (XGBoost, случайный лес и другие) с глубокими моделями на 45 наборах данных. На данных среднего размера (около 10 000 строк) модели на деревьях остались впереди, даже без учёта их скорости. Разрыв они объяснили тремя свойствами табличных данных:
+
+    - **Таргет часто нерегулярный:** резкие скачки и пороги. Деревья легко делают ступеньки; нейросети склонны к гладким функциям.
+    - **Много бесполезных признаков.** Деревья их в основном игнорируют (их не выбирают для разбиений); MLP страдают от них сильнее.
+    - **У каждого столбца свой смысл.** Дерево работает с одним столбцом за раз. MLP смешивает столбцы с первого слоя, будто любой поворот признаков одинаково естественен, и на табличных входах это тратит данные впустую.
+
+    К этому добавляются практические причины: GBDT не нужно масштабировать признаки, он обрабатывает пропуски и категории, обучается за минуты на CPU и хорошо работает с настройками по умолчанию.
+
+    **Когда выигрывает нейросеть (или гибрид).**
+
+    - Вход на самом деле не табличный: текст, изображения, звук или длинные последовательности событий (клики, транзакции во времени).
+    - Есть огромные словари ID, смысл которых надо выучить как эмбеддинги, как в рекомендательных системах.
+    - Данных очень много, и модель должна выучить общую структуру по многим задачам или рынкам или использовать transfer learning.
+    - Нужна одна модель, обучаемая сквозным образом (end to end) вместе с другими нейросетевыми частями.
+
+    Частый гибрид: выучить эмбеддинги нейросетью (или взять их из предобученной модели) и подать как признаки в GBDT.
+
+    **Новый вариант для маленьких таблиц.** Предобученные табличные модели вроде TabPFN (Hollmann et al.; TabPFN v2 в Nature, 2025) предсказывают новый маленький набор данных за один прямой проход, используя обучающие строки как контекст. На маленьких таблицах (в той статье — примерно до 10 000 строк) они не хуже или лучше настроенного GBDT. Там их стоит быстро проверить, помня о стоимости инференса и ограничениях на размер данных.
+
+cost.teaser: { en: "training and inference cost in numbers", ru: "стоимость обучения и инференса в цифрах" }
+cost.body:
+  en: |
+    Why it matters: a Senior answer estimates memory and latency before choosing settings.
+
+    **Training memory.** Histogram libraries first turn each feature into bin indices. With at most 255 bins (plus one for missing), one byte per value is enough. For 10 million rows × 100 features: $10^7 \times 100 \times 1$ byte = **1 GB**, against 4 GB for the raw float32 matrix. Add a gradient and a Hessian per row: $10^7 \times 2 \times 4$ bytes = 80 MB.
+
+    **Training time.** Per tree level, building the histograms is one pass over the rows in each node for every feature: about $n \times d$ operations, halved by histogram subtraction. Finding the best split is then $O(\text{bins} \times d)$ per leaf: $255 \times 100 = 25{,}500$ candidates, tiny next to $10^9$ row-feature values. So one tree costs roughly $n \times d \times \text{depth}$, and the whole model that times the number of trees. Trees are built **one after another**; the parallelism is inside each tree (over features or rows), so more cores help less than in a random forest, where whole trees train in parallel.
+
+    **Threads and GPUs.** Set the thread count to the number of physical cores, and do not run several multi-threaded models on the same cores. All three libraries train on GPUs (XGBoost `device="cuda"`, LightGBM `device_type="gpu"` or `"cuda"`, CatBoost `task_type="GPU"`). GPUs pay off on large data; on small data, a CPU is often as fast.
+
+    **Inference cost grows with the number of trees.** A prediction walks every tree from the root to a leaf: $T \times \text{depth}$ comparisons. With 1,000 trees of depth 8 that is 8,000 comparisons per row. On one CPU core this is roughly microseconds to tens of microseconds per row (memory access dominates), less per row in batches. This means:
+
+    - A lower learning rate gives more trees and **slower serving**. If latency matters, keep the learning rate moderate, or limit the number of trees.
+    - CatBoost's symmetric trees are fast to evaluate: the leaf index is just the depth's worth of bits, computed without branching.
+    - Compilers such as Treelite turn a model into native code, and GPU inference libraries (for example NVIDIA's Forest Inference Library) score large batches fast.
+
+    **Model size.** A tree with $L$ leaves has $L - 1$ internal nodes. 1,000 trees with 31 leaves each have 61,000 nodes; at a few tens of bytes per node, that is a few MB. With `num_leaves=255` and 5,000 trees it is about 2.5 million nodes: tens of MB, which matters for edge devices.
+  ru: |
+    Почему это важно: ответ уровня Senior оценивает память и latency до выбора настроек.
+
+    **Память при обучении.** Библиотеки на гистограммах сначала превращают каждый признак в номера бинов. При максимум 255 бинах (плюс один для пропусков) хватает одного байта на значение. Для 10 миллионов строк × 100 признаков: $10^7 \times 100 \times 1$ байт = **1 GB**, против 4 GB для сырой матрицы float32. Плюс градиент и гессиан на строку: $10^7 \times 2 \times 4$ байта = 80 MB.
+
+    **Время обучения.** На каждом уровне дерева построение гистограмм — один проход по строкам каждого узла для каждого признака: около $n \times d$ операций, вдвое меньше благодаря вычитанию гистограмм. Поиск лучшего разбиения после этого — $O(\text{bins} \times d)$ на лист: $255 \times 100 = 25\,500$ кандидатов, ничтожно по сравнению с $10^9$ значений «строка-признак». Значит, одно дерево стоит примерно $n \times d \times \text{depth}$, а вся модель — это, умноженное на число деревьев. Деревья строятся **одно за другим**; параллельность — внутри дерева (по признакам или строкам), поэтому больше ядер помогают меньше, чем в случайном лесе, где целые деревья обучаются параллельно.
+
+    **Потоки и GPU.** Ставьте число потоков равным числу физических ядер и не запускайте несколько многопоточных моделей на одних и тех же ядрах. Все три библиотеки обучаются на GPU (XGBoost `device="cuda"`, LightGBM `device_type="gpu"` или `"cuda"`, CatBoost `task_type="GPU"`). GPU окупаются на больших данных; на маленьких CPU часто не медленнее.
+
+    **Стоимость инференса растёт с числом деревьев.** Предсказание проходит каждое дерево от корня до листа: $T \times \text{depth}$ сравнений (T — число деревьев, depth — глубина). При 1000 деревьях глубины 8 это 8000 сравнений на строку. На одном ядре CPU это примерно от микросекунд до десятков микросекунд на строку (главное — доступ к памяти), а в батчах на строку меньше. Отсюда:
+
+    - Меньший learning rate даёт больше деревьев и **более медленный сервинг**. Если важна latency, держите learning rate умеренным или ограничьте число деревьев.
+    - Симметричные деревья CatBoost быстро считаются: номер листа — это просто столько бит, какова глубина, и считается без ветвлений.
+    - Компиляторы вроде Treelite превращают модель в нативный код, а библиотеки инференса на GPU (например, Forest Inference Library от NVIDIA) быстро считают большие батчи.
+
+    **Размер модели.** У дерева с $L$ листьями $L - 1$ внутренних узлов. У 1000 деревьев по 31 листу — 61 000 узлов; при нескольких десятках байт на узел это несколько MB. При `num_leaves=255` и 5000 деревьях — около 2.5 миллиона узлов: десятки MB, что важно для устройств на краю (edge).
+
+bugs.teaser: { en: "common bugs and how to catch them", ru: "частые баги и как их поймать" }
+bugs.body:
+  en: |
+    Why it matters: GBDTs rarely crash. They fail quietly, with a great offline score and a poor production one.
+
+    <div class="table-wrap">
+
+    | Bug | Symptom | Check and fix |
+    |---|---|---|
+    | Leakage through target encoding fitted on all data | validation far better than production; the encoded feature tops the importance list | fit encoders inside each fold, or use CatBoost's ordered statistics |
+    | Leakage through time | random-split validation great, time-split much worse | validate on a later period; build features only from data before the prediction time |
+    | Early stopping on the test set | test score drops when you finally use a fresh holdout | three splits; never pass the test set as `eval_set` |
+    | Wrong objective | a classifier trained as regression; ranking trained without groups | set the objective explicitly (`binary:logistic`, `multi:softprob`, `rank:ndcg`, `lambdarank`) and print the model config |
+    | Classification metric for early stopping on a ranking task | stops at a poor NDCG, or far too early | stop on NDCG@k or MAP with query groups; split validation by query |
+    | Missing values encoded differently in training and serving | sudden shift for rows with gaps | NaN in training but 0 or −1 in serving sends rows down a different branch; use one encoding everywhere |
+    | Category codes that change between runs | random-looking errors after a retrain | store the category-to-code mapping with the model |
+    | Feature order or names differ at serving | nonsense predictions with no error | pass named columns; check the feature list against the model's |
+    | Trusting gain importance | an ID column or a near-unique feature looks most important | permutation importance on held-out data, SHAP, a leakage check |
+    | Predictions outside the training range | flat predictions for new prices or dates | trees do not extrapolate: model the trend separately, monitor out-of-range values |
+
+    </div>
+  ru: |
+    Почему это важно: GBDT редко падает. Он ломается тихо: отличная офлайн-оценка и плохая в проде.
+
+    <div class="table-wrap">
+
+    | Баг | Симптом | Проверка и исправление |
+    |---|---|---|
+    | Утечка через target encoding, обученный на всех данных | валидация намного лучше прода; закодированный признак — первый по важности | обучать кодировщики внутри каждого фолда или использовать упорядоченные статистики CatBoost |
+    | Утечка через время | валидация на случайном разбиении отличная, на разбиении по времени — намного хуже | валидироваться на более позднем периоде; строить признаки только из данных до момента предсказания |
+    | Ранняя остановка по тесту | оценка падает, когда наконец берёте свежий holdout | три части; никогда не передавать тест как `eval_set` |
+    | Не та целевая функция (objective) | классификатор обучен как регрессия; ранжирование — без групп | задавать objective явно (`binary:logistic`, `multi:softprob`, `rank:ndcg`, `lambdarank`) и печатать конфиг модели |
+    | Метрика классификации для ранней остановки в задаче ранжирования | остановка на плохом NDCG или слишком рано | останавливаться по NDCG@k или MAP с группами запросов; делить валидацию по запросам |
+    | Пропуски закодированы по-разному в обучении и в сервинге | внезапный сдвиг для строк с пропусками | NaN при обучении и 0 или −1 в сервинге отправляют строки в другую ветку; одна кодировка везде |
+    | Коды категорий меняются между запусками | ошибки «как будто случайные» после переобучения | хранить соответствие «категория → код» вместе с моделью |
+    | Порядок или имена признаков в сервинге другие | бессмысленные предсказания без ошибок | передавать именованные столбцы; сверять список признаков с моделью |
+    | Доверие важности по gain | ID-столбец или почти уникальный признак выглядит самым важным | permutation importance на отложенных данных, SHAP, проверка на утечку |
+    | Предсказания вне диапазона обучения | плоские предсказания для новых цен или дат | деревья не экстраполируют: моделировать тренд отдельно, мониторить значения вне диапазона |
+
+    </div>
+
+h.lead: { en: "Leading: when a boosted-tree model is the right production choice", ru: "Для лида: когда бустинг — правильный выбор для прода" }
+
+choose.teaser: { en: "choosing the production model: GBDT, neural network or an LLM", ru: "выбор модели для прода: GBDT, нейросеть или LLM" }
+choose.body:
+  en: |
+    Why it matters: a Lead is asked to pick a model family for a product and defend it in terms of quality, cost, risk and team.
+
+    **A GBDT is usually the right first production model when:**
+
+    - **The data is tabular:** engineered features from databases, logs and aggregates (fraud, credit, churn, pricing, demand, the ranking stage of search or ads).
+    - **Latency and cost are tight.** A few hundred trees score a row in microseconds on a CPU. No GPU fleet is needed for serving.
+    - **Explanations or constraints are required.** SHAP gives per-decision reasons, and monotonic constraints guarantee directions that regulators and business owners ask for.
+    - **The team is small.** One mature library, good defaults, minutes to retrain, easy debugging. The model can be owned by people who are not deep-learning specialists.
+    - **Data is moderate,** thousands to hundreds of millions of rows, and the gain from more data has flattened.
+
+    **Choose a neural network (or add one) when:**
+
+    - the key signal is in raw text, images, audio or long event sequences;
+    - there are huge ID spaces to embed (users, items), as in recommendation;
+    - you need multi-task learning, transfer from pretrained models, or end-to-end training with other components;
+    - the data is very large and offline tests show the network's gain is worth its serving cost.
+
+    **Where an LLM fits.** For prediction on numeric tables with enough labels, an LLM is far more expensive per prediction, and a GBDT is the baseline it must beat. LLMs are useful **around** the GBDT: turning free-text fields into features or embeddings, labelling data, or giving a first model when there are no labels yet. Then distil into a GBDT for scale.
+
+    **How to decide with evidence.** Start with a tuned GBDT baseline (it is cheap). Estimate the value of a quality gain in money, prototype the alternative, and compare on the same time-based split, per segment, with confidence intervals. Include serving cost, latency, and the cost of running two stacks. Ship the complex model only if an online test confirms the gain covers the cost.
+  ru: |
+    Почему это важно: лида просят выбрать семейство моделей для продукта и защитить выбор с точки зрения качества, стоимости, риска и команды.
+
+    **GBDT обычно правильная первая модель для прода, когда:**
+
+    - **Данные табличные:** признаки, собранные из баз, логов и агрегатов (фрод, кредиты, отток, цены, спрос, стадия ранжирования в поиске или рекламе).
+    - **Жёсткие требования к latency и стоимости.** Несколько сотен деревьев считают строку за микросекунды на CPU. Парк GPU для сервинга не нужен.
+    - **Нужны объяснения или ограничения.** SHAP даёт причины для каждого решения, а монотонные ограничения гарантируют направления, о которых просят регуляторы и бизнес.
+    - **Команда маленькая.** Одна зрелая библиотека, хорошие настройки по умолчанию, переобучение за минуты, простая отладка. Модель могут поддерживать люди, которые не специалисты по deep learning.
+    - **Данных умеренно:** от тысяч до сотен миллионов строк, и выигрыш от добавления данных уже вышел на плато.
+
+    **Выбирайте нейросеть (или добавляйте её), когда:**
+
+    - главный сигнал — в сыром тексте, изображениях, звуке или длинных последовательностях событий;
+    - есть огромные пространства ID для эмбеддингов (пользователи, товары), как в рекомендациях;
+    - нужны multi-task, перенос с предобученных моделей или сквозное обучение с другими компонентами;
+    - данных очень много, и офлайн-тесты показывают, что выигрыш сети окупает её сервинг.
+
+    **Где место LLM.** Для предсказаний на числовых таблицах при достатке меток LLM гораздо дороже на одно предсказание, а GBDT — бейзлайн, который ей надо обыграть. LLM полезны **вокруг** GBDT: превращать текстовые поля в признаки или эмбеддинги, размечать данные или дать первую модель, пока меток ещё нет. Потом дистиллировать в GBDT для масштаба.
+
+    **Как решать по фактам.** Начните с настроенного GBDT-бейзлайна (это дёшево). Оцените ценность прироста качества в деньгах, сделайте прототип альтернативы и сравните на одном и том же разбиении по времени, по сегментам, с доверительными интервалами. Учтите стоимость сервинга, latency и цену поддержки двух стеков. Выкатывайте сложную модель, только если онлайн-тест подтверждает, что выигрыш покрывает стоимость.
+
+rank.teaser: { en: "ranking with boosted trees: LambdaMART", ru: "ранжирование на бустинге: LambdaMART" }
+rank.body:
+  en: |
+    Why it matters: search, recommendation and ads re-ranking stages often run a GBDT ranker. Knowing how it trains shows you can set it up correctly.
+
+    **LambdaMART** (described in Burges, 2010, "From RankNet to LambdaRank to LambdaMART: An Overview") is gradient-boosted trees (MART) trained with **lambda gradients**. Within one query, for every pair of documents where one is more relevant than the other, the pair pushes the two scores apart. The push is the RankNet pairwise gradient, multiplied by $\lvert \Delta \text{NDCG} \rvert$: how much NDCG would change if the two documents swapped places. Pairs near the top of the list, where mistakes cost the most NDCG, get the biggest pushes. The sum of these pushes for each document is its "gradient", and the trees fit it as in ordinary boosting. NDCG itself is not differentiable; the lambdas are a way to optimise it anyway.
+
+    **Setting it up.**
+
+    - **Objective:** `rank:ndcg` (LambdaMART for NDCG) or `rank:pairwise` in XGBoost; `objective="lambdarank"` in LightGBM; ranking losses such as `YetiRank` in CatBoost.
+    - **Query groups:** the model must know which rows belong to the same query (`group` / `qid`). Rows of one query must be passed together. Forgetting the groups turns the task into one giant list.
+    - **Labels:** graded relevance (0–4) from judges, or clicks. Clicks carry **position bias** (top results get clicked more because they are on top). Correct for it, for example with the position-debiasing option of XGBoost's `rank:ndcg`, or with randomised experiments.
+    - **Validation:** split by query, never by row; early stop on NDCG@k for the $k$ the product shows.
+    - **Features:** query-document matches (text scores, embedding similarities), document quality, user context. In a cascade, the GBDT re-ranks a few hundred candidates from a cheap retrieval stage.
+  ru: |
+    Почему это важно: на стадиях переранжирования в поиске, рекомендациях и рекламе часто работает ранкер на GBDT. Понимание того, как он обучается, показывает, что вы настроите его правильно.
+
+    **LambdaMART** (описан в Burges, 2010, «From RankNet to LambdaRank to LambdaMART: An Overview») — это бустинг над деревьями (MART), обученный на **lambda-градиентах**. Внутри одного запроса каждая пара документов, где один релевантнее другого, раздвигает их score. Сила толчка — попарный градиент RankNet, умноженный на $\lvert \Delta \text{NDCG} \rvert$: насколько изменился бы NDCG, если бы два документа поменялись местами. Пары наверху списка, где ошибки стоят больше всего NDCG, толкаются сильнее всего. Сумма толчков для каждого документа — его «градиент», и деревья подгоняют его, как в обычном бустинге. Сам NDCG недифференцируем; lambda — способ всё равно его оптимизировать.
+
+    **Как настроить.**
+
+    - **Objective:** `rank:ndcg` (LambdaMART для NDCG) или `rank:pairwise` в XGBoost; `objective="lambdarank"` в LightGBM; ранжирующие лоссы вроде `YetiRank` в CatBoost.
+    - **Группы запросов:** модель должна знать, какие строки относятся к одному запросу (`group` / `qid`). Строки одного запроса передаются вместе. Если забыть группы, задача превращается в один огромный список.
+    - **Метки:** градуированная релевантность (0–4) от асессоров или клики. В кликах есть **позиционное смещение (position bias)**: верхние результаты кликают чаще, потому что они наверху. Его нужно исправлять, например опцией debiasing в `rank:ndcg` у XGBoost или рандомизированными экспериментами.
+    - **Валидация:** делите по запросам, а не по строкам; ранняя остановка по NDCG@k для того $k$, который показывает продукт.
+    - **Признаки:** совпадения запроса и документа (текстовые score, близость эмбеддингов), качество документа, контекст пользователя. В каскаде GBDT переранжирует несколько сотен кандидатов после дешёвой стадии отбора (retrieval).
+
+serve.teaser: { en: "serving, monitoring and retraining", ru: "сервинг, мониторинг и переобучение" }
+serve.body:
+  en: |
+    Why it matters: most GBDT incidents are not model bugs. They come from feature pipelines, drift and stale models. A Lead designs for them up front.
+
+    **Serving.**
+
+    - **Formats.** Each library has its own model file (XGBoost JSON or UBJSON, the LightGBM text model, CatBoost `.cbm`). Converters such as onnxmltools export XGBoost and LightGBM models to ONNX for a common runtime; Treelite compiles tree models to native code; NVIDIA's Forest Inference Library (also behind a Triton backend) scores large batches on GPUs.
+    - **Train/serve parity is the main risk.** The same feature code must run in training and serving, with the same missing-value encoding, the same category mapping and the same column order. Log the features actually served and replay them through the offline model to catch mismatches.
+    - **Latency budget.** Cap the number of trees and the depth from the latency target (see the cost numbers above). If the best model is too slow, distil it into a smaller GBDT trained on its predictions, or lower the number of trees and accept a small loss.
+
+    **Monitoring** (labels often come late, so start with inputs and outputs; more on the [metrics](../metrics/) page):
+
+    - Per-feature drift (for example PSI), missing-value rates, **new categories**, and **values outside the training range**. Trees do not extrapolate, so out-of-range inputs fall into the edge leaves and get flat predictions.
+    - The score distribution and the share of positives at the threshold.
+    - Calibration and per-segment quality once labels arrive.
+    - Feature attributions over time: if the mean $\lvert\text{SHAP}\rvert$ of a feature jumps after a release, an upstream pipeline probably changed.
+
+    **Retraining cadence.** Measure it, do not guess it. Backtest: train on data up to month $k$, test on months $k+1, k+2, \dots$, and plot quality against model age. If quality drops 1% per month and the business can lose 2%, retrain at least every two months, and trigger an extra retrain on large drift. Automate it: fixed hyperparameters, early stopping on the most recent period, and a gate that compares the new model with the current one (champion and challenger) on the same fresh data before it replaces it. Keep the old model ready for rollback.
+  ru: |
+    Почему это важно: большинство инцидентов с GBDT — не баги модели. Они приходят из пайплайнов признаков, дрейфа и устаревших моделей. Лид проектирует под них заранее.
+
+    **Сервинг.**
+
+    - **Форматы.** У каждой библиотеки свой файл модели (XGBoost JSON или UBJSON, текстовая модель LightGBM, CatBoost `.cbm`). Конвертеры вроде onnxmltools экспортируют модели XGBoost и LightGBM в ONNX для общего рантайма; Treelite компилирует модели на деревьях в нативный код; Forest Inference Library от NVIDIA (есть и как backend для Triton) считает большие батчи на GPU.
+    - **Главный риск — расхождение обучения и сервинга (train/serve skew).** Один и тот же код признаков должен работать при обучении и в сервинге, с одинаковой кодировкой пропусков, одинаковым соответствием категорий и одинаковым порядком столбцов. Логируйте признаки, которые реально пришли в сервинг, и прогоняйте их через офлайн-модель, чтобы ловить расхождения.
+    - **Бюджет по latency.** Ограничьте число деревьев и глубину исходя из целевой latency (см. цифры стоимости выше). Если лучшая модель слишком медленная, дистиллируйте её в GBDT поменьше, обученный на её предсказаниях, или уменьшите число деревьев, приняв небольшую потерю.
+
+    **Мониторинг** (метки часто приходят поздно, поэтому начните со входов и выходов; подробнее — на странице [метрики](../metrics/)):
+
+    - Дрейф по каждому признаку (например, PSI), доля пропусков, **новые категории** и **значения вне диапазона обучения**. Деревья не экстраполируют, поэтому такие входы попадают в крайние листья и получают плоские предсказания.
+    - Распределение score и доля позитивов при пороге.
+    - Калибровка и качество по сегментам, когда метки пришли.
+    - Вклады признаков во времени: если среднее $\lvert\text{SHAP}\rvert$ признака скачком изменилось после релиза, скорее всего, поменялся пайплайн выше по потоку.
+
+    **Частота переобучения.** Её измеряют, а не угадывают. Бэктест: обучите на данных до месяца $k$, протестируйте на месяцах $k+1, k+2, \dots$ и постройте качество в зависимости от возраста модели. Если качество падает на 1% в месяц, а бизнес может потерять 2%, переобучайте хотя бы раз в два месяца и добавьте внеплановое переобучение при большом дрейфе. Автоматизируйте: фиксированные гиперпараметры, ранняя остановка на самом свежем периоде и проверка, которая сравнивает новую модель с текущей (champion и challenger) на одних и тех же свежих данных, прежде чем заменить её. Держите старую модель наготове для отката.
+
+explain.teaser: { en: "explainability requirements", ru: "требования к объяснимости" }
+explain.body:
+  en: |
+    Why it matters: in lending, insurance, hiring or healthcare, "the model said so" is not acceptable. A Lead must know what can be promised and what cannot.
+
+    **Three levels of explanation, and the tool for each.**
+
+    - **Global:** which features drive the model overall. Mean $\lvert\text{SHAP}\rvert$, permutation importance on held-out data, partial dependence plots. Put them in the model documentation.
+    - **Local:** why this applicant got this score. Per-row SHAP values, translated into a short list of reasons ("number of late payments", "short credit history"). In some jurisdictions, such as the US for credit, a refused applicant must be given the main reasons; check your own rules and keep the claim general in an interview.
+    - **Guarantees:** properties that hold for every input, not just on average. Monotonic constraints ("more late payments never lowers the risk score") and interaction constraints are the tools here. An explanation method cannot give a guarantee; a constraint can.
+
+    **Know the limits.**
+
+    - SHAP explains the model, not causation. Do not promise "if you raise feature X, the outcome will improve".
+    - With correlated features, attributions can move between them from one retrain to the next. Group correlated features in reports, and check that explanations are stable across retrains.
+    - If the requirement is "a human must be able to read the whole model", use a glass-box model: a scorecard on binned features (see [classic ML](../classic-ml/)), or a boosted additive model such as the Explainable Boosting Machine from InterpretML, which keeps much of the GBDT accuracy with one plottable function per feature (plus a few pairwise terms).
+  ru: |
+    Почему это важно: в кредитовании, страховании, найме или медицине «так сказала модель» — неприемлемый ответ. Лид должен знать, что можно обещать, а что нет.
+
+    **Три уровня объяснений и инструмент для каждого.**
+
+    - **Глобальный:** какие признаки движут моделью в целом. Среднее $\lvert\text{SHAP}\rvert$, permutation importance на отложенных данных, графики частичной зависимости (partial dependence). Кладите их в документацию модели.
+    - **Локальный:** почему этот заявитель получил этот score. SHAP по строке, переведённые в короткий список причин («число просрочек», «короткая кредитная история»). В некоторых юрисдикциях, например в США для кредитов, получившему отказ нужно сообщить основные причины; проверьте свои правила, а на собеседовании говорите об этом в общих словах.
+    - **Гарантии:** свойства, верные для любого входа, а не в среднем. Инструменты здесь — монотонные ограничения («больше просрочек никогда не снижает score риска») и ограничения на взаимодействия. Метод объяснения гарантий не даёт; ограничение — даёт.
+
+    **Знайте пределы.**
+
+    - SHAP объясняет модель, а не причинность. Не обещайте «если поднять признак X, исход улучшится».
+    - При коррелирующих признаках вклады могут перетекать между ними от одного переобучения к другому. Группируйте коррелирующие признаки в отчётах и проверяйте, что объяснения стабильны между переобучениями.
+    - Если требование — «человек должен прочитать всю модель», берите прозрачную модель (glass-box): скоринговую карту на бинах признаков (см. [классический ML](../classic-ml/)) или аддитивный бустинг вроде Explainable Boosting Machine из InterpretML. Он сохраняет заметную часть качества GBDT при одной функции на признак, которую можно нарисовать (плюс немного попарных слагаемых).
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Random forests and boosting both reduce variance." A forest averages deep, independent trees to cut variance; boosting adds shallow trees in sequence and mainly cuts bias, so it can overfit as trees are added.
+    - "More trees always help." In a random forest, extra trees only cost time; in boosting, too many trees overfit, so the number of trees is set by early stopping on a validation set.
+    - "Each boosting tree fits the residuals." Only for squared error; in general it fits the negative gradient of the loss, which for log-loss is $y - p$ on the logit scale, and the leaf values are then set by a (Newton) step for the real loss.
+    - "Trees need scaled features, and they can follow a trend." No scaling is needed, because only the order of values matters; but a tree cannot extrapolate: beyond the training range it predicts the value of the edge leaf.
+    - "The feature with the highest gain importance is the most important." Gain and split counts are computed on training data and favour high-cardinality and continuous features; use permutation importance on held-out data or SHAP, and check top features for leakage.
+    - Tuning the number of trees on the test set, or early stopping on it. The test score is then optimistic; use a separate validation set that matches production (later in time, split by group or query).
+    - "XGBoost, LightGBM and CatBoost are the same thing with different speed." XGBoost added a regularised second-order objective, LightGBM histograms and leaf-wise growth (which needs `num_leaves` and `min_data_in_leaf` limits), CatBoost ordered target statistics and symmetric trees.
+  ru: |
+    - «И случайный лес, и бустинг снижают variance». Лес усредняет глубокие независимые деревья, чтобы снизить variance; бустинг последовательно добавляет мелкие деревья и в основном снижает bias, поэтому может переобучиться с ростом числа деревьев.
+    - «Больше деревьев всегда лучше». В случайном лесе лишние деревья стоят только времени; в бустинге слишком много деревьев переобучают, поэтому их число задаётся ранней остановкой по валидации.
+    - «Каждое дерево бустинга подгоняет остатки». Только для квадратичной ошибки; в общем случае оно подгоняет антиградиент лосса — для log-loss это $y - p$ на шкале логитов, — а значения листьев потом ставит шаг (Ньютона) для настоящего лосса.
+    - «Деревьям нужно масштабировать признаки, и они умеют следовать тренду». Масштабировать не нужно — важен только порядок значений; но экстраполировать дерево не умеет: за пределами диапазона обучения оно предсказывает значение крайнего листа.
+    - «Признак с наибольшей важностью по gain — самый важный». Gain и число разбиений считаются на обучающих данных и любят признаки с большим числом значений и непрерывные; берите permutation importance на отложенных данных или SHAP и проверяйте верхние признаки на утечку.
+    - Подбирать число деревьев по тесту или делать по нему раннюю остановку. Тогда оценка на тесте завышена; нужна отдельная валидация, похожая на прод (позже по времени, с разбиением по группам или запросам).
+    - «XGBoost, LightGBM и CatBoost — одно и то же, только с разной скоростью». XGBoost добавил регуляризованную целевую функцию второго порядка, LightGBM — гистограммы и рост по листьям (которому нужны ограничения `num_leaves` и `min_data_in_leaf`), CatBoost — упорядоченные target statistics и симметричные деревья.
