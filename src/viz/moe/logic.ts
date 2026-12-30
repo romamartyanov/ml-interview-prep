@@ -73,6 +73,8 @@ export interface Dispatch { kept: boolean[][]; counts: number[]; load: number[];
 
 /**
  * Keep at most `cap` assignments per expert, in token order (token 0 first; inside a token, its first choice first).
+ * A toy policy: GShard fills all first choices before any second choice; Megatron-Core's default drops the
+ * lowest-probability assignments (moe_token_drop_policy="probs").
  * load = what the router asked for, counts = what each expert actually processes, dropped = assignments over capacity.
  */
 export function dispatch(idx: number[][], experts: number, cap: number): Dispatch {
@@ -137,7 +139,9 @@ export const TOY = {
   lrRouter: 1,
   lrExpert: 0.05,
   init: 0.1, // std of the router and expert initial weights
-  seed: 1, // a middle-of-the-range seed: logic.test.ts checks the same pattern on seeds 1–8
+  // Seed 1 is mid-range for the collapse run (logic.test.ts checks the same pattern on seeds 1–8). At step 0 it is the
+  // most uneven of seeds 1–12 (max / mean 2.38; the others 1.38–2.21), so the step-0 caption avoids general numbers.
+  seed: 1,
 } as const;
 
 export interface Toy { X: number[][]; y: number[]; type: number[] }
