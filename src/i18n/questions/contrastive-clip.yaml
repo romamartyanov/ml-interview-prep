@@ -1,0 +1,503 @@
+# Question texts for the CLIP / contrastive learning page. Structure (id, level, type): src/content/questions/contrastive-clip.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+clip-training.q: { en: "How is CLIP trained? Walk me through one training step.", ru: "Как обучают CLIP? Расскажите по шагам один шаг обучения." }
+clip-training.key_points:
+  en:
+    - "Two encoders: an image encoder (ResNet or ViT) and a text encoder (transformer), each followed by a linear projection to a shared space"
+    - "L2-normalise both embeddings, so the dot product is a cosine similarity"
+    - "Batch of N pairs → N × N similarity matrix, multiplied by a learnable logit scale (1 / temperature)"
+    - "Correct pairs are on the diagonal: cross-entropy over rows (image → text) and over columns (text → image), averaged"
+    - "The other N − 1 items in the batch are the negatives; no labels beyond the pairing itself"
+  ru:
+    - "Два энкодера: для картинок (ResNet или ViT) и для текста (трансформер), у каждого линейная проекция в общее пространство"
+    - "Оба embedding нормируются по L2, поэтому скалярное произведение — это косинусная близость"
+    - "Batch из N пар → матрица близостей N × N, умноженная на обучаемый масштаб логитов (1 / temperature)"
+    - "Правильные пары лежат на диагонали: cross-entropy по строкам (картинка → текст) и по столбцам (текст → картинка), среднее двух"
+    - "Остальные N − 1 элементов batch — негативы; кроме самой пары, разметка не нужна"
+clip-training.answer:
+  en: |
+    1. **Encode.** Take N image–text pairs. The image encoder gives $N$ image vectors, the text encoder gives $N$ text vectors. A linear projection maps both to the same dimension $d$.
+    2. **Normalise.** Divide each vector by its L2 norm. Now $I_i \cdot T_j$ is the cosine similarity, in $[-1, 1]$.
+    3. **Logits.** Build the $N \times N$ matrix $L_{ij} = s \cdot I_i \cdot T_j$, where $s = 1/\tau$ is a learnable logit scale.
+    4. **Loss.** The target for row $i$ is column $i$. Compute cross-entropy over each row (pick the right text for each image) and over each column (pick the right image for each text). The loss is the mean of the two. This is the symmetric InfoNCE loss.
+    5. **Step.** Backprop into both encoders, the projections and $s$.
+
+    ```python
+    img = F.normalize(proj_i(image_encoder(images)), dim=-1)   # (N, d)
+    txt = F.normalize(proj_t(text_encoder(texts)), dim=-1)     # (N, d)
+    logits = logit_scale.exp().clamp(max=100) * img @ txt.T    # (N, N)
+    labels = torch.arange(N, device=logits.device)
+    loss = (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels)) / 2
+    ```
+
+    Every other caption in the batch is a negative for a given image. So the batch size sets how many negatives each example sees. The original CLIP trained on 400M image–text pairs from the web with a batch of 32,768.
+
+    Why contrastive and not "predict the caption"? In the CLIP paper, predicting the exact caption words with a language model was the slowest way to learn; predicting a bag of words was about 3× more efficient, and the contrastive objective was about 4× more efficient again on zero-shot ImageNet. Matching is an easier task than generating the exact text.
+  ru: |
+    1. **Кодирование.** Берём N пар «картинка–текст». Энкодер картинок даёт $N$ векторов, текстовый энкодер — ещё $N$. Линейная проекция переводит оба в одну размерность $d$.
+    2. **Нормировка.** Делим каждый вектор на его L2-норму. Теперь $I_i \cdot T_j$ — косинусная близость, в диапазоне $[-1, 1]$.
+    3. **Логиты.** Строим матрицу $N \times N$: $L_{ij} = s \cdot I_i \cdot T_j$, где $s = 1/\tau$ — обучаемый масштаб логитов.
+    4. **Loss.** Для строки $i$ правильный ответ — столбец $i$. Считаем cross-entropy по каждой строке (найти нужный текст для картинки) и по каждому столбцу (найти нужную картинку для текста). Loss — среднее двух. Это симметричный InfoNCE.
+    5. **Шаг.** Градиент идёт в оба энкодера, в проекции и в $s$.
+
+    ```python
+    img = F.normalize(proj_i(image_encoder(images)), dim=-1)   # (N, d)
+    txt = F.normalize(proj_t(text_encoder(texts)), dim=-1)     # (N, d)
+    logits = logit_scale.exp().clamp(max=100) * img @ txt.T    # (N, N)
+    labels = torch.arange(N, device=logits.device)
+    loss = (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels)) / 2
+    ```
+
+    Для каждой картинки все остальные подписи в batch — негативы. Значит, размер batch задаёт, сколько негативов видит каждый пример. Оригинальный CLIP обучали на 400M пар из интернета с batch 32 768.
+
+    Почему контрастивное обучение, а не «предсказать подпись»? В статье CLIP предсказание точных слов подписи языковой моделью было самым медленным; предсказание набора слов (bag of words) — примерно в 3 раза эффективнее, а контрастивная цель — ещё примерно в 4 раза эффективнее по zero-shot ImageNet. Сопоставить проще, чем сгенерировать точный текст.
+clip-training.follow_ups:
+  en: ["Why average the two directions instead of using only image → text?", "What happens if you drop the L2 normalisation?"]
+  ru: ["Зачем усреднять два направления, а не брать только картинка → текст?", "Что будет, если убрать L2-нормировку?"]
+
+clip-zero-shot.q: { en: "How do you use CLIP for zero-shot classification? What is prompt ensembling?", ru: "Как использовать CLIP для zero-shot классификации? Что такое prompt ensembling?" }
+clip-zero-shot.key_points:
+  en:
+    - "Turn each class name into a caption, e.g. \"a photo of a {class}.\", and encode it with the text encoder"
+    - "The normalised text embeddings act as the weights of a linear classifier"
+    - "Encode the image, take cosine similarity to every class embedding, softmax (or argmax)"
+    - "Prompt ensembling: many templates per class, average the text embeddings, re-normalise"
+    - "Text embeddings are computed once and cached, so inference costs one image forward pass"
+  ru:
+    - "Каждое имя класса превращаем в подпись, например \"a photo of a {class}.\", и кодируем текстовым энкодером"
+    - "Нормированные текстовые embedding работают как веса линейного классификатора"
+    - "Кодируем картинку, считаем косинусную близость к каждому классу, softmax (или argmax)"
+    - "Prompt ensembling: много шаблонов на класс, усредняем текстовые embedding и снова нормируем"
+    - "Текстовые embedding считаются один раз и кешируются, поэтому инференс — один проход по картинке"
+clip-zero-shot.answer:
+  en: |
+    1. **Class prompts.** For each class write a caption like "a photo of a dog." A bare word ("dog") works worse, because CLIP saw full sentences in training, and single words can be ambiguous ("crane" the bird or the machine).
+    2. **Classifier weights.** Encode every prompt and L2-normalise. Stack them into a $K \times d$ matrix. This is a linear classifier built from text, with no training.
+    3. **Predict.** Encode the image, normalise, multiply by the matrix, apply the logit scale and softmax. The top class is the prediction.
+
+    **Prompt ensembling.** Use many templates per class ("a photo of a {}.", "a blurry photo of a {}.", "a drawing of a {}.", ...). Average their embeddings per class and normalise again. The CLIP paper used 80 templates for ImageNet: ensembling added 3.5 points over the single default prompt, and prompt engineering plus ensembling together gave almost 5 points. For reference, the best CLIP (ViT-L/14 at 336 px) reached 76.2% zero-shot top-1 on ImageNet, about the level of a supervised ResNet-50, without seeing a single ImageNet label. It costs nothing at inference, because the class embeddings are cached.
+  ru: |
+    1. **Промпты для классов.** Для каждого класса пишем подпись вроде "a photo of a dog." Голое слово ("dog") работает хуже: CLIP учился на целых предложениях, а одно слово бывает неоднозначным ("crane" — журавль или кран).
+    2. **Веса классификатора.** Кодируем каждый промпт и нормируем по L2. Складываем в матрицу $K \times d$. Это линейный классификатор, собранный из текста, без обучения.
+    3. **Предсказание.** Кодируем картинку, нормируем, умножаем на матрицу, применяем масштаб логитов и softmax. Класс с максимумом — ответ.
+
+    **Prompt ensembling.** Берём много шаблонов на класс ("a photo of a {}.", "a blurry photo of a {}.", "a drawing of a {}.", ...). Усредняем их embedding внутри класса и снова нормируем. В статье CLIP для ImageNet брали 80 шаблонов: ансамбль добавил 3.5 пункта к одному стандартному промпту, а подбор промптов вместе с ансамблем — почти 5 пунктов. Для ориентира: лучший CLIP (ViT-L/14 на 336 px) дал 76.2% zero-shot top-1 на ImageNet — примерно уровень supervised ResNet-50, не видя ни одной метки ImageNet. На инференсе это бесплатно: embedding классов закешированы.
+clip-zero-shot.follow_ups:
+  en: ["Why average embeddings rather than average the predicted probabilities?", "How would you handle a class whose name CLIP probably never saw?"]
+  ru: ["Почему усредняют embedding, а не предсказанные вероятности?", "Что делать с классом, название которого CLIP, скорее всего, не видел?"]
+
+clip-temperature.q: { en: "What does the temperature do in CLIP's loss? Why is it learned, and why is it clipped?", ru: "Что делает temperature в loss CLIP? Почему её обучают и почему ограничивают?" }
+clip-temperature.key_points:
+  en:
+    - "Cosine similarities live in [−1, 1]; without scaling, softmax over them is almost flat and gradients are weak"
+    - "Logits = similarity / τ; small τ makes the softmax sharp and focuses on hard negatives"
+    - "CLIP learns log(1/τ), initialised to τ = 0.07 (scale ≈ 14.3)"
+    - "The logit scale is clipped at 100 (τ ≥ 0.01) to keep training stable"
+    - "Too low τ: overconfident, unstable; too high τ: weak signal, all negatives treated alike"
+  ru:
+    - "Косинусная близость лежит в [−1, 1]; без масштаба softmax по ней почти плоский, градиенты слабые"
+    - "Логиты = близость / τ; маленькая τ делает softmax острым и фокусирует обучение на трудных негативах"
+    - "CLIP обучает log(1/τ), начальное значение τ = 0.07 (масштаб ≈ 14.3)"
+    - "Масштаб логитов ограничен сверху 100 (τ ≥ 0.01), чтобы обучение было стабильным"
+    - "Слишком маленькая τ: излишняя уверенность, нестабильность; слишком большая: слабый сигнал, все негативы почти одинаковы"
+clip-temperature.answer:
+  en: |
+    After normalisation every logit is a cosine in $[-1, 1]$. A softmax over N such numbers is close to uniform, so the loss barely changes and learning is slow. Dividing by a temperature $\tau$ stretches the range to $[-1/\tau, 1/\tau]$.
+
+    - **Small τ** makes the softmax sharp. Most of the gradient goes to the hardest negatives, the ones most similar to the positive. Too small and training becomes unstable and overconfident.
+    - **Large τ** spreads the gradient over all negatives evenly. The signal is weak.
+
+    Hand-tuning $\tau$ is expensive at CLIP scale, so CLIP learns it. It is stored as $\log(1/\tau)$ to keep it positive, initialised at $\tau = 0.07$ (scale $1/0.07 \approx 14.3$). During training the scale grows; CLIP clips it at 100 ($\tau = 0.01$) so it cannot blow up and destabilise training.
+  ru: |
+    После нормировки каждый логит — косинус в $[-1, 1]$. Softmax по N таким числам почти равномерный, loss почти не меняется, обучение идёт медленно. Деление на temperature $\tau$ растягивает диапазон до $[-1/\tau, 1/\tau]$.
+
+    - **Маленькая τ** делает softmax острым. Почти весь градиент идёт в самые трудные негативы — те, что ближе всего к позитиву. Если τ слишком маленькая, обучение становится нестабильным, модель излишне уверена.
+    - **Большая τ** размазывает градиент по всем негативам поровну. Сигнал слабый.
+
+    Подбирать $\tau$ вручную в масштабе CLIP дорого, поэтому её обучают. Хранят $\log(1/\tau)$, чтобы значение оставалось положительным; начальное $\tau = 0.07$ (масштаб $1/0.07 \approx 14.3$). Во время обучения масштаб растёт, и CLIP ограничивает его значением 100 ($\tau = 0.01$), чтобы он не улетел и не сломал обучение.
+clip-temperature.follow_ups:
+  en: ["Why parametrise it as log(1/τ) rather than τ directly?", "Does the temperature matter at zero-shot inference time if you only take the argmax?"]
+  ru: ["Зачем параметризовать через log(1/τ), а не напрямую τ?", "Важна ли temperature на zero-shot инференсе, если берём только argmax?"]
+
+# ---------------- Senior ----------------
+clip-logit-memory.q: { en: "CLIP used a batch of 32,768. How much memory does the full logit matrix take in fp32? How is it actually computed across GPUs?", ru: "CLIP обучали с batch 32 768. Сколько памяти занимает полная матрица логитов в fp32? Как её на самом деле считают на нескольких GPU?" }
+clip-logit-memory.key_points:
+  en:
+    - "32,768² × 4 bytes = 4,294,967,296 bytes = exactly 4 GiB, and its gradient is the same size again"
+    - "Nobody builds it on one GPU: each GPU all-gathers the embeddings (cheap) and computes only its own rows"
+    - "With 256 GPUs: 128 local rows × 32,768 columns × 4 bytes = 16 MiB per direction"
+    - "All-gather of embeddings: 32,768 × 512 × 2 bytes (fp16) = 32 MiB per modality, tiny compared to activations"
+    - "Gradients must flow back through the gathered embeddings (gather with gradient, or local-loss tricks)"
+  ru:
+    - "32 768² × 4 байта = 4 294 967 296 байт = ровно 4 GiB, и градиент по ней — ещё столько же"
+    - "На одном GPU её не строят: каждый GPU делает all-gather embedding (дёшево) и считает только свои строки"
+    - "На 256 GPU: 128 локальных строк × 32 768 столбцов × 4 байта = 16 MiB на направление"
+    - "All-gather embedding: 32 768 × 512 × 2 байта (fp16) = 32 MiB на модальность, мелочь по сравнению с активациями"
+    - "Градиент должен пройти обратно через собранные embedding (gather с градиентом или трюки с локальным loss)"
+clip-logit-memory.answer:
+  en: |
+    **Full matrix.** $32{,}768^2 = 1{,}073{,}741{,}824$ entries. In fp32 that is $\times 4 = 4{,}294{,}967{,}296$ bytes, exactly 4 GiB. The backward pass needs a gradient of the same shape, so 8 GiB in total, before counting the softmax intermediates. The cost grows as $N^2$.
+
+    **How it is done.** The batch is split across GPUs (the largest CLIP ViT trained on 256 V100s). Each GPU:
+
+    1. Encodes its local slice, e.g. $32{,}768 / 256 = 128$ pairs.
+    2. All-gathers the image and text embeddings from all GPUs. With $d = 512$ in fp16 that is $32{,}768 \times 512 \times 2 = 32$ MiB per modality. Cheap.
+    3. Computes only its own rows: local images vs all texts, $128 \times 32{,}768$, which is 16 MiB in fp32. Same for local texts vs all images.
+    4. Computes the loss for its rows. Gradients reach the remote embeddings through the all-gather (a gather that keeps the autograd graph), and each GPU's encoders get the gradient for their own samples.
+
+    So the real bottleneck is not the logit matrix. It is the encoder activations for the local slice and the need for many GPUs to reach a large global batch.
+  ru: |
+    **Полная матрица.** $32\,768^2 = 1\,073\,741\,824$ элементов. В fp32 это $\times 4 = 4\,294\,967\,296$ байт, ровно 4 GiB. Для backward нужен градиент той же формы, итого 8 GiB, не считая промежуточных значений softmax. Стоимость растёт как $N^2$.
+
+    **Как это делают.** Batch делят между GPU (самый большой CLIP ViT обучали на 256 V100). Каждый GPU:
+
+    1. Кодирует свою часть, например $32\,768 / 256 = 128$ пар.
+    2. Делает all-gather embedding картинок и текстов со всех GPU. При $d = 512$ в fp16 это $32\,768 \times 512 \times 2 = 32$ MiB на модальность. Дёшево.
+    3. Считает только свои строки: локальные картинки против всех текстов, $128 \times 32\,768$, это 16 MiB в fp32. Так же для локальных текстов против всех картинок.
+    4. Считает loss по своим строкам. Градиент доходит до чужих embedding через all-gather (gather, который сохраняет граф autograd), и энкодеры каждого GPU получают градиент для своих примеров.
+
+    Так что узкое место — не матрица логитов, а активации энкодеров на локальной части и то, что для большого общего batch нужно много GPU.
+clip-logit-memory.follow_ups:
+  en: ["If you only have 8 GPUs, how can you still get a large effective batch for a contrastive loss?", "Why doesn't plain gradient accumulation give you the same result as a large batch here?"]
+  ru: ["Если у вас только 8 GPU, как всё же получить большой эффективный batch для контрастивного loss?", "Почему обычное накопление градиента (gradient accumulation) здесь не равно большому batch?"]
+
+clip-loss-stuck.q: { en: "You train a CLIP-style model with batch 256. The loss sits at about 5.55 and does not move. What is going on?", ru: "Вы обучаете модель в стиле CLIP с batch 256. Loss стоит примерно на 5.55 и не двигается. Что происходит?" }
+clip-loss-stuck.key_points:
+  en:
+    - "ln 256 ≈ 5.545: the model predicts a uniform distribution over the batch, it has learned nothing"
+    - "Check the logit scale: forgot to apply it, or τ huge / scale collapsed to ~1, so logits are all near zero"
+    - "Check the normalisation and projections: a bug can make all embeddings identical (collapse) or constant"
+    - "Check the targets: labels must be arange(N) and matched to the right rows after all-gather"
+    - "Check the data: image and caption order shuffled independently breaks the pairing"
+  ru:
+    - "ln 256 ≈ 5.545: модель предсказывает равномерное распределение по batch, она ничего не выучила"
+    - "Проверить масштаб логитов: забыли применить, или τ огромная / масштаб упал до ~1, логиты все около нуля"
+    - "Проверить нормировку и проекции: из-за бага все embedding могут стать одинаковыми (коллапс) или константой"
+    - "Проверить targets: метки должны быть arange(N) и совпадать с нужными строками после all-gather"
+    - "Проверить данные: если картинки и подписи перемешаны отдельно, пары разрушены"
+clip-loss-stuck.answer:
+  en: |
+    $\ln 256 \approx 5.545$. Cross-entropy over N choices equals $\ln N$ when the prediction is uniform. Starting near $\ln N$ is normal (random embeddings have cosines near 0); the bug is that it never drops. So the model gives every caption the same score. Likely causes, in the order I would check them:
+
+    1. **Pairing broken in the data.** Images and captions shuffled separately, or a dataloader bug. Then there is nothing to learn. Look at a few pairs by eye.
+    2. **Logits too small.** The logit scale is not applied, or $\tau$ is initialised to 1, or a learnable scale went to ~1 or below, or the code multiplies by the stored $\log(1/\tau)$ instead of its `exp()`. Logits stay in $[-1, 1]$ and the softmax is nearly flat. Log the scale value every step.
+    3. **Collapse.** All embeddings are the same vector, e.g. a dead projection, a wrong axis in the normalisation (normalising over the batch instead of over $d$), or a frozen encoder that outputs a constant. Log the mean pairwise cosine within a batch: near 1.0 means collapse.
+    4. **Wrong targets.** Labels must be `arange(N)`. With all-gather, the local rows must point to the right global columns (offset by rank × local batch).
+    5. **Learning rate / warmup.** Far too high a learning rate can push the model into collapse early.
+
+    A fast test: overfit a single batch of 256. A correct setup drives the loss toward 0 in a few hundred steps.
+  ru: |
+    $\ln 256 \approx 5.545$. Cross-entropy по N вариантам равна $\ln N$, когда предсказание равномерное. Стартовать около $\ln N$ нормально (у случайных embedding косинусы около 0); баг в том, что loss не падает. Значит, модель даёт всем подписям одинаковую оценку. Вероятные причины, в порядке проверки:
+
+    1. **Пары сломаны в данных.** Картинки и подписи перемешаны отдельно или баг в dataloader. Тогда учить нечего. Посмотрите глазами на несколько пар.
+    2. **Логиты слишком маленькие.** Масштаб логитов не применяется, или $\tau$ инициализирована единицей, или обучаемый масштаб ушёл к ~1 и ниже, или код умножает на хранимый $\log(1/\tau)$ вместо его `exp()`. Логиты остаются в $[-1, 1]$, softmax почти плоский. Логируйте значение масштаба на каждом шаге.
+    3. **Коллапс.** Все embedding — один и тот же вектор: мёртвая проекция, нормировка не по той оси (по batch вместо $d$), замороженный энкодер выдаёт константу. Логируйте среднюю попарную косинусную близость внутри batch: около 1.0 — коллапс.
+    4. **Неверные targets.** Метки должны быть `arange(N)`. При all-gather локальные строки должны указывать на правильные глобальные столбцы (сдвиг на rank × локальный batch).
+    5. **Learning rate / warmup.** Слишком большой learning rate может рано загнать модель в коллапс.
+
+    Быстрая проверка: переобучиться на одном batch из 256. При правильной настройке loss за несколько сотен шагов уходит к 0.
+clip-loss-stuck.follow_ups:
+  en: ["What loss value would you expect at initialisation with a working setup?", "How would you tell collapse apart from a broken data pairing using only logged metrics?"]
+  ru: ["Какой loss вы ждёте в самом начале при рабочей настройке?", "Как отличить коллапс от сломанных пар, глядя только на залогированные метрики?"]
+
+clip-false-negatives.q: { en: "Your contrastive model trains on product photos with short captions. Training loss plateaus high and many \"errors\" look correct to a human. Why?", ru: "Контрастивная модель учится на фото товаров с короткими подписями. Loss застревает на высоком уровне, а многие «ошибки» человеку кажутся правильными. Почему?" }
+clip-false-negatives.key_points:
+  en:
+    - "False negatives: several items in one batch share the same or equivalent caption (\"black t-shirt\")"
+    - "InfoNCE forces exactly one positive per row, so the model is punished for scoring a true match high"
+    - "Gets worse with bigger batches and narrow domains with repetitive text"
+    - "Fixes: deduplicate captions in a batch, mask known duplicates out of the softmax, multi-positive targets, richer captions"
+    - "SigLIP-style or soft-target losses are less sensitive but do not remove the problem"
+  ru:
+    - "Ложные негативы (false negatives): в одном batch несколько элементов с одинаковой или равнозначной подписью («чёрная футболка»)"
+    - "InfoNCE требует ровно один позитив на строку, и модель штрафуют за высокую оценку настоящего совпадения"
+    - "Хуже с ростом batch и в узких доменах с однообразным текстом"
+    - "Решения: убирать дубли подписей в batch, маскировать известные дубли в softmax, несколько позитивов на строку, более подробные подписи"
+    - "Loss в стиле SigLIP или мягкие targets менее чувствительны, но проблему не убирают"
+clip-false-negatives.answer:
+  en: |
+    The loss assumes that in row $i$ only column $i$ is correct. In a product catalogue many captions are the same or mean the same: "black cotton t-shirt" can appear five times in a batch of 4,096. For each of them the other four are labelled as negatives. The model can never reach low loss, and it is pushed to separate items that really are the same. That noise also hurts the embedding: it learns to rely on tiny details that tell duplicates apart instead of the meaning.
+
+    How to confirm: count exact and near-duplicate captions per batch, and look at the top "wrong" predictions. If they have the same caption, these are false negatives.
+
+    Fixes:
+    - **Sampling.** Build batches so that duplicate captions do not land in the same batch, or merge them first.
+    - **Masking.** Remove known duplicates (same caption, same product ID) from the softmax denominator.
+    - **Multi-positive targets.** Spread the target mass over all matches in the row.
+    - **Better text.** Add attributes (brand, size, title) so captions are more unique.
+  ru: |
+    Loss считает, что в строке $i$ правилен только столбец $i$. В каталоге товаров многие подписи совпадают или значат одно и то же: "black cotton t-shirt" может встретиться пять раз в batch из 4 096. Для каждой такой пары остальные четыре помечены как негативы. Модель не может получить низкий loss, и её толкают разделять то, что на самом деле одинаково. Этот шум портит и embedding: модель учится цепляться за мелкие детали, которые отличают дубли, а не за смысл.
+
+    Как проверить: посчитайте точные и почти точные дубли подписей в каждом batch и посмотрите на топ «ошибочных» предсказаний. Если у них та же подпись, это ложные негативы.
+
+    Решения:
+    - **Сэмплирование.** Собирать batch так, чтобы дубли подписей не попадали вместе, или заранее их объединять.
+    - **Маскирование.** Убирать известные дубли (та же подпись, тот же ID товара) из знаменателя softmax.
+    - **Несколько позитивов.** Распределить target по всем совпадениям в строке.
+    - **Лучший текст.** Добавить атрибуты (бренд, размер, название), чтобы подписи стали уникальнее.
+clip-false-negatives.follow_ups:
+  en: ["Why does the problem grow with batch size, even though bigger batches usually help contrastive learning?", "Is this an issue for web-scale CLIP training too?"]
+  ru: ["Почему проблема растёт с batch, хотя обычно большой batch помогает контрастивному обучению?", "Есть ли эта проблема при обучении CLIP на данных из интернета?"]
+
+clip-siglip.q: { en: "Compare the softmax InfoNCE loss of CLIP with the sigmoid loss of SigLIP. When would you pick SigLIP?", ru: "Сравните softmax InfoNCE из CLIP и sigmoid loss из SigLIP. Когда вы выберете SigLIP?" }
+clip-siglip.key_points:
+  en:
+    - "InfoNCE: softmax over each row and column, normalised over the whole batch"
+    - "SigLIP (Zhai et al., 2023): every pair is an independent binary task, label +1 on the diagonal and −1 elsewhere"
+    - "No batch-wide normalisation, so no global softmax and no need for the full matrix in one place"
+    - "Learnable temperature and bias; the bias handles the heavy imbalance (1 positive vs N − 1 negatives)"
+    - "Works better than softmax at small batch sizes and is simpler to shard; gains from huge batches flatten out"
+  ru:
+    - "InfoNCE: softmax по каждой строке и столбцу, нормировка по всему batch"
+    - "SigLIP (Zhai et al., 2023): каждая пара — отдельная бинарная задача, метка +1 на диагонали и −1 в остальных"
+    - "Нет нормировки по batch, значит нет глобального softmax и не нужна вся матрица в одном месте"
+    - "Обучаемые temperature и bias; bias справляется с сильным дисбалансом (1 позитив против N − 1 негативов)"
+    - "Лучше softmax на маленьких batch и проще шардируется; выигрыш от огромных batch выходит на плато"
+clip-siglip.answer:
+  en: |
+    **InfoNCE (CLIP).** For image $i$ the loss is $-\log \dfrac{e^{s\,I_i \cdot T_i}}{\sum_j e^{s\,I_i \cdot T_j}}$, plus the same in the text direction. Each term depends on the whole row, so you need all logits of the row (and of the column) before you can compute it.
+
+    **Sigmoid (SigLIP).** For every pair $(i, j)$: $z_{ij} = +1$ if $i = j$ else $-1$, and the loss is $-\log \sigma\big(z_{ij}(t\, I_i \cdot T_j + b)\big)$, summed over all pairs and divided by N. Each pair is its own binary classification. $t$ (temperature) and $b$ (bias) are learned; $b$ starts strongly negative (the paper uses $b = -10$, with $t$ starting at 10) because almost all pairs are negatives: with batch N there is 1 positive and $N - 1$ negatives per row, and without the bias the first steps would be spent just pushing every logit down.
+
+    **Practical differences.**
+    - No normalisation across the batch. A device can compute the loss on blocks of the matrix and pass text embeddings around in chunks instead of gathering everything, so memory is lower.
+    - At small and medium batch sizes SigLIP gives better models than softmax in the paper. At very large batches the two get close, and the paper reports that returns from a larger batch flatten out at roughly 32k.
+    - A pair's score has an absolute meaning (probability of a match), not only a rank inside the batch.
+
+    **Pick SigLIP** when you cannot afford huge batches, when you want simpler sharding, or when you need a per-pair match score. Stay with InfoNCE when you reproduce or fine-tune a CLIP checkpoint that was trained with it.
+  ru: |
+    **InfoNCE (CLIP).** Для картинки $i$ loss равен $-\log \dfrac{e^{s\,I_i \cdot T_i}}{\sum_j e^{s\,I_i \cdot T_j}}$, плюс то же в направлении текста. Каждое слагаемое зависит от всей строки, поэтому сначала нужны все логиты строки (и столбца).
+
+    **Sigmoid (SigLIP).** Для каждой пары $(i, j)$: $z_{ij} = +1$ при $i = j$, иначе $-1$, и loss равен $-\log \sigma\big(z_{ij}(t\, I_i \cdot T_j + b)\big)$, сумма по всем парам, делённая на N. Каждая пара — своя бинарная классификация. $t$ (temperature) и $b$ (bias) обучаются; $b$ стартует с большого отрицательного значения (в статье $b = -10$, а $t$ начинается с 10), потому что почти все пары — негативы: при batch N в строке 1 позитив и $N - 1$ негативов, и без bias первые шаги ушли бы только на то, чтобы опустить все логиты.
+
+    **Отличия на практике.**
+    - Нет нормировки по batch. Устройство может считать loss по блокам матрицы и передавать текстовые embedding по кускам, а не собирать всё сразу, поэтому памяти нужно меньше.
+    - На маленьких и средних batch SigLIP в статье даёт модели лучше, чем softmax. На очень больших batch они сближаются, и в статье выигрыш от роста batch выходит на плато примерно на 32k.
+    - Оценка пары имеет абсолютный смысл (вероятность совпадения), а не только ранг внутри batch.
+
+    **SigLIP выбирают**, когда огромный batch не по карману, когда нужно простое шардирование или нужна оценка совпадения для отдельной пары. InfoNCE оставляют, когда воспроизводят или дообучают чекпоинт CLIP, обученный с ним.
+clip-siglip.follow_ups:
+  en: ["Why does SigLIP need a bias term while InfoNCE does not?", "How does the false-negative problem look under a sigmoid loss?"]
+  ru: ["Зачем SigLIP нужен bias, а InfoNCE — нет?", "Как выглядит проблема ложных негативов при sigmoid loss?"]
+
+clip-zero-shot-gap.q: { en: "Your fine-tuned CLIP model has great image–text retrieval on your eval set, but zero-shot classification on the same domain is poor. How do you debug it?", ru: "Ваш дообученный CLIP отлично находит пары «картинка–текст» на eval, но zero-shot классификация в том же домене плохая. Как это отлаживать?" }
+clip-zero-shot-gap.key_points:
+  en:
+    - "Retrieval matches full captions; zero-shot matches short class prompts: a train/test text mismatch"
+    - "Check whether the prompts look like the fine-tuning captions (style, length, vocabulary)"
+    - "Class names may be rare, ambiguous or jargon that never appeared in captions"
+    - "Check confusion: are errors between near-synonym classes or label-set problems?"
+    - "Fixes: prompts in the caption style, prompt ensembling, captions that contain class names, a few-shot linear probe"
+  ru:
+    - "Поиск сравнивает с полными подписями, а zero-shot — с короткими промптами классов: несовпадение текста при обучении и тесте"
+    - "Проверить, похожи ли промпты на подписи из дообучения (стиль, длина, словарь)"
+    - "Имена классов могут быть редкими, неоднозначными или жаргоном, которого не было в подписях"
+    - "Посмотреть на ошибки: путаются ли почти синонимичные классы, нет ли проблем в наборе меток"
+    - "Решения: промпты в стиле подписей, prompt ensembling, подписи с названиями классов, linear probe на нескольких примерах"
+clip-zero-shot-gap.answer:
+  en: |
+    Retrieval and zero-shot ask the text encoder different things. Retrieval compares the image with a real caption of the same style it was fine-tuned on. Zero-shot compares it with a short, synthetic prompt like "a photo of a {class}." If the fine-tuning captions look nothing like that, the class prompts land in a part of the text space the model never trained on.
+
+    Steps:
+    1. **Compare text.** Put a few fine-tuning captions next to your prompts. Different length, language, format (e.g. structured "SKU: ... colour: ...")? That is the likely cause.
+    2. **Prompt test.** Write prompts in the caption style ("Men's running shoe, blue, size 42" instead of "a photo of a running shoe"). If accuracy jumps, it is prompt mismatch.
+    3. **Class names.** Check that each class name actually appears in the captions. Internal codes or rare jargon get weak embeddings.
+    4. **Confusion matrix.** Errors between near-synonyms ("sneaker" vs "trainer") point to the label set, not the model.
+    5. **Forgetting.** Run the same zero-shot on the original checkpoint. If it was better before, fine-tuning destroyed general prompt understanding; lower the LR, mix in general data, or use fewer steps.
+
+    Fixes: caption-style prompts plus ensembling; add simple templated captions with class names during fine-tuning; or if you have a few labelled examples per class, a linear probe on the image embeddings.
+  ru: |
+    Поиск и zero-shot спрашивают у текстового энкодера разное. Поиск сравнивает картинку с настоящей подписью в том же стиле, на котором модель дообучали. Zero-shot сравнивает с коротким искусственным промптом вроде "a photo of a {class}." Если подписи при дообучении совсем на это не похожи, промпты классов попадают в ту часть текстового пространства, где модель не училась.
+
+    Шаги:
+    1. **Сравнить тексты.** Поставьте рядом несколько подписей из дообучения и свои промпты. Другая длина, язык, формат (например, структурированное "SKU: ... colour: ...")? Скорее всего, причина в этом.
+    2. **Тест промптов.** Напишите промпты в стиле подписей ("Men's running shoe, blue, size 42" вместо "a photo of a running shoe"). Если точность резко выросла — это несовпадение промптов.
+    3. **Имена классов.** Проверьте, что каждое имя класса реально встречается в подписях. Внутренние коды и редкий жаргон дают слабые embedding.
+    4. **Матрица ошибок (confusion matrix).** Путаница между почти синонимами ("sneaker" и "trainer") говорит о проблеме в наборе меток, а не в модели.
+    5. **Забывание.** Запустите тот же zero-shot на исходном чекпоинте. Если раньше было лучше, дообучение сломало общее понимание промптов: снизьте LR, подмешайте общие данные или сделайте меньше шагов.
+
+    Решения: промпты в стиле подписей плюс ансамбль; добавить при дообучении простые шаблонные подписи с именами классов; или, если есть несколько размеченных примеров на класс, linear probe на embedding картинок.
+clip-zero-shot-gap.follow_ups:
+  en: ["How would you measure catastrophic forgetting of general zero-shot ability during fine-tuning?", "When is a linear probe a better answer than better prompts?"]
+  ru: ["Как измерить катастрофическое забывание (catastrophic forgetting) общего zero-shot во время дообучения?", "Когда linear probe — лучший ответ, чем более удачные промпты?"]
+
+# ---------------- Lead ----------------
+clip-image-search.q: { en: "Design a text-to-image and image-to-image search over 100M product images using CLIP embeddings.", ru: "Спроектируйте поиск по тексту и по картинке для 100M фото товаров на основе embedding CLIP." }
+clip-image-search.key_points:
+  en:
+    - "Offline: encode all images once, L2-normalise, store vectors; online: encode the query (text or image)"
+    - "ANN index (HNSW or IVF-PQ) on inner product; memory math: 100M × 512 × 2 bytes ≈ 102 GB fp16, so compress or shard"
+    - "Two stages: ANN recall of top-k, then re-rank with a stronger model, metadata, and business signals"
+    - "Domain adaptation: start with off-the-shelf CLIP, then a linear probe / adapter, then full fine-tuning only if the gap justifies it"
+    - "Evaluation: recall@k on labelled queries, offline before online A/B; re-embedding cost when the model changes"
+  ru:
+    - "Offline: один раз кодируем все картинки, нормируем по L2, храним векторы; online: кодируем запрос (текст или картинку)"
+    - "ANN-индекс (HNSW или IVF-PQ) по скалярному произведению; память: 100M × 512 × 2 байта ≈ 102 GB в fp16, значит сжатие или шардирование"
+    - "Две стадии: ANN достаёт top-k, затем re-ranking более сильной моделью, метаданными и бизнес-сигналами"
+    - "Адаптация к домену: сначала готовый CLIP, потом linear probe / adapter, полное дообучение — только если разрыв того стоит"
+    - "Оценка: recall@k на размеченных запросах, offline до online A/B; стоимость пересчёта embedding при смене модели"
+clip-image-search.answer:
+  en: |
+    **Indexing (offline).** Run the image encoder over all 100M images once, L2-normalise and store. At $d = 512$ in fp16: $10^8 \times 512 \times 2 \approx 102$ GB. That fits on a few machines but not on one in RAM comfortably, so use product quantisation (IVF-PQ, e.g. 64 bytes per vector → about 6.4 GB) or shard an HNSW index. New products are embedded in a streaming job.
+
+    **Query (online).** Text query → text encoder; image query → image encoder. Both land in the same space. Normalise, search the ANN index by inner product (= cosine) for the top few hundred. Text embeddings of frequent queries can be cached.
+
+    **Re-ranking.** ANN with PQ loses some accuracy. Re-score the candidates with exact vectors, then with a heavier model if latency allows (a cross-encoder or a larger CLIP), and blend in metadata: stock, category filter, price, popularity, personalisation.
+
+    **Domain quality.** Off-the-shelf CLIP is weak on fine product attributes (exact model, small text). Steps by cost:
+    1. Better query prompts and metadata filters.
+    2. A small adapter or projection trained on your click/purchase pairs (cheap, keeps the base model, keeps the index if you only adapt the query side).
+    3. Full contrastive fine-tuning on in-domain pairs. Biggest gains, but you must re-embed 100M images and watch for forgetting.
+
+    **Evaluation.** Labelled query sets with recall@k and nDCG, broken down by query type (long tail, attributes, brands). Then online A/B on clicks and conversion. Version the index with the model: every model change means a full re-embed, so plan the compute for it.
+  ru: |
+    **Индексация (offline).** Один раз прогоняем энкодер картинок по всем 100M фото, нормируем по L2 и сохраняем. При $d = 512$ в fp16: $10^8 \times 512 \times 2 \approx 102$ GB. Это влезает на несколько машин, но в RAM одной — с трудом, поэтому используем product quantization (IVF-PQ, например 64 байта на вектор → около 6.4 GB) или шардируем индекс HNSW. Новые товары кодируются потоковой задачей.
+
+    **Запрос (online).** Текстовый запрос → текстовый энкодер; картинка → энкодер картинок. Оба попадают в одно пространство. Нормируем, ищем в ANN-индексе по скалярному произведению (= косинус) несколько сотен лучших. Embedding частых текстовых запросов можно кешировать.
+
+    **Re-ranking.** ANN с PQ теряет часть точности. Пересчитываем кандидатов по точным векторам, затем, если позволяет задержка, более тяжёлой моделью (cross-encoder или CLIP побольше), и подмешиваем метаданные: наличие, фильтр категории, цена, популярность, персонализация.
+
+    **Качество в домене.** Готовый CLIP плохо различает тонкие атрибуты товаров (точную модель, мелкий текст). Шаги по стоимости:
+    1. Лучшие промпты для запросов и фильтры по метаданным.
+    2. Небольшой adapter или проекция, обученные на парах кликов/покупок (дёшево, базовая модель остаётся, индекс тоже, если адаптировать только сторону запроса).
+    3. Полное контрастивное дообучение на парах из домена. Самый большой выигрыш, но нужно пересчитать 100M embedding и следить за забыванием.
+
+    **Оценка.** Размеченные наборы запросов, recall@k и nDCG в разрезе типов запросов (длинный хвост, атрибуты, бренды). Затем online A/B по кликам и конверсии. Версия индекса привязана к модели: каждая смена модели — полный пересчёт embedding, под это нужно планировать вычисления.
+clip-image-search.follow_ups:
+  en: ["How do you roll out a new embedding model without a full downtime re-index?", "Users search for exact product codes. Does CLIP help there?"]
+  ru: ["Как выкатить новую модель embedding без простоя на полную переиндексацию?", "Пользователи ищут по точным артикулам. Поможет ли тут CLIP?"]
+
+clip-data-filtering.q: { en: "You are building a web-scale image–text dataset and want to filter it with CLIP score. How would you do it, and what are the risks?", ru: "Вы собираете датасет «картинка–текст» из интернета и хотите фильтровать его по CLIP score. Как это сделать и какие есть риски?" }
+clip-data-filtering.key_points:
+  en:
+    - "CLIP score = cosine between image and caption embeddings from a trained CLIP; keep pairs above a threshold or the top x%"
+    - "Cheap, scalable, removes clearly unrelated alt-text; LAION used it (LAION-400M: cosine ≥ 0.3 with ViT-B/32)"
+    - "Biases: the filter copies the teacher's view of the world: favours English, Western, text-in-image, stock-photo style"
+    - "Risk of feedback loop: the student can't learn beyond what the teacher already likes; diversity and long-tail concepts drop"
+    - "Also needed: dedup, NSFW/safety and PII filtering, eval-set decontamination, and measuring the effect by training small models"
+  ru:
+    - "CLIP score — косинус между embedding картинки и подписи из обученного CLIP; оставляем пары выше порога или лучшие x%"
+    - "Дёшево, масштабируется, убирает явно не связанный alt-text; так делали в LAION (LAION-400M: косинус ≥ 0.3 по ViT-B/32)"
+    - "Перекосы (bias): фильтр копирует взгляд учителя на мир: предпочитает английский, западный контент, текст на картинке, стиль стоковых фото"
+    - "Риск замкнутого круга: ученик не выйдет за пределы того, что нравится учителю; разнообразие и редкие концепции теряются"
+    - "Ещё нужно: дедупликация, фильтры NSFW/безопасности и персональных данных, очистка от пересечений с eval, проверка эффекта на маленьких моделях"
+clip-data-filtering.answer:
+  en: |
+    **How.** For each pair compute the cosine between the image and caption embeddings of an existing CLIP model. Drop pairs below a threshold, or keep the top fraction. LAION-400M kept pairs with a cosine of at least 0.3 under ViT-B/32; LAION-5B used 0.28 for English and a lower threshold (0.26) with a multilingual model for other languages. Scoring is one forward pass of a small model per pair, and image embeddings are often reused later for dedup and search, so it scales to billions.
+
+    Combine it with: exact and near-duplicate removal (image hashes, embedding clusters), language ID, safety and NSFW classifiers, PII removal, and removing images that overlap your eval sets.
+
+    **Risks.**
+    - **The filter has the teacher's biases.** It scores high what CLIP already understands: English captions, common Western objects, stock-photo style, images with the caption text printed in them. Non-English, rare cultures and unusual images are under-scored and removed, so the new dataset is less diverse.
+    - **Feedback loop.** A model trained on teacher-filtered data tends to inherit the teacher's blind spots. Its ceiling is shaped by the teacher.
+    - **Spurious high scores.** Images that contain the caption as text get a high score, which teaches OCR shortcuts.
+    - **Threshold choice is a trade-off.** Too strict loses scale and the long tail; too loose keeps noise.
+
+    **How to decide.** Do not trust the score alone. Train small proxy models on several filtered variants and compare them on a broad eval suite (zero-shot ImageNet, retrieval, robustness sets, and per-language and per-region slices). This is the approach of DataComp-style benchmarks. Look at samples just above and below the threshold by eye.
+  ru: |
+    **Как.** Для каждой пары считаем косинус между embedding картинки и подписи из готового CLIP. Убираем пары ниже порога или оставляем лучшую долю. В LAION-400M оставляли пары с косинусом не ниже 0.3 по ViT-B/32; в LAION-5B — 0.28 для английского и порог ниже (0.26) с мультиязычной моделью для остальных языков. Оценка — один проход небольшой модели на пару, а embedding картинок потом часто используют для дедупликации и поиска, так что это масштабируется до миллиардов.
+
+    Вместе с этим нужны: удаление точных и почти точных дублей (хеши картинок, кластеры embedding), определение языка, классификаторы безопасности и NSFW, удаление персональных данных, удаление картинок, которые пересекаются с вашими eval-наборами.
+
+    **Риски.**
+    - **У фильтра перекосы учителя.** Высокий score получает то, что CLIP уже понимает: английские подписи, обычные западные объекты, стиль стоковых фото, картинки с напечатанным текстом подписи. Неанглийские тексты, редкие культуры и необычные картинки получают низкий score и удаляются, датасет становится менее разнообразным.
+    - **Замкнутый круг.** Модель, обученная на данных, отобранных учителем, обычно наследует его слепые зоны. Её потолок задаёт учитель.
+    - **Ложно высокий score.** Картинки, где подпись написана текстом, получают высокий score, и модель учится срезать путь через OCR.
+    - **Выбор порога — компромисс.** Слишком строгий — теряем объём и длинный хвост; слишком мягкий — оставляем шум.
+
+    **Как решать.** Не доверять одному score. Обучить маленькие прокси-модели на нескольких вариантах фильтрации и сравнить их на широком наборе eval (zero-shot ImageNet, поиск, наборы на устойчивость, срезы по языкам и регионам). Так устроены бенчмарки в духе DataComp. Посмотреть глазами на примеры чуть выше и чуть ниже порога.
+clip-data-filtering.follow_ups:
+  en: ["How would you keep non-English data from being filtered out?", "Why not just use a caption-quality classifier instead of CLIP score?"]
+  ru: ["Как не выкинуть неанглийские данные при фильтрации?", "Почему бы не взять классификатор качества подписей вместо CLIP score?"]
+
+clip-finetune-vs-classifier.q: { en: "A team needs an image classifier for 40 classes of industrial defects. They have 5,000 labelled images. Do you use CLIP zero-shot, a linear probe, fine-tune CLIP, or train a supervised classifier?", ru: "Команде нужен классификатор картинок на 40 классов промышленных дефектов. Есть 5 000 размеченных картинок. Что берёте: CLIP zero-shot, linear probe, дообучение CLIP или обычный supervised классификатор?" }
+clip-finetune-vs-classifier.key_points:
+  en:
+    - "Zero-shot first as a free baseline, but defect jargon and close-up textures are far from web data: expect it to be weak"
+    - "Linear probe on frozen CLIP image features: minutes to train, strong with few labels, the default next step"
+    - "Full fine-tuning (or LoRA/partial unfreeze) when the probe plateaus and the domain shift is large; low LR, watch overfitting"
+    - "A supervised ImageNet-pretrained CNN/ViT is a fair competitor with 5,000 labels; open-vocabulary is not needed for a fixed label set"
+    - "Decide on a held-out set by data, latency and maintenance: new classes often? CLIP text side helps; fixed classes on edge? small supervised model"
+  ru:
+    - "Сначала zero-shot как бесплатный baseline, но жаргон дефектов и макро-текстуры далеки от данных из интернета: скорее всего, будет слабо"
+    - "Linear probe на замороженных признаках CLIP: обучается за минуты, силён при малом числе меток, это следующий шаг по умолчанию"
+    - "Полное дообучение (или LoRA / частичная разморозка), если probe упёрся в потолок и сдвиг домена большой; низкий LR, следить за переобучением"
+    - "Supervised CNN/ViT, предобученный на ImageNet, — честный конкурент при 5 000 меток; для фиксированного набора классов открытый словарь не нужен"
+    - "Решать по отложенной выборке с учётом данных, задержки и поддержки: часто новые классы? помогает текстовая часть CLIP; фиксированные классы на edge? маленькая supervised модель"
+clip-finetune-vs-classifier.answer:
+  en: |
+    I would run a ladder of cheap experiments on the same held-out split and let the numbers decide.
+
+    1. **Zero-shot CLIP.** An hour of work. Defect names ("porosity", "burr", "delamination") and close-up metal textures are rare on the web, so I expect it to be weak. It still tells you how far the domain is.
+    2. **Linear probe.** Freeze the CLIP image encoder, extract features once, train logistic regression. Minutes of compute. With 5,000 images (about 125 per class) this is often a strong result.
+    3. **Fine-tuning CLIP.** If the probe plateaus, unfreeze the top blocks or add LoRA, use a low learning rate and strong augmentation. A known trick is to initialise the head from the zero-shot text embeddings. Gains are largest when the domain shift is big, but overfitting risk is real at this data size.
+    4. **Supervised baseline.** An ImageNet-pretrained ConvNeXt or ViT fine-tuned on the same data. For texture-heavy close-ups it can match or beat CLIP, and it can be smaller and faster.
+
+    **Beyond accuracy.**
+    - Will new defect types appear? CLIP's text side lets you add a class with a prompt or a few examples.
+    - Latency and hardware: on an edge camera a small supervised CNN may be the only option.
+    - Class imbalance and per-class recall usually matter more than mean accuracy for defects. Pick by the metric the factory cares about (e.g. recall on critical defects at fixed false-alarm rate).
+  ru: |
+    Я бы прогнал лесенку дешёвых экспериментов на одной и той же отложенной выборке и решал по цифрам.
+
+    1. **Zero-shot CLIP.** Час работы. Названия дефектов ("porosity", "burr", "delamination") и макроснимки металла редко встречаются в интернете, так что, скорее всего, будет слабо. Зато видно, насколько далёк домен.
+    2. **Linear probe.** Замораживаем энкодер картинок CLIP, один раз извлекаем признаки, обучаем логистическую регрессию. Минуты вычислений. При 5 000 картинок (около 125 на класс) это часто сильный результат.
+    3. **Дообучение CLIP.** Если probe упёрся в потолок, размораживаем верхние блоки или добавляем LoRA, низкий learning rate и сильные аугментации. Известный приём — инициализировать голову текстовыми embedding из zero-shot. Выигрыш больше всего при сильном сдвиге домена, но на таком объёме данных риск переобучения реальный.
+    4. **Supervised baseline.** ConvNeXt или ViT, предобученный на ImageNet и дообученный на тех же данных. На макроснимках текстур он может сравняться с CLIP или обойти его, и при этом быть меньше и быстрее.
+
+    **Кроме точности.**
+    - Будут ли появляться новые типы дефектов? Текстовая часть CLIP позволяет добавить класс промптом или парой примеров.
+    - Задержка и железо: на edge-камере маленькая supervised CNN может оказаться единственным вариантом.
+    - Для дефектов дисбаланс классов и recall по каждому классу обычно важнее средней точности. Выбирать по метрике, важной заводу (например, recall на критичных дефектах при фиксированной доле ложных тревог).
+clip-finetune-vs-classifier.follow_ups:
+  en: ["How do you fine-tune CLIP without losing its robustness to distribution shift?", "Only 20 labelled images per class exist for 10 of the classes. What changes?"]
+  ru: ["Как дообучить CLIP и не потерять его устойчивость к сдвигу распределения?", "Для 10 классов есть только по 20 размеченных картинок. Что меняется?"]
+
+clip-small-batch.q: { en: "You have one node with 8 GPUs and 50M in-domain image–text pairs. Design the contrastive training setup.", ru: "У вас один узел с 8 GPU и 50M пар «картинка–текст» из своего домена. Спроектируйте контрастивное обучение." }
+clip-small-batch.key_points:
+  en:
+    - "Don't train from scratch: start from a public CLIP/SigLIP checkpoint and continue training"
+    - "Global batch matters for negatives: all-gather embeddings across the 8 GPUs, mixed precision, activation checkpointing"
+    - "Grow the batch further with gradient caching (two-pass trick), not plain gradient accumulation"
+    - "Consider the sigmoid loss: designed to work at smaller batches"
+    - "Options: lock the image tower (LiT) and train only the text side; handle false negatives; evaluate on in-domain retrieval and general zero-shot"
+  ru:
+    - "Не учить с нуля: взять публичный чекпоинт CLIP/SigLIP и продолжить обучение"
+    - "Общий batch важен для негативов: all-gather embedding между 8 GPU, mixed precision, activation checkpointing"
+    - "Увеличивать batch дальше через gradient caching (трюк в два прохода), а не обычное накопление градиента"
+    - "Рассмотреть sigmoid loss: он рассчитан на меньшие batch"
+    - "Варианты: заморозить башню картинок (LiT) и учить только текст; разобраться с ложными негативами; оценивать поиск в домене и общий zero-shot"
+clip-small-batch.answer:
+  en: |
+    **Start point.** 8 GPUs is far below what CLIP needed (hundreds of GPUs for weeks). Start from a public CLIP or SigLIP checkpoint and continue training on the 50M pairs. One or a few epochs is a realistic budget.
+
+    **Getting enough negatives.**
+    - All-gather embeddings across the 8 GPUs so every GPU sees the global batch as negatives.
+    - bf16, activation checkpointing and a moderate resolution to fit more samples per GPU.
+    - Plain gradient accumulation does **not** grow the number of negatives: each micro-batch only contrasts within itself. Use gradient caching instead: first compute embeddings for a large batch without the graph, compute the loss and the gradient w.r.t. embeddings, then re-run the encoders in chunks and backprop those gradients. You trade about one extra forward pass for a much larger contrastive batch.
+    - Or switch to the **sigmoid loss**, which does well at smaller batches.
+
+    **Cheaper variants.** If the images are like general photos and the text is domain-specific, freeze the image tower and train only the text side (LiT, "locked-image tuning"). Image embeddings can then be precomputed once, which makes training much cheaper and allows large batches.
+
+    **Data issues.** Dedupe and filter pairs; handle false negatives from repeated captions; keep a small share of general data to limit forgetting.
+
+    **Evaluation.** In-domain retrieval recall@k on a held-out set, plus a general zero-shot benchmark to watch forgetting. Track the logit scale and loss vs $\ln N$ as health checks.
+  ru: |
+    **Отправная точка.** 8 GPU — это намного меньше, чем нужно было CLIP (сотни GPU неделями). Берём публичный чекпоинт CLIP или SigLIP и продолжаем обучение на 50M пар. Реальный бюджет — одна или несколько эпох.
+
+    **Как получить достаточно негативов.**
+    - All-gather embedding между 8 GPU, чтобы каждый GPU видел весь общий batch как негативы.
+    - bf16, activation checkpointing и умеренное разрешение, чтобы влезло больше примеров на GPU.
+    - Обычное накопление градиента **не** увеличивает число негативов: каждый micro-batch сравнивается только сам с собой. Вместо этого gradient caching: сначала считаем embedding для большого batch без графа, считаем loss и градиент по embedding, потом заново прогоняем энкодеры по кускам и передаём эти градиенты. Цена — примерно один лишний forward, зато контрастивный batch намного больше.
+    - Или перейти на **sigmoid loss**, который хорошо работает на меньших batch.
+
+    **Более дешёвые варианты.** Если картинки похожи на обычные фото, а текст специфичный для домена, замораживаем башню картинок и учим только текстовую часть (LiT, "locked-image tuning"). Тогда embedding картинок можно посчитать один раз заранее: обучение сильно дешевле и можно брать большие batch.
+
+    **Данные.** Дедупликация и фильтрация пар; разобраться с ложными негативами из повторяющихся подписей; подмешивать немного общих данных, чтобы ограничить забывание.
+
+    **Оценка.** Recall@k поиска в домене на отложенной выборке плюс общий zero-shot бенчмарк, чтобы видеть забывание. Как проверку здоровья обучения следить за масштабом логитов и за loss относительно $\ln N$.
+clip-small-batch.follow_ups:
+  en: ["Walk me through exactly why gradient accumulation fails for contrastive losses.", "When is LiT a bad idea?"]
+  ru: ["Объясните точно, почему накопление градиента не работает для контрастивного loss.", "Когда LiT — плохая идея?"]
