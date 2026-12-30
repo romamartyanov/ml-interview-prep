@@ -785,3 +785,92 @@ gen-fine-tuning.a:
       Полный fine-tuning с Adam: около 16 байт × 12B = 192 GB ещё до активаций — нет. LoRA на базе в bf16: одни веса — 12B × 2 = 24 GB, Hugging Face намерил пик 26 GB — тоже не влезает. QLoRA: база в NF4 около 6 GB, LoRA ранга 4 на 4.67M параметров, закэшированные латенты и текстовые эмбеддинги, 8-битный Adam и checkpointing: пик около 9 GB на RTX 4090. Цена — шаги медленнее из-за распаковки весов: около 41 минуты на 700 шагов.
     - |-
       IP-Adapter читает картинку-референс через раздельный cross-attention (decoupled cross-attention). Его обучили один раз (около 22M параметров), поэтому обучения на пользователя нет, и результат мгновенный. Но сходство с объектом ниже, и он может скопировать позу или стиль референса. LoRA требует минут обучения на GPU для каждого пользователя и хранения адаптера, зато даёт лучшее сходство. Частый продуктовый ответ: IP-Adapter для мгновенного превью или бесплатного тарифа, обученная LoRA — для премиума.
+
+# ======================= Object detection =======================
+object-detection.answer:
+  en: |
+    **The task:** for every object, a box, a class and a score. The output list has any length. Inside the model there are thousands of candidates; a score threshold and NMS keep the good ones.
+
+    **Two-stage** (Faster R-CNN): a Region Proposal Network scores anchors and proposes about 1,000 regions; RoI Align crops a 7 × 7 feature patch for each; a head classifies (K + 1 classes, with background) and refines the box. **One-stage** (SSD, YOLO, RetinaNet, FCOS): a class and a box at every location of a feature pyramid, in one pass.
+
+    **Anchors** are fixed reference boxes (sizes × ratios) at every location. Match them by IoU: ≥ 0.5 positive, < 0.4 negative, in between ignored (RetinaNet), and each object's best anchor is always positive. Box targets: $d_x = (x - x_a)/w_a$, $d_y = (y - y_a)/h_a$, $d_w = \ln(w/w_a)$, $d_h = \ln(h/h_a)$.
+
+    **Losses:** classification (focal loss in dense detectors, because >99.9% of anchors are background) + box regression on positives (L1 / smooth L1 and GIoU).
+
+    **DETR:** 100 object queries, one-to-one Hungarian matching on −p(class) + 5·L1 − 2·GIoU; unmatched queries learn "no object", so duplicates are punished and no NMS is needed. The original trained for 500 epochs; Deformable DETR, denoising and RT-DETR made it fast to train and real-time.
+  ru: |
+    **Задача:** для каждого объекта бокс, класс и score. Длина списка на выходе любая. Внутри модели тысячи кандидатов; порог по score и NMS оставляют хорошие.
+
+    **Двухстадийный** (Faster R-CNN): сеть предложения регионов (RPN) оценивает anchors и предлагает около 1000 областей; RoI Align вырезает для каждой кусок признаков 7 × 7; голова классифицирует (K + 1 классов, с фоном) и уточняет бокс. **Одностадийный** (SSD, YOLO, RetinaNet, FCOS): класс и бокс в каждой точке пирамиды признаков за один проход.
+
+    **Anchors** — фиксированные опорные боксы (размеры × пропорции) в каждой точке. Их сопоставляют по IoU: ≥ 0.5 — позитив, < 0.4 — негатив, между ними — игнор (RetinaNet), а лучший anchor каждого объекта всегда позитив. Цели для бокса: $d_x = (x - x_a)/w_a$, $d_y = (y - y_a)/h_a$, $d_w = \ln(w/w_a)$, $d_h = \ln(h/h_a)$.
+
+    **Лоссы:** классификация (focal loss в плотных детекторах, потому что >99.9% anchors — фон) + регрессия боксов на позитивах (L1 / smooth L1 и GIoU).
+
+    **DETR:** 100 object queries, сопоставление один-к-одному венгерским алгоритмом по −p(класс) + 5·L1 − 2·GIoU; несопоставленные queries учат «нет объекта», поэтому дубли наказываются и NMS не нужен. Исходную версию обучали 500 эпох; Deformable DETR, denoising и RT-DETR сделали обучение быстрым, а инференс — реального времени.
+object-detection.faster:
+  en: |
+    - **Fast R-CNN → Faster R-CNN:** run the CNN once per image instead of once per region, then replace selective search with a learned RPN on the same features.
+    - **One-stage detectors:** no proposals, one dense pass; focal loss (RetinaNet) closed the accuracy gap.
+    - **FPN:** one network for all sizes; small objects on the stride-8 level, large ones on strides 32–128.
+    - **Anchor-free heads** (FCOS, CenterNet, YOLOv8): fewer settings and no anchor IoU table; CenterNet replaces NMS with a 3 × 3 max-pool on a heatmap.
+    - **NMS-free detectors** (DETR family, YOLOv10's one-to-one head): fixed post-processing, steady latency, simpler export.
+    - **Deployment:** smaller variants, lower input size (compute ∝ pixels), FP16/INT8 with TensorRT or OpenVINO, NMS inside the exported graph.
+  ru: |
+    - **Fast R-CNN → Faster R-CNN:** CNN запускается один раз на картинку, а не на каждую область; потом selective search заменили обучаемой RPN на тех же признаках.
+    - **Одностадийные детекторы:** без предложений, один плотный проход; focal loss (RetinaNet) закрыл разрыв в точности.
+    - **FPN:** одна сеть для всех размеров; маленькие объекты на уровне со stride 8, большие — на stride 32–128.
+    - **Головы без anchors** (FCOS, CenterNet, YOLOv8): меньше настроек и нет таблицы IoU с anchors; CenterNet заменяет NMS на max-pool 3 × 3 по heatmap.
+    - **Детекторы без NMS** (семейство DETR, голова one-to-one в YOLOv10): фиксированный постпроцессинг, стабильная latency, проще экспорт.
+    - **Деплой:** меньшие варианты, меньший вход (вычисления ∝ пикселям), FP16/INT8 через TensorRT или OpenVINO, NMS внутри экспортированного графа.
+object-detection.numbers:
+  en: |
+    - **76,725 anchors** for RetinaNet at 640 × 640: $(80^2 + 40^2 + 20^2 + 10^2 + 5^2) \times 9 = 8{,}525 \times 9$. SSD300: 8,732. YOLOv8 at 640: 8,400 points.
+    - **Thresholds:** Faster R-CNN RPN 0.7 / 0.3, second stage 0.5; RetinaNet 0.5 / 0.4.
+    - **Focal loss:** $\gamma = 2$, $\alpha = 0.25$; an easy negative at $p_t = 0.99$ is scaled by $10^{-4}$. Prior bias $-\ln 99 \approx -4.6$ so every anchor starts at $p = 0.01$.
+    - **Box encoding example:** anchor centre (32, 32), 64 × 64, object centre (64, 40), 80 × 40 → (0.5, 0.125, 0.223, −0.470).
+    - **DETR:** 100 queries, matching weights 1 / 5 / 2 (class / L1 / GIoU), "no object" weighted 0.1, 500 epochs; Deformable DETR: 10× fewer epochs.
+    - **COCO small objects:** area under 32² pixels, about 41% of all objects.
+  ru: |
+    - **76 725 anchors** у RetinaNet на 640 × 640: $(80^2 + 40^2 + 20^2 + 10^2 + 5^2) \times 9 = 8525 \times 9$. SSD300: 8732. YOLOv8 на 640: 8400 точек.
+    - **Пороги:** RPN в Faster R-CNN 0.7 / 0.3, вторая стадия 0.5; RetinaNet 0.5 / 0.4.
+    - **Focal loss:** $\gamma = 2$, $\alpha = 0.25$; лёгкий негатив с $p_t = 0.99$ умножается на $10^{-4}$. Bias из prior $-\ln 99 \approx -4.6$, чтобы каждый anchor стартовал с $p = 0.01$.
+    - **Пример кодирования бокса:** anchor с центром (32, 32), 64 × 64, объект с центром (64, 40), 80 × 40 → (0.5, 0.125, 0.223, −0.470).
+    - **DETR:** 100 queries, веса сопоставления 1 / 5 / 2 (класс / L1 / GIoU), «нет объекта» с весом 0.1, 500 эпох; Deformable DETR — в 10 раз меньше эпох.
+    - **Маленькие объекты в COCO:** площадь меньше 32² пикселей, около 41% всех объектов.
+object-detection.q:
+  en:
+    - "What does a detector output, and why is detection harder than classification?"
+    - "How does Faster R-CNN work, and how is it different from a one-stage detector?"
+    - "How are anchors matched to ground-truth boxes, and how is a box encoded?"
+    - "Why do dense detectors need focal loss?"
+    - "How does DETR work without anchors and without NMS?"
+  ru:
+    - "Что выдаёт детектор и почему детекция труднее классификации?"
+    - "Как работает Faster R-CNN и чем он отличается от одностадийного детектора?"
+    - "Как anchors сопоставляют с истинными боксами и как кодируют бокс?"
+    - "Зачем плотным детекторам focal loss?"
+    - "Как DETR работает без anchors и без NMS?"
+object-detection.a:
+  en:
+    - |-
+      For each object: a box (state the format, such as pixel xyxy), a class and a score; the list can be empty. It is harder because the number of objects is unknown, sizes vary hugely, the model must regress box coordinates, more than 99.9% of the candidates are background, and training needs a rule that decides which prediction learns which object. Quality is measured with mAP at IoU thresholds.
+    - |-
+      Stage 1: a Region Proposal Network on the backbone features scores every anchor as object or not and refines it; after NMS about 1,000 proposals remain. Stage 2: RoI Align crops a 7 × 7 feature patch per proposal, and a head predicts K + 1 classes and a refined box. A one-stage detector skips the proposals and predicts a class and a box at every location in one pass: faster and steadier, but it must handle the imbalance in the loss (focal loss) or the assignment.
+    - |-
+      Compute the IoU of every anchor with every object; each anchor takes its best object. IoU ≥ 0.5 → positive (class + box target), < 0.4 → negative (background, no box loss), in between → ignored; each object's best anchor is always positive. The box target is the centre shift divided by the anchor size and the log of the size ratio: $d_x = (x - x_a)/w_a$, $d_w = \ln(w/w_a)$. The log keeps it symmetric and decoded sizes positive.
+    - |-
+      RetinaNet at 640 has 76,725 anchors and maybe 50 positives. An easy negative with $p = 0.99$ costs only 0.01, but 76,700 of them sum to about 770, more than all the positives. Focal loss multiplies each term by $(1 - p_t)^2$: the easy negative drops to $10^{-6}$, while a hard positive keeps 81% of its loss. Add the prior initialisation (bias $-\ln 99$, start at $p = 0.01$) and normalise by the number of positives.
+    - |-
+      A backbone and a transformer encoder–decoder with 100 learned object queries; each query outputs a class (including "no object") and a box. In training, the Hungarian algorithm finds the one-to-one matching with the lowest cost (−p(class) + 5·L1 − 2·GIoU). Unmatched queries learn "no object", so a duplicate is punished and the model learns not to produce one: no NMS. The price was slow training (500 epochs); Deformable DETR, denoising and RT-DETR fixed it.
+  ru:
+    - |-
+      Для каждого объекта: бокс (назовите формат, например xyxy в пикселях), класс и score; список может быть пустым. Труднее, потому что число объектов неизвестно, размеры сильно различаются, модель должна регрессировать координаты боксов, больше 99.9% кандидатов — фон, а для обучения нужно правило, какое предсказание учит какой объект. Качество меряют через mAP при порогах IoU.
+    - |-
+      Стадия 1: сеть предложения регионов (RPN) на признаках backbone оценивает каждый anchor — объект или нет — и уточняет его; после NMS остаётся около 1000 предложений. Стадия 2: RoI Align вырезает кусок признаков 7 × 7 для каждого предложения, а голова предсказывает K + 1 классов и уточнённый бокс. Одностадийный детектор пропускает предложения и предсказывает класс и бокс в каждой точке за один проход: быстрее и стабильнее, но дисбаланс приходится решать в лоссе (focal loss) или в назначении меток.
+    - |-
+      Посчитайте IoU каждого anchor с каждым объектом; каждый anchor берёт свой лучший объект. IoU ≥ 0.5 → позитив (класс + цель для бокса), < 0.4 → негатив (фон, без лосса для бокса), между ними → игнор; лучший anchor каждого объекта всегда позитив. Цель для бокса — сдвиг центра, делённый на размер anchor, и логарифм отношения размеров: $d_x = (x - x_a)/w_a$, $d_w = \ln(w/w_a)$. Логарифм делает цель симметричной, а декодированные размеры — положительными.
+    - |-
+      У RetinaNet на 640 76 725 anchors и, может быть, 50 позитивов. Лёгкий негатив с $p = 0.99$ стоит всего 0.01, но 76 700 таких в сумме дают около 770 — больше всех позитивов. Focal loss умножает каждое слагаемое на $(1 - p_t)^2$: лёгкий негатив падает до $10^{-6}$, а трудный позитив сохраняет 81% своего лосса. Добавьте инициализацию через prior (bias $-\ln 99$, старт с $p = 0.01$) и нормировку на число позитивов.
+    - |-
+      Backbone и энкодер–декодер трансформера со 100 обучаемыми object queries; каждый query выдаёт класс (включая «нет объекта») и бокс. При обучении венгерский алгоритм находит сопоставление один-к-одному с наименьшей стоимостью (−p(класс) + 5·L1 − 2·GIoU). Несопоставленные queries учат «нет объекта», поэтому дубль наказывается, и модель учится их не делать: NMS не нужен. Ценой было медленное обучение (500 эпох); Deformable DETR, denoising и RT-DETR это исправили.
