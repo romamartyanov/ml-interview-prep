@@ -50,7 +50,9 @@ export default function PipelineSchedule({ t }: { t: Record<string, string> }) {
     ? `(p−1)/(v·m+p−1) = ${p - 1}/${vv * m + p - 1}`
     : `(p−1)/(m+p−1) = ${p - 1}/${m + p - 1}`;
   const firstStartLast = Math.min(...r.ops.filter((o) => o.stage === p - 1).map((o) => o.start));
-  const m10 = Math.ceil((9 * (p - 1)) / vv); // smallest m with bubble ≤ 10%
+  // smallest m with bubble ≤ 10%: (p−1)/(v·m+p−1) ≤ 0.1 ⇔ m ≥ 9(p−1)/v; interleaved also needs m to be a multiple of p
+  const m10raw = Math.ceil((9 * (p - 1)) / vv);
+  const m10 = sched === "interleaved" ? Math.ceil(m10raw / p) * p : m10raw;
 
   const vars = {
     p, m, v: vv, pm1: p - 1, mp: vv * m + p - 1, bubble: pct(r.bubble), cf: pct(r.closedForm), cfText, makespan: n1(r.makespan),

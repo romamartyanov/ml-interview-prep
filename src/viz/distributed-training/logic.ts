@@ -148,8 +148,12 @@ export interface CommInput {
  * Bytes one GPU sends per optimizer step, by kind, with the link each one uses.
  * Rank order TP → DP → PP (TP neighbours are adjacent GPUs, as in Megatron-LM's default), so a group stays inside one
  * node when stride × size ≤ GPUs per node: TP if t ≤ 8, DP if t·N ≤ 8, PP only if the whole job fits in one node.
- * - DP: ring all-reduce of the bf16 gradients, 2(N−1)/N × 2Ψ_local bytes, once per step (as the ZeRO paper counts it).
- *   ZeRO-3 adds an all-gather of the weights for the backward: 3(N−1)/N × 2Ψ_local, i.e. 1.5×.
+ * - DP, per forward-backward pass (the ZeRO paper's accounting): 2 passes over the bf16 model, 2(N−1)/N × 2Ψ_local bytes,
+ *   for DDP / ZeRO-1 / ZeRO-2 (reduce-scatter + all-gather); 3 passes for ZeRO-3 (weights gathered for forward and again
+ *   for backward, gradients reduce-scattered), i.e. 1.5×.
+ *   Per optimizer step with m accumulated micro-batches (default DeepSpeed / FSDP behaviour): DDP (no_sync) and ZeRO-1
+ *   sync once per step (2 passes); ZeRO-2 reduce-scatters its gradient shard after every micro-batch and all-gathers the
+ *   updated weights once (m + 1 passes); ZeRO-3 repeats all 3 passes for every micro-batch (3m).
  * - TP: 2 all-reduces forward + 2 backward per layer (+2 more when checkpointing recomputes the forward), each of the
  *   b·s·h bf16 activations: per layer per micro-batch (4 or 6) × 2(t−1)/t × b·s·h·2 bytes.
  * - PP: an inner stage sends its output activations forward and a gradient of the same size backward, b·s·h·2 bytes
@@ -159,8 +163,9 @@ export function commPerStep(c: CommInput) {
   const m = c.m ?? MICRO_BATCHES;
   const gpn = c.gpusPerNode ?? GPUS_PER_NODE;
   const { local } = modelStateBytes(c.model.params, c.zero, c.dp, c.tp, c.pp);
-  const dpFactor = c.zero === 3 ? 3 : 2;
-  const dp = c.dp > 1 ? (dpFactor * (c.dp - 1) * BYTES.grads * local) / c.dp : 0;
+  const pass = c.dp > 1 ? ((c.dp - 1) * BYTES.grads * local) / c.dp : 0; // one ring pass over the bf16 model shard
+  const dpPerPass = (c.zero === 3 ? 3 : 2) * pass; // one forward-backward, as the ZeRO paper counts it
+  const dp = (c.zero === 3 ? 3 * m : c.zero === 2 ? m + 1 : 2) * pass; // per optimizer step
   const act = c.micro * c.seq * c.model.hidden * 2; // one micro-batch of bf16 activations, b·s·h·2 bytes
   const layersPerStage = Math.ceil(c.model.layers / Math.max(1, c.pp));
   const tpAllReduces = 4 + (c.checkpointing ? 2 : 0);
@@ -174,7 +179,7 @@ export function commPerStep(c: CommInput) {
   };
   const bw = (l: Link) => (l === "nvlink" ? NVLINK_BW : NET_BW);
   return {
-    dp, tp, pp, tpPerLayer, tpAllReduces, act, m,
+    dp, dpPerPass, tp, pp, tpPerLayer, tpAllReduces, act, m,
     link,
     time: { dp: dp / bw(link.dp), tp: tp / bw(link.tp), pp: pp / bw(link.pp) },
   };

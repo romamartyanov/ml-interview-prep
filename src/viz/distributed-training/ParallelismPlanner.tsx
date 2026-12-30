@@ -85,7 +85,11 @@ export default function ParallelismPlanner({ t }: { t: Record<string, string> })
     if (key === "zero") {
       const st = ([0, 1, 2, 3] as const).map((z) => modelStateBytes(model.params, z, r.dp).total);
       const c0 = commPerStep({ ...pin, zero: 0, dp: r.dp }).dp;
-      return fmt(t["cap.zero"], { ...common, z0: fmtBytes(st[0]), z1: fmtBytes(st[1]), z2: fmtBytes(st[2]), z3: fmtBytes(st[3]), c0: fmtBytes(c0), c3: fmtBytes(r.comm.dp), ratio: num(r.comm.dp / c0) });
+      const c2 = commPerStep({ ...pin, zero: 2, dp: r.dp }).dp;
+      return fmt(t["cap.zero"], {
+        ...common, z0: fmtBytes(st[0]), z1: fmtBytes(st[1]), z2: fmtBytes(st[2]), z3: fmtBytes(st[3]), c0: fmtBytes(c0), c2: fmtBytes(c2),
+        c3pass: fmtBytes(r.comm.dpPerPass), c3: fmtBytes(r.comm.dp), ratio: num(r.comm.dpPerPass / c0), m: MICRO_BATCHES,
+      });
     }
     if (key === "long") {
       const noFlash = activationBytes({ ...pin, flash: false }).total;
