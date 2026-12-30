@@ -208,7 +208,7 @@ dpdeep.body:
 
     **Uneven data at the end of an epoch.** `DistributedSampler` with `drop_last=False` pads by repeating samples, so every rank gets the same number of batches. For training that is harmless. For evaluation it double-counts a few examples, so exact metrics need de-duplication or an all-gather of predictions. If one rank has one batch fewer, it skips a collective and the others hang (see the debugging section below).
 
-    **The reduce dtype.** Summing bf16 gradients from many ranks loses precision: bf16 has only 8 bits of mantissa. Many stacks reduce in fp32, or keep an fp32 gradient buffer. Check what yours does before blaming the optimizer for a noisier loss.
+    **The reduce dtype.** Summing bf16 gradients from many ranks loses precision: bf16 keeps only 8 significant bits (7 stored mantissa bits). Many stacks reduce in fp32, or keep an fp32 gradient buffer. Check what yours does before blaming the optimizer for a noisier loss.
 
     **Why 8 GPUs never match 1 GPU bit for bit.** Floating-point addition is not associative. The all-reduce adds in a different order than a single GPU would, and the order can change between runs. Expect tiny differences that grow over thousands of steps. A fair correctness check: 8 GPUs × micro-batch $b$ should match 1 GPU × micro-batch $b$ with 8 accumulation steps, on the same data, within rounding, for the first tens of steps. A large gap means a real bug: wrong loss scaling, BatchNorm, the same data on every rank, or a wrong global batch.
   ru: |
@@ -220,7 +220,7 @@ dpdeep.body:
 
     **Неровные данные в конце эпохи.** `DistributedSampler` с `drop_last=False` дополняет данные повторами примеров, чтобы у всех рангов было одинаковое число batch. Для обучения это безвредно. Для оценки несколько примеров считаются дважды, поэтому для точных метрик нужно убрать дубли или собрать предсказания через all-gather. Если у одного ранга на один batch меньше, он пропускает коллективную операцию, и остальные зависают (см. раздел про отладку ниже).
 
-    **Тип данных для редукции.** Сумма градиентов в bf16 со многих рангов теряет точность: у bf16 всего 8 бит мантиссы. Многие стеки делают редукцию в fp32 или держат буфер градиентов в fp32. Проверьте, что делает ваш, прежде чем винить оптимизатор в более шумном loss.
+    **Тип данных для редукции.** Сумма градиентов в bf16 со многих рангов теряет точность: у bf16 всего 8 значащих бит (7 хранимых бит мантиссы). Многие стеки делают редукцию в fp32 или держат буфер градиентов в fp32. Проверьте, что делает ваш, прежде чем винить оптимизатор в более шумном loss.
 
     **Почему 8 GPU никогда не совпадут с одной GPU бит в бит.** Сложение чисел с плавающей точкой не ассоциативно. All-reduce складывает в другом порядке, чем одна GPU, и порядок может меняться между запусками. Ждите крошечных отличий, которые растут за тысячи шагов. Честная проверка корректности: 8 GPU × micro-batch $b$ должны совпадать с 1 GPU × micro-batch $b$ с 8 шагами накопления, на тех же данных, с точностью до округления, на первых десятках шагов. Большой разрыв — это настоящий баг: неправильное масштабирование loss, BatchNorm, одни и те же данные на всех рангах или неверный глобальный batch.
 
@@ -255,7 +255,7 @@ zero.body:
     - ZeRO-1 and ZeRO-2: reduce-scatter of gradients $\Psi$ + all-gather of updated weights $\Psi$ = **$2\Psi$**, the same as DDP. Memory drops for free.
     - ZeRO-3: all-gather in forward $\Psi$ + all-gather in backward $\Psi$ + reduce-scatter of gradients $\Psi$ = **$3\Psi$**, so **1.5×** DDP.
 
-    One catch with gradient accumulation: DDP with `no_sync` syncs once per step, but ZeRO-3 must gather the weights again for **every micro-batch**. With $k$ micro-batches its traffic is about $3k\Psi$ per step. So with ZeRO-3, prefer fewer, larger micro-batches.
+    One catch with gradient accumulation: DDP with `no_sync` syncs once per step, but ZeRO-3 must gather the weights again (in forward and in backward) for **every micro-batch**. By default FSDP and DeepSpeed ZeRO-2/3 also reduce-scatter the gradients after every micro-batch, so with $k$ micro-batches the traffic is about $3k\Psi$ per step. FSDP can skip the reduce-scatter on the non-final micro-batches (`set_requires_gradient_sync(False)`, `no_sync` in FSDP1): that gives about $(2k+1)\Psi$, but each GPU must then hold full unsharded gradients until the last micro-batch, which big models cannot afford. So with ZeRO-3, prefer fewer, larger micro-batches.
 
     **Overlap.** ZeRO-3 would be slow if each layer waited for its own all-gather. So the library **prefetches**: while layer $i$ computes, the weights of layer $i+1$ are already being gathered. With a fast link and enough work per GPU, the extra 50% traffic hides behind compute.
 
@@ -263,7 +263,7 @@ zero.body:
 
     **HSDP** (hybrid sharding). Shard inside a group of GPUs, and keep full copies across groups. The all-gathers of weights then stay on fast links. Only one gradient all-reduce per step crosses the slow network. The group must be large enough to hold the model's sharded states. For a 7B model, one 8-GPU node is enough: 14 GB each.
 
-    **Offload.** ZeRO-Offload keeps the optimizer states in CPU memory and runs the Adam step on the CPU. ZeRO-Infinity can also move weights and states to NVMe drives. This lets a big model train on few GPUs. The price is traffic over PCIe, which is far slower than GPU memory, so steps get much slower. Use it when you have few GPUs and time to spare, not on a large cluster.
+    **Offload.** ZeRO-Offload keeps the fp32 optimizer states (and the gradients) in CPU memory and runs the Adam step on the CPU. ZeRO-Infinity can also move weights and states to NVMe drives. This lets a big model train on few GPUs. The price is traffic over PCIe, which is far slower than GPU memory, so steps get much slower. Use it when you have few GPUs and time to spare, not on a large cluster.
 
     **What ZeRO does not shard:** activations. Each GPU still keeps the activations of its own micro-batch. Against those you use activation checkpointing, or tensor and sequence parallelism.
   ru: |
@@ -294,7 +294,7 @@ zero.body:
     - ZeRO-1 и ZeRO-2: reduce-scatter градиентов $\Psi$ + all-gather обновлённых весов $\Psi$ = **$2\Psi$**, как в DDP. Память уменьшается бесплатно.
     - ZeRO-3: all-gather на forward $\Psi$ + all-gather на backward $\Psi$ + reduce-scatter градиентов $\Psi$ = **$3\Psi$**, то есть **в 1,5 раза** больше, чем DDP.
 
-    Подвох с накоплением градиентов: DDP с `no_sync` синхронизируется один раз за шаг, а ZeRO-3 должен заново собирать веса для **каждого micro-batch**. При $k$ micro-batch его трафик — около $3k\Psi$ за шаг. Поэтому с ZeRO-3 лучше меньше micro-batch, но крупнее.
+    Подвох с накоплением градиентов: DDP с `no_sync` синхронизируется один раз за шаг, а ZeRO-3 должен заново собирать веса (на forward и на backward) для **каждого micro-batch**. По умолчанию FSDP и DeepSpeed ZeRO-2/3 ещё и делают reduce-scatter градиентов после каждого micro-batch, поэтому при $k$ micro-batch трафик — около $3k\Psi$ за шаг. FSDP умеет пропускать reduce-scatter на всех micro-batch, кроме последнего (`set_requires_gradient_sync(False)`, `no_sync` в FSDP1): тогда выходит около $(2k+1)\Psi$, но каждая GPU до последнего micro-batch держит полные нешардированные градиенты, а большим моделям это не по карману. Поэтому с ZeRO-3 лучше меньше micro-batch, но крупнее.
 
     **Перекрытие.** ZeRO-3 был бы медленным, если бы каждый слой ждал свой all-gather. Поэтому библиотека делает **предвыборку (prefetch)**: пока считается слой $i$, веса слоя $i+1$ уже собираются. При быстрой связи и достаточной работе на GPU лишние 50% трафика прячутся за вычислениями.
 
@@ -302,7 +302,7 @@ zero.body:
 
     **HSDP** (гибридное шардирование). Шардировать внутри группы GPU, а между группами держать полные копии. Тогда all-gather весов идёт по быстрым связям. Медленную сеть пересекает только один all-reduce градиентов за шаг. Группа должна быть достаточно большой, чтобы в неё влезли шардированные состояния модели. Для модели 7B хватает одного узла на 8 GPU: по 14 GB на каждую.
 
-    **Выгрузка (offload).** ZeRO-Offload держит состояния оптимизатора в памяти CPU и делает шаг Adam на CPU. ZeRO-Infinity может выгружать ещё и веса, и состояния на NVMe-диски. Так большую модель можно обучать на немногих GPU. Цена — трафик по PCIe, который намного медленнее памяти GPU, поэтому шаги сильно замедляются. Используйте это, когда GPU мало, а время есть, но не на большом кластере.
+    **Выгрузка (offload).** ZeRO-Offload держит fp32-состояния оптимизатора (и градиенты) в памяти CPU и делает шаг Adam на CPU. ZeRO-Infinity может выгружать ещё и веса, и состояния на NVMe-диски. Так большую модель можно обучать на немногих GPU. Цена — трафик по PCIe, который намного медленнее памяти GPU, поэтому шаги сильно замедляются. Используйте это, когда GPU мало, а время есть, но не на большом кластере.
 
     **Чего ZeRO не шардирует:** активации. Каждая GPU по-прежнему хранит активации своего micro-batch. Против них — activation checkpointing или tensor и sequence parallelism.
 
@@ -317,13 +317,13 @@ act.body:
     \text{activations per layer} \approx s\,b\,h \left(34 + \frac{5\,a\,s}{h}\right) \text{ bytes}
     $$
 
-    Here $s$ is the sequence length, $b$ the micro-batch, $h$ the hidden size and $a$ the number of heads. The $34\,sbh$ part is the inputs of the matmuls, LayerNorms, GeLU and dropout masks. The $5as^2b$ part is the attention scores, softmax output and its dropout: it grows with $s^2$.
+    Here $s$ is the sequence length, $b$ the micro-batch, $h$ the hidden size and $a$ the number of heads. The $34\,sbh$ part is the inputs of the matmuls, LayerNorms, GeLU and dropout masks. The $5as^2b$ part is the $s \times s$ attention matrices of every head: the softmax output, its dropout mask and the dropout output. It grows with $s^2$.
 
     **Example, a 70B-class model** ($h$ = 8,192, $a$ = 64, 80 layers), at $s$ = 4,096 and $b$ = 1:
 
     - $sbh$ = 4,096 × 8,192 ≈ 33.6M. The bracket is 34 + 5 × 64 × 4,096 / 8,192 = 34 + 160 = 194.
     - Per layer: 33.6M × 194 ≈ 6.5 GB. For 80 layers: about **520 GB**.
-    - FlashAttention never stores the attention-score matrix, so the 160 part goes away: 34 × 33.6M ≈ 1.14 GB per layer, about **91 GB** for 80 layers. Still more than one GPU.
+    - FlashAttention never stores the $s \times s$ matrices (it keeps only small softmax statistics and recomputes the rest in backward), so the 160 part goes away: 34 × 33.6M ≈ 1.14 GB per layer, about **91 GB** for 80 layers. Still more than one GPU.
     - **Full activation checkpointing** keeps only each layer's input ($2\,sbh$ bytes ≈ 67 MB) and recomputes the rest in backward: 80 × 67 MB ≈ 5.4 GB, plus the inside of one layer at a time (≈ 1.1 GB).
 
     These numbers are a sketch. Llama-style layers (SwiGLU, GQA, RMSNorm) differ a little, and fused kernels change what is stored. Measure with `torch.cuda.max_memory_allocated()`.
@@ -345,13 +345,13 @@ act.body:
     \text{activations per layer} \approx s\,b\,h \left(34 + \frac{5\,a\,s}{h}\right) \text{ bytes}
     $$
 
-    Здесь $s$ — длина последовательности, $b$ — micro-batch, $h$ — размер скрытого слоя, $a$ — число голов. Часть $34\,sbh$ — это входы matmul, LayerNorm, GeLU и маски dropout. Часть $5as^2b$ — оценки attention, выход softmax и его dropout: она растёт как $s^2$.
+    Здесь $s$ — длина последовательности, $b$ — micro-batch, $h$ — размер скрытого слоя, $a$ — число голов. Часть $34\,sbh$ — это входы matmul, LayerNorm, GeLU и маски dropout. Часть $5as^2b$ — матрицы attention размером $s \times s$ для каждой головы: выход softmax, его маска dropout и выход dropout. Она растёт как $s^2$.
 
     **Пример: модель класса 70B** ($h$ = 8 192, $a$ = 64, 80 слоёв) при $s$ = 4 096 и $b$ = 1:
 
     - $sbh$ = 4 096 × 8 192 ≈ 33,6M. Скобка: 34 + 5 × 64 × 4 096 / 8 192 = 34 + 160 = 194.
     - На слой: 33,6M × 194 ≈ 6,5 GB. На 80 слоёв: около **520 GB**.
-    - FlashAttention не хранит матрицу оценок attention, поэтому слагаемое 160 исчезает: 34 × 33,6M ≈ 1,14 GB на слой, около **91 GB** на 80 слоёв. Всё ещё больше одной GPU.
+    - FlashAttention не хранит матрицы $s \times s$ (только маленькую статистику softmax, а остальное пересчитывает на backward), поэтому слагаемое 160 исчезает: 34 × 33,6M ≈ 1,14 GB на слой, около **91 GB** на 80 слоёв. Всё ещё больше одной GPU.
     - **Полный activation checkpointing** хранит только вход каждого слоя ($2\,sbh$ байт ≈ 67 MB), а остальное пересчитывает на backward: 80 × 67 MB ≈ 5,4 GB плюс внутренности одного слоя за раз (≈ 1,1 GB).
 
     Эти цифры — набросок. Слои в стиле Llama (SwiGLU, GQA, RMSNorm) немного отличаются, а fused-ядра меняют то, что хранится. Измеряйте через `torch.cuda.max_memory_allocated()`.
@@ -430,16 +430,16 @@ tpdeep.body:
     \text{activations per layer with TP + SP} \approx \frac{s\,b\,h}{t}\left(34 + \frac{5\,a\,s}{h}\right)
     $$
 
-    With TP alone, only part of the activations is split: $sbh\,(10 + 24/t + 5as/(ht))$, in the same paper. Add selective recomputation of attention (or use FlashAttention, which never stores the scores), and you are left with about $34\,sbh/t$ per layer. In the 70B example with $t$ = 8 that is 1.14 GB / 8 ≈ 0.14 GB per layer.
+    With TP alone, only part of the activations is split: $sbh\,(10 + 24/t + 5as/(ht))$, in the same paper. Add selective recomputation of attention (or use FlashAttention, which never stores the $s \times s$ matrices), and you are left with about $34\,sbh/t$ per layer. In the 70B example with $t$ = 8 that is 1.14 GB / 8 ≈ 0.14 GB per layer.
 
     **Context parallelism (CP)** splits the sequence across GPUs for **every** layer, attention included. The MLP and norms are per token, so they need nothing. Attention needs every query to see the keys and values of all earlier tokens. Two common ways:
 
     - **Ring attention:** each GPU keeps its queries and passes blocks of K and V around a ring of GPUs, computing attention against each block as it arrives. Communication overlaps with compute.
-    - **Ulysses** (DeepSpeed): an all-to-all switches from "each GPU has some tokens, all heads" to "each GPU has all tokens, some heads", attention runs locally, and another all-to-all switches back. The CP degree is limited by the number of heads.
+    - **Ulysses** (DeepSpeed): an all-to-all switches from "each GPU has some tokens, all heads" to "each GPU has all tokens, some heads", attention runs locally, and another all-to-all switches back. The CP degree cannot exceed the number of heads (with GQA, the number of KV heads).
 
-    With a causal mask, the early part of the sequence has less work than the late part. Implementations reorder the chunks (for example, give each GPU one early and one late chunk) to balance the load. Llama 3 405B used CP = 16 for its 128k-context training stage.
+    With a causal mask, the early part of the sequence has less work than the late part. Implementations reorder the chunks (for example, give each GPU one early and one late chunk) to balance the load. Llama 3 405B used CP = 16 for its 128k-context training stage, with a third variant: all-gather the K and V of the whole sequence, then compute attention for the local queries.
 
-    **Where TP stops helping.** As $t$ grows, each GPU's matmuls get thinner and use the GPU less well, while the communication per layer stays the same. Beyond one node it is too slow. With GQA there are also few KV heads to split (for example 8), so a larger $t$ means copying KV heads. Past that point, use pipeline or more data parallel.
+    **Where TP stops helping.** As $t$ grows, each GPU's matmuls get thinner and use the GPU less well, while the communication per layer stays the same. Beyond one node it is too slow. With GQA there are also few KV heads to split (for example 8), so a $t$ above that means replicating KV heads on several GPUs (if the framework supports it at all). Past that point, use pipeline or more data parallel.
   ru: |
     Почему это важно: на длинном контексте первыми заканчиваются не веса, а активации. Sequence и context parallelism — ответы, которых ждут интервьюеры.
 
@@ -449,16 +449,16 @@ tpdeep.body:
     \text{activations per layer with TP + SP} \approx \frac{s\,b\,h}{t}\left(34 + \frac{5\,a\,s}{h}\right)
     $$
 
-    С одним только TP делится лишь часть активаций: $sbh\,(10 + 24/t + 5as/(ht))$, в той же статье. Добавьте выборочный пересчёт attention (или FlashAttention, который не хранит оценки), и останется около $34\,sbh/t$ на слой. В примере с 70B при $t$ = 8 это 1,14 GB / 8 ≈ 0,14 GB на слой.
+    С одним только TP делится лишь часть активаций: $sbh\,(10 + 24/t + 5as/(ht))$, в той же статье. Добавьте выборочный пересчёт attention (или FlashAttention, который не хранит матрицы $s \times s$), и останется около $34\,sbh/t$ на слой. В примере с 70B при $t$ = 8 это 1,14 GB / 8 ≈ 0,14 GB на слой.
 
     **Context parallelism (CP)** делит последовательность между GPU для **всех** слоёв, включая attention. MLP и нормализации работают по токенам, им ничего не нужно. Attention нужно, чтобы каждый query видел ключи и значения всех предыдущих токенов. Два частых способа:
 
     - **Ring attention:** каждая GPU держит свои query и передаёт блоки K и V по кольцу GPU, считая attention с каждым блоком по мере прихода. Коммуникация перекрывается вычислениями.
-    - **Ulysses** (DeepSpeed): all-to-all переключает с «у каждой GPU часть токенов, все головы» на «у каждой GPU все токены, часть голов», attention считается локально, и ещё один all-to-all переключает обратно. Степень CP ограничена числом голов.
+    - **Ulysses** (DeepSpeed): all-to-all переключает с «у каждой GPU часть токенов, все головы» на «у каждой GPU все токены, часть голов», attention считается локально, и ещё один all-to-all переключает обратно. Степень CP не может быть больше числа голов (с GQA — числа KV-голов).
 
-    С каузальной маской в начале последовательности работы меньше, чем в конце. Реализации переставляют куски (например, дают каждой GPU один ранний и один поздний кусок), чтобы выровнять нагрузку. Llama 3 405B использовала CP = 16 на этапе обучения с контекстом 128k.
+    С каузальной маской в начале последовательности работы меньше, чем в конце. Реализации переставляют куски (например, дают каждой GPU один ранний и один поздний кусок), чтобы выровнять нагрузку. Llama 3 405B использовала CP = 16 на этапе обучения с контекстом 128k, причём третий вариант: собрать через all-gather K и V всей последовательности, а потом считать attention для своих query.
 
-    **Где TP перестаёт помогать.** С ростом $t$ matmul на каждой GPU становятся тоньше и хуже загружают GPU, а коммуникация на слой остаётся той же. За пределами узла это слишком медленно. С GQA ещё и KV-голов мало (например, 8), так что большее $t$ означает копирование KV-голов. Дальше — pipeline или больше data parallel.
+    **Где TP перестаёт помогать.** С ростом $t$ matmul на каждой GPU становятся тоньше и хуже загружают GPU, а коммуникация на слой остаётся той же. За пределами узла это слишком медленно. С GQA ещё и KV-голов мало (например, 8), так что $t$ больше этого числа означает копирование KV-голов на несколько GPU (если фреймворк это вообще поддерживает). Дальше — pipeline или больше data parallel.
 
 # ---------- pipeline parallel ----------
 h.pp: { en: "Pipeline parallelism: split by layers", ru: "Pipeline parallelism: делим по слоям" }
@@ -531,7 +531,7 @@ ppdeep.body:
 
     **Balancing the stages.** The pipeline runs at the speed of its slowest stage. The first stage also holds the embedding. The last holds the final norm, the output layer and the loss. With a large vocabulary these are heavy. Example: an output layer of 8,192 × 128,256 ≈ 1.05B parameters, more than one transformer layer of a 70B model (about 70B / 80 ≈ 0.9B). And the last stage computes the big logits. A common fix is to give the first and last stages fewer transformer layers. The first stage also keeps the most activations in 1F1B ($p$ micro-batches), so its memory is the tightest.
 
-    **PP with gradient accumulation and ZeRO.** In PP the micro-batches *are* the gradient accumulation: the gradients add up over $m$ micro-batches before one step. ZeRO-2 and ZeRO-3 do not mix well with this. Done naively, they reduce-scatter gradients (and ZeRO-3 re-gathers weights) on every micro-batch, multiplying the traffic. So with PP the data-parallel dimension usually shards only the optimizer state (ZeRO-1; Megatron's distributed optimizer works this way), and gradients are reduced once per step.
+    **PP with gradient accumulation and ZeRO.** In PP the micro-batches *are* the gradient accumulation: the gradients add up over $m$ micro-batches before one step. ZeRO-2 and ZeRO-3 do not mix well with this. Done naively, they reduce-scatter gradients (and ZeRO-3 re-gathers weights) on every micro-batch, multiplying the traffic; DeepSpeed's pipeline engine does not accept ZeRO-2 or ZeRO-3 at all. So with PP the data-parallel dimension often shards only the optimizer state (ZeRO-1; Megatron's distributed optimizer works this way), and gradients are reduced once per step. It is not the only choice: Llama 3 combined PP with FSDP that shards optimizer state and gradients but keeps the weights gathered between forward and backward.
 
     **Why PP is hard.** You must split the model code into stages, handle tied weights (embedding and output layer shared across first and last stage), make every stage agree on shapes, and debug deadlocks when send and recv do not match. A wrong micro-batch order in a custom schedule hangs the job with no error. Use a framework's schedule (Megatron-LM, DeepSpeed, PyTorch's `torch.distributed.pipelining`) rather than writing your own.
   ru: |
@@ -541,7 +541,7 @@ ppdeep.body:
 
     **Балансировка стадий.** Конвейер работает со скоростью самой медленной стадии. Первая стадия держит ещё и embedding. Последняя — финальную нормализацию, выходной слой и loss. При большом словаре это тяжело. Пример: выходной слой 8 192 × 128 256 ≈ 1,05B параметров, больше одного слоя трансформера модели 70B (около 70B / 80 ≈ 0,9B). И последняя стадия считает огромные логиты. Частое решение — дать первой и последней стадиям меньше слоёв трансформера. Ещё первая стадия в 1F1B держит больше всего активаций ($p$ micro-batch), поэтому с памятью у неё теснее всего.
 
-    **PP вместе с накоплением градиентов и ZeRO.** В PP micro-batch и *есть* накопление градиентов: градиенты складываются по $m$ micro-batch до одного шага. ZeRO-2 и ZeRO-3 с этим плохо сочетаются. В лоб они делают reduce-scatter градиентов (а ZeRO-3 ещё и заново собирает веса) на каждом micro-batch и умножают трафик. Поэтому при PP измерение data parallel обычно шардирует только состояние оптимизатора (ZeRO-1; так устроен distributed optimizer в Megatron), а градиенты редуцируются один раз за шаг.
+    **PP вместе с накоплением градиентов и ZeRO.** В PP micro-batch и *есть* накопление градиентов: градиенты складываются по $m$ micro-batch до одного шага. ZeRO-2 и ZeRO-3 с этим плохо сочетаются. В лоб они делают reduce-scatter градиентов (а ZeRO-3 ещё и заново собирает веса) на каждом micro-batch и умножают трафик; pipeline-движок DeepSpeed вообще не принимает ZeRO-2 и ZeRO-3. Поэтому при PP измерение data parallel часто шардирует только состояние оптимизатора (ZeRO-1; так устроен distributed optimizer в Megatron), а градиенты редуцируются один раз за шаг. Это не единственный вариант: Llama 3 сочетала PP с FSDP, который шардирует состояние оптимизатора и градиенты, но держит веса собранными между forward и backward.
 
     **Почему PP сложен.** Нужно разрезать код модели на стадии, обработать связанные веса (embedding и выходной слой, общие для первой и последней стадии), договориться о формах тензоров между стадиями и отлаживать взаимные блокировки (deadlock), когда send и recv не совпадают. Неправильный порядок micro-batch в своём расписании вешает задачу без всякой ошибки. Берите готовое расписание фреймворка (Megatron-LM, DeepSpeed, `torch.distributed.pipelining` в PyTorch), а не пишите своё.
 
@@ -610,7 +610,7 @@ code.body:
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4)          # after sharding, so the states are sharded too
     ```
 
-    The training loop looks like a single-GPU loop. For gradient accumulation, call `model.set_requires_gradient_sync(False)` on the non-final micro-steps. For checkpoints, use `torch.distributed.checkpoint` (DCP): each rank writes its own shards in parallel, and DCP can reshard on load to a different number of GPUs.
+    The training loop looks like a single-GPU loop. For gradient accumulation without communication, call `model.set_requires_gradient_sync(False)` on the non-final micro-steps; the price is full unsharded gradients (here in fp32) on every GPU until the last micro-step, so for big models keep syncing every micro-step. For checkpoints, use `torch.distributed.checkpoint` (DCP): each rank writes its own shards in parallel, and DCP can reshard on load to a different number of GPUs.
 
     **3. DeepSpeed ZeRO-3: a config fragment.** Set `"stage"` to 1, 2 or 3. Set `"device": "cpu"` in `offload_optimizer` for ZeRO-Offload.
 
@@ -620,6 +620,7 @@ code.body:
       "gradient_accumulation_steps": 8,
       "bf16": { "enabled": true },
       "gradient_clipping": 1.0,
+      "optimizer": { "type": "AdamW", "params": { "lr": 3e-4 } },
       "zero_optimization": {
         "stage": 3,
         "overlap_comm": true,
@@ -702,7 +703,7 @@ code.body:
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4)          # после шардирования, чтобы состояния тоже были шардами
     ```
 
-    Цикл обучения выглядит как на одной GPU. Для накопления градиентов вызывайте `model.set_requires_gradient_sync(False)` на всех micro-шагах, кроме последнего. Для checkpoint берите `torch.distributed.checkpoint` (DCP): каждый ранг параллельно пишет свои шарды, а при загрузке DCP умеет перешардировать на другое число GPU.
+    Цикл обучения выглядит как на одной GPU. Для накопления градиентов без обмена вызывайте `model.set_requires_gradient_sync(False)` на всех micro-шагах, кроме последнего; цена — полные нешардированные градиенты (здесь в fp32) на каждой GPU до последнего micro-шага, поэтому для больших моделей синхронизируйте на каждом micro-шаге. Для checkpoint берите `torch.distributed.checkpoint` (DCP): каждый ранг параллельно пишет свои шарды, а при загрузке DCP умеет перешардировать на другое число GPU.
 
     **3. DeepSpeed ZeRO-3: фрагмент конфига.** Поставьте `"stage"` в 1, 2 или 3. Для ZeRO-Offload поставьте `"device": "cpu"` в `offload_optimizer`.
 
@@ -712,6 +713,7 @@ code.body:
       "gradient_accumulation_steps": 8,
       "bf16": { "enabled": true },
       "gradient_clipping": 1.0,
+      "optimizer": { "type": "AdamW", "params": { "lr": 3e-4 } },
       "zero_optimization": {
         "stage": 3,
         "overlap_comm": true,
@@ -772,11 +774,11 @@ combine.body:
 
     </div>
 
-    Both fit in 80 GB. Note that FSDP gathers the weights again for **every micro-batch**, so its traffic scales with the number of micro-batches. Here 33 s of traffic can still hide behind 70 s of compute, while plan B adds about 12 s of TP communication that is hard to hide. At this scale FSDP alone is the simpler and probably faster choice.
+    Both fit in 80 GB. Note that FSDP gathers the weights again for **every micro-batch**, so its traffic scales with the number of micro-batches. (Skipping the reduce-scatter on the first three micro-batches would save a quarter of it, but needs the full unsharded gradients, 140 GB even in bf16, which do not fit.) Here 33 s of traffic can still hide behind 70 s of compute, while plan B adds about 12 s of TP communication that is hard to hide. At this scale FSDP alone is the simpler and probably faster choice.
 
     **Now scale to 512 GPUs with the same 4M-token batch.** Each GPU gets 4.19M / 512 ≈ 8k tokens, two sequences, one micro-batch: about 8.7 s of compute. But ZeRO-3's traffic per micro-batch does not shrink with more GPUs: it is still about $3\Psi$, ≈ 8.4 s. Communication now equals compute and cannot hide. This is the point where large runs move to TP inside the node plus PP. Then the data-parallel group syncs only each GPU's small slice, once per step. In plan B that is about $2\Psi/16$ per GPU: ≈ 13 GB at DP = 4, ≈ 17 GB at DP = 32. That is roughly 25–30× less than one ZeRO-3 micro-batch.
 
-    **A real layout.** Llama 3 405B was trained on up to 16,384 H100s. Its paper orders the dimensions as [TP, CP, PP, DP], innermost first, to match the network. On 16,384 GPUs with 8k sequences it used TP = 8, PP = 16, DP = 128 (8 × 16 × 128 = 16,384), at about 41% BF16 MFU. For the 128k-context stage it used TP = 8, CP = 16, PP = 16, DP = 8, at about 38%.
+    **A real layout.** Llama 3 405B was trained on up to 16,384 H100s. Its paper orders the dimensions as [TP, CP, PP, DP], innermost first, to match the network; DP there is FSDP-style sharding. On 16,384 GPUs with 8k sequences it used TP = 8, PP = 16, DP = 128 (8 × 16 × 128 = 16,384), at about 41% BF16 MFU. For the 128k-context stage it used TP = 8, CP = 16, PP = 16, DP = 8, at about 38%.
   ru: |
     Почему это важно: «как бы вы обучали модель 70B на 64 GPU?» — стандартный дизайн-вопрос на Senior. Ответ — это схема плюс арифметика за ней.
 
@@ -812,11 +814,11 @@ combine.body:
 
     </div>
 
-    Обе схемы влезают в 80 GB. Заметьте: FSDP заново собирает веса для **каждого micro-batch**, поэтому его трафик растёт с числом micro-batch. Здесь 33 с трафика ещё прячутся за 70 с вычислений, а схема B добавляет около 12 с коммуникации TP, которую трудно спрятать. На таком масштабе один FSDP — более простой и, скорее всего, более быстрый выбор.
+    Обе схемы влезают в 80 GB. Заметьте: FSDP заново собирает веса для **каждого micro-batch**, поэтому его трафик растёт с числом micro-batch. (Если пропустить reduce-scatter на первых трёх micro-batch, трафик уменьшится на четверть, но для этого нужны полные нешардированные градиенты — 140 GB даже в bf16, а они не влезают.) Здесь 33 с трафика ещё прячутся за 70 с вычислений, а схема B добавляет около 12 с коммуникации TP, которую трудно спрятать. На таком масштабе один FSDP — более простой и, скорее всего, более быстрый выбор.
 
     **Теперь масштабируем до 512 GPU с тем же batch в 4M токенов.** Каждой GPU достаётся 4,19M / 512 ≈ 8k токенов, две последовательности, один micro-batch: около 8,7 с вычислений. Но трафик ZeRO-3 на micro-batch не уменьшается с ростом числа GPU: он всё те же примерно $3\Psi$, ≈ 8,4 с. Коммуникация сравнялась с вычислениями и уже не прячется. В этот момент большие запуски переходят на TP внутри узла плюс PP. Тогда группа data parallel синхронизирует только маленький кусок каждой GPU, один раз за шаг. В схеме B это около $2\Psi/16$ на GPU: ≈ 13 GB при DP = 4, ≈ 17 GB при DP = 32. Это примерно в 25–30 раз меньше, чем один micro-batch в ZeRO-3.
 
-    **Реальная схема.** Llama 3 405B обучали на 16 384 H100 (максимум). В статье измерения упорядочены как [TP, CP, PP, DP], от внутреннего к внешнему, под устройство сети. На 16 384 GPU с последовательностями 8k использовали TP = 8, PP = 16, DP = 128 (8 × 16 × 128 = 16 384), при MFU около 41% в BF16. На этапе с контекстом 128k — TP = 8, CP = 16, PP = 16, DP = 8, около 38%.
+    **Реальная схема.** Llama 3 405B обучали на 16 384 H100 (максимум). В статье измерения упорядочены как [TP, CP, PP, DP], от внутреннего к внешнему, под устройство сети; DP там — шардирование в стиле FSDP. На 16 384 GPU с последовательностями 8k использовали TP = 8, PP = 16, DP = 128 (8 × 16 × 128 = 16 384), при MFU около 41% в BF16. На этапе с контекстом 128k — TP = 8, CP = 16, PP = 16, DP = 8, около 38%.
 
 # ---------- senior: performance & debugging ----------
 h.perf: { en: "Performance and debugging at scale", ru: "Производительность и отладка на масштабе" }
@@ -831,7 +833,7 @@ perf.body:
     \text{MFU} = \frac{6 \times 7 \times 10^9 \times 4.19 \times 10^6}{8.0 \times 64 \times 989 \times 10^{12}} \approx 35\%
     $$
 
-    For dense models, 30–50% is a typical range. Use the same formula backwards to estimate the step time before a run, then compare with what you measure. If the real step is 2× slower than the estimate at 40%, find out where the time goes.
+    For dense models, roughly 30–50% is a common range (a rule of thumb; Llama 3 405B reported 38–43%). Use the same formula backwards to estimate the step time before a run, then compare with what you measure. If the real step is 2× slower than the estimate at 40%, find out where the time goes.
 
     **Where the time goes.** Take a trace with the PyTorch profiler or Nsight Systems for a few steps. Look at the GPU timeline: compute kernels on one stream, NCCL kernels on another. Healthy: NCCL runs *under* compute. Unhealthy: gaps where the GPU waits for a collective, an exposed gradient sync at the end of backward, or a data loader that leaves the GPU idle at the start of each step.
 
@@ -845,7 +847,7 @@ perf.body:
     - ranks call collectives in a different order or with different shapes;
     - a rank crashed (out of memory), and the others keep waiting.
 
-    **Tools:** `NCCL_DEBUG=INFO` prints the topology and which transport is used (NVLink, InfiniBand, or a slow fallback over TCP sockets, a common cause of a 10× slowdown). `TORCH_DISTRIBUTED_DEBUG=DETAIL` checks that ranks call matching collectives. PyTorch's NCCL "flight recorder" can dump the last collectives each rank ran. `py-spy dump` on each process shows which line it is stuck on. The rank whose stack differs from the others is the culprit.
+    **Tools:** `NCCL_DEBUG=INFO` prints the topology and which transport is used (NVLink, InfiniBand, or a slow fallback over TCP sockets, a common cause of a large slowdown). `TORCH_DISTRIBUTED_DEBUG=DETAIL` checks that ranks call matching collectives. PyTorch's NCCL "flight recorder" can dump the last collectives each rank ran. `py-spy dump` on each process shows which line it is stuck on. The rank whose stack differs from the others is the culprit.
 
     **1 GPU vs N GPUs: why the loss differs.** In order of likelihood: a different global batch (and the same LR); every rank reading the same data (no sampler, or no `set_epoch`); the loss reduced as a mean of means with uneven token counts; BatchNorm with tiny local batches; dropout seeded identically; bf16 gradient reduction. Tiny differences from summation order are normal. A curve that is clearly worse is a bug. Run the accumulation equivalence check from the data-parallel section.
 
@@ -861,7 +863,7 @@ perf.body:
     \text{MFU} = \frac{6 \times 7 \times 10^9 \times 4.19 \times 10^6}{8.0 \times 64 \times 989 \times 10^{12}} \approx 35\%
     $$
 
-    Для плотных (dense) моделей 30–50% — типичный диапазон. Та же формула в обратную сторону даёт оценку времени шага до запуска; потом сравните её с измеренным. Если реальный шаг в 2 раза медленнее оценки при 40%, выясняйте, куда уходит время.
+    Для плотных (dense) моделей примерно 30–50% — частый диапазон (эмпирическое правило; у Llama 3 405B было 38–43%). Та же формула в обратную сторону даёт оценку времени шага до запуска; потом сравните её с измеренным. Если реальный шаг в 2 раза медленнее оценки при 40%, выясняйте, куда уходит время.
 
     **Куда уходит время.** Снимите трассу (trace) профайлером PyTorch или Nsight Systems на несколько шагов. Смотрите на шкалу GPU: вычислительные ядра в одном потоке (stream), ядра NCCL — в другом. Здоровая картина: NCCL идёт *под* вычислениями. Нездоровая: дыры, где GPU ждёт коллективную операцию, открытая синхронизация градиентов в конце backward или загрузчик данных, из-за которого GPU простаивает в начале каждого шага.
 
@@ -875,7 +877,7 @@ perf.body:
     - ранги вызывают коллективные операции в разном порядке или с разными формами тензоров;
     - один ранг упал (out of memory), а остальные продолжают ждать.
 
-    **Инструменты:** `NCCL_DEBUG=INFO` печатает топологию и используемый транспорт (NVLink, InfiniBand или медленный запасной вариант через TCP-сокеты — частая причина 10-кратного замедления). `TORCH_DISTRIBUTED_DEBUG=DETAIL` проверяет, что ранги вызывают совпадающие коллективные операции. «Бортовой самописец» (flight recorder) NCCL в PyTorch умеет выгрузить последние коллективные операции каждого ранга. `py-spy dump` на каждом процессе показывает, на какой строке он застрял. Ранг, чей стек отличается от остальных, и есть виновник.
+    **Инструменты:** `NCCL_DEBUG=INFO` печатает топологию и используемый транспорт (NVLink, InfiniBand или медленный запасной вариант через TCP-сокеты — частая причина сильного замедления). `TORCH_DISTRIBUTED_DEBUG=DETAIL` проверяет, что ранги вызывают совпадающие коллективные операции. «Бортовой самописец» (flight recorder) NCCL в PyTorch умеет выгрузить последние коллективные операции каждого ранга. `py-spy dump` на каждом процессе показывает, на какой строке он застрял. Ранг, чей стек отличается от остальных, и есть виновник.
 
     **1 GPU против N GPU: почему loss разный.** По вероятности: другой глобальный batch (при том же LR); все ранги читают одни и те же данные (нет sampler или нет `set_epoch`); loss усреднён как среднее средних при разном числе токенов; BatchNorm с крошечными локальными batch; одинаковый seed для dropout; редукция градиентов в bf16. Крошечные отличия из-за порядка суммирования — норма. Заметно худшая кривая — это баг. Сделайте проверку эквивалентности с накоплением из раздела про data parallel.
 
@@ -899,7 +901,7 @@ plan.body:
 
     **Sanity check against a published number.** Llama 2 70B was also trained on 2T tokens. Meta reported about 1.72M A100 GPU-hours. The same compute on A100s (312 TFLOP/s bf16 peak) gives 8.4 × 10²³ / (1.72 × 10⁶ × 3,600 × 312 × 10¹²) ≈ 43% MFU. So the 40% assumption is realistic.
 
-    **2. Failures are normal at scale.** The Llama 3 paper reports 466 job interruptions during a 54-day snapshot of pretraining on up to 16k H100s. 47 were planned maintenance, 419 unexpected: roughly one every 3 hours. About 78% of the unexpected ones were confirmed hardware issues, with GPU problems the largest category. They still reached over 90% effective training time, thanks to automation. Some faulty hardware does not crash but silently produces wrong numbers. So also watch for loss spikes that recur on specific nodes.
+    **2. Failures are normal at scale.** The Llama 3 paper reports 466 job interruptions during a 54-day snapshot of pretraining on up to 16k H100s. 47 were planned maintenance, 419 unexpected: roughly one every 3 hours. About 78% of the unexpected ones were attributed to confirmed or suspected hardware issues, and GPU problems were the largest category (58.7%). They still reached over 90% effective training time, thanks to automation. Some faulty hardware does not crash but silently produces wrong numbers. So also watch for loss spikes that recur on specific nodes.
 
     **3. How often to checkpoint.** Each failure loses the work since the last checkpoint: on average half the interval $T$, plus the restart time. Each checkpoint costs $\delta$ of stalled training. Young's approximation balances the two:
 
@@ -932,7 +934,7 @@ plan.body:
 
     **Сверка с опубликованной цифрой.** Llama 2 70B тоже обучали на 2T токенов. Meta сообщила примерно о 1,72M GPU-часов A100. Те же вычисления на A100 (пик 312 TFLOP/s в bf16) дают 8,4 × 10²³ / (1,72 × 10⁶ × 3 600 × 312 × 10¹²) ≈ 43% MFU. Значит, допущение в 40% реалистично.
 
-    **2. Сбои на масштабе — норма.** Статья про Llama 3 сообщает о 466 прерываниях задачи за 54-дневный отрезок предобучения на 16 тысячах H100 (максимум). 47 были плановым обслуживанием, 419 — неожиданными: примерно одно каждые 3 часа. Около 78% неожиданных оказались подтверждёнными проблемами железа, и больше всего было проблем с GPU. При этом благодаря автоматизации доля полезного времени обучения была больше 90%. Часть неисправного железа не падает, а молча выдаёт неверные числа. Поэтому следите ещё и за всплесками loss, которые повторяются на одних и тех же узлах.
+    **2. Сбои на масштабе — норма.** Статья про Llama 3 сообщает о 466 прерываниях задачи за 54-дневный отрезок предобучения на 16 тысячах H100 (максимум). 47 были плановым обслуживанием, 419 — неожиданными: примерно одно каждые 3 часа. Около 78% неожиданных приписали подтверждённым или вероятным проблемам железа, и больше всего было проблем с GPU (58,7%). При этом благодаря автоматизации доля полезного времени обучения была больше 90%. Часть неисправного железа не падает, а молча выдаёт неверные числа. Поэтому следите ещё и за всплесками loss, которые повторяются на одних и тех же узлах.
 
     **3. Как часто сохранять checkpoint.** Каждый сбой теряет работу со времени последнего checkpoint: в среднем половину интервала $T$ плюс время перезапуска. Каждый checkpoint стоит $\delta$ простоя обучения. Приближение Янга (Young) уравновешивает одно с другим:
 
