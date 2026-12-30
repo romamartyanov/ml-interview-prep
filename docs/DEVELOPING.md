@@ -20,7 +20,7 @@ Check a drill's reference solution and starter against its hidden tests:
 uv run --with numpy python scripts/check_drill.py src/content/drills/attention-numpy
 ```
 
-Screenshots for visual checks (needs `npx astro preview --port 4329` running):
+Screenshots for visual checks (needs `npx astro preview --port 4329` running; finds Chrome on macOS or Linux, `PORT=` and `CHROME=` override):
 
 ```sh
 preview/shot.sh attn "/ru/c/llm/self-attention/?depth=lead&theme=dark&step=6" 1360 3000

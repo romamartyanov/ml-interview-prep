@@ -42,7 +42,7 @@ Follow STYLE.md's accuracy rules. Name models/papers only when sure. If unsure a
 ## Verify before finishing (from your worktree)
 - `npm test`, `npm run i18n` (full coverage), `npx astro check` (0 errors), `npm run build` (no `[i18n]` warnings), the drill check.
 - `npx astro preview --port <your port>` in the background; headless screenshots of `/en/c/<track>/<slug>/` and `/ru/c/<track>/<slug>/` in light and dark (`?theme=dark`, `?depth=lead`, `?step=N`) and of `/en/drills/<drill>/`:
-  `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu --hide-scrollbars --user-data-dir="$(mktemp -d)" --force-device-scale-factor=2 --window-size=1360,1700 --virtual-time-budget=20000 --screenshot="$PWD/preview/<name>.png" "http://localhost:<port>/en/c/<track>/<slug>/?step=3"` — crop with `sips -c <h> <w> --cropOffset <y> <x> in.png --out out.png` and LOOK at them (Read tool). Fix anything broken, cramped or ugly. Stop the preview server at the end.
+  `PORT=<port> preview/shot.sh <name> "/en/c/<track>/<slug>/?step=3" 1360 1700 2` (finds Chrome on macOS or Linux; writes `preview/<name>.png`) — crop with `uv run --with pillow python preview/crop.py in.png out.png <x> <y> <w> <h>` and LOOK at them (Read tool). Fix anything broken, cramped or ugly. Stop the preview server at the end.
 - Commit on your branch: `git add` only your files and the two shared files (never blind `git add -A`), message ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Don't push or merge.
 
 ## Report back (concise)
