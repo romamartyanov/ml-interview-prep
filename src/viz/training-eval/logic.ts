@@ -95,9 +95,9 @@ interface StageDef {
 
 const grid = (a: number, b: number, step: number) => Array.from({ length: Math.round((b - a) / step) + 1 }, (_, i) => +(a + i * step).toFixed(6));
 
-/** SFT guardrail: lose at most this many points on the general benchmark. */
+/** SFT guardrail: lose at most this many points on the general benchmark. An example tolerance, not a standard. */
 export const SFT_GENERAL_TOL = 1.5;
-/** Diffusion guardrail: at most this share (%) of samples may be near-duplicates of training images. */
+/** Diffusion guardrail: at most this share (%) of samples may be near-duplicates of training images. An example limit, not a standard. */
 export const DIFF_DUP_MAX = 1;
 
 // ---- SFT, x = epoch 0..4. Win rate is judged against the starting model, so it starts at 50%.
