@@ -67,6 +67,8 @@ export const VIZ = [
   "PipelineSchedule",
   "AgentTrace",
   "AgentReliability",
+  "RouterPlayground",
+  "MoeCalculator",
 ] as const;
 
 export type Block =

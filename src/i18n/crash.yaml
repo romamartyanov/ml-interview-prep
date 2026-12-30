@@ -1151,3 +1151,96 @@ debugging-training.a:
       fp16 переполняется выше 65 504 и обнуляет маленькие градиенты, поэтому ему нужен loss scaling: GradScaler начинает с $2^{16}$, при Inf/NaN пропускает шаг и уменьшает масштаб вдвое, после 2000 чистых шагов удваивает; unscale до клиппинга. У bf16 диапазон fp32, но 8 значащих бит: loss scaling не нужен, но нужны fp32 master-веса.
     - |-
       Глобальный батч вырос в 8 раз: пересчитать LR и warmup. `DistributedSampler.set_epoch` каждую эпоху. Метрики собраны со всех rank, без дублей, которые добавил sampler. BatchNorm на каждой GPU (SyncBN). Одинаковые веса на всех rank (загрузка checkpoint, `sync_module_states` у FSDP). `no_sync` и нормировка loss при накоплении.
+
+# ---------------- moe ----------------
+moe.answer:
+  en: |
+    **A mixture-of-experts (MoE) layer replaces the FFN with $N$ expert FFNs and a router** that sends each token to its top $k$. The output is $\sum g_i E_i(x)$ over the chosen experts, where the gates $g_i$ are router probabilities (renormalised over the top $k$ in Mixtral; the raw probability for Switch top-1). The gate must multiply the output: top-k itself has no gradient, so that product is how the router learns.
+
+    **Total vs active:** memory follows all parameters, compute follows the active ones. Mixtral 8x7B: 46.7B total, 12.9B active (only the FFN is copied, so not 56B). DeepSeek-V3: 671B total, 37B active, 256 routed experts plus 1 shared, top-8. FLOPs per token ≈ 2 × active.
+
+    **Load balancing is the core problem:** without it the router collapses onto a few experts. Switch aux loss $\alpha N \sum f_i P_i$ ($f_i$ = share of tokens sent, $P_i$ = mean probability; = 1 at uniform; $\alpha = 0.01$). Capacity = CF × tokens / experts (× k for top-k); overflow tokens are dropped and pass through the residual; dropless kernels avoid this. DeepSeek-V3 balances with a per-expert bias used only for choosing experts (±γ per step) plus a tiny sequence-wise loss. Router z-loss and an fp32 router fight instability.
+
+    **Serving:** all experts must be in memory; at batch 1 decode reads about the active weights, but already at small batches most experts are touched ($N(1-(1-k/N)^B)$ under uniform routing), so MoE is cheap per token only at large batch. Expert parallelism needs all-to-all twice per MoE layer; hot experts are replicated (EPLB).
+  ru: |
+    **Слой mixture of experts (MoE) заменяет FFN на $N$ FFN-экспертов и роутер**, который отправляет каждый токен к его top-$k$. Выход — $\sum g_i E_i(x)$ по выбранным экспертам, где гейты $g_i$ — вероятности роутера (в Mixtral перенормированные по top-$k$; в Switch top-1 — исходная вероятность). Гейт обязан умножать выход: у самого top-k градиента нет, и роутер учится именно через это произведение.
+
+    **Все и активные параметры:** память идёт по всем параметрам, вычисления — по активным. Mixtral 8x7B: 46,7B всего, 12,9B активных (копируется только FFN, поэтому не 56B). DeepSeek-V3: 671B всего, 37B активных, 256 маршрутизируемых экспертов плюс 1 общий, top-8. FLOPs на токен ≈ 2 × активные.
+
+    **Главная проблема — балансировка нагрузки:** без неё роутер коллапсирует на нескольких экспертов. Aux loss Switch $\alpha N \sum f_i P_i$ ($f_i$ — доля отправленных токенов, $P_i$ — средняя вероятность; = 1 при равномерности; $\alpha = 0.01$). Ёмкость = CF × токены / эксперты (× k для top-k); токены сверх неё выбрасываются и идут через residual; dropless-ядра этого избегают. DeepSeek-V3 балансирует смещением эксперта, которое используется только для выбора (±γ за шаг), плюс крошечный лосс по последовательности. Router z-loss и роутер в fp32 борются с нестабильностью.
+
+    **Сервинг:** все эксперты должны быть в памяти; при batch 1 decode читает примерно активные веса, но уже при небольших batch затрагивается большинство экспертов ($N(1-(1-k/N)^B)$ при равномерной маршрутизации), поэтому MoE дешёвая на токен только при большом batch. Expert parallelism требует all-to-all дважды на слой MoE; горячих экспертов копируют (EPLB).
+moe.faster:
+  en: |
+    - **Top-1 routing (Switch):** less router compute, half the capacity buffer of top-2, less communication.
+    - **Fine-grained + shared experts (DeepSeekMoE):** many small experts, more combinations for the same FLOPs; the shared expert holds common knowledge.
+    - **Dropless kernels (MegaBlocks):** block-sparse matmuls, no padding and no dropped tokens; up to 40% faster than Tutel in the paper.
+    - **Node-limited routing (DeepSeek-V3):** each token reaches at most 4 nodes, one InfiniBand send per node, then NVLink.
+    - **Overlap (DualPipe):** hide the all-to-all behind compute of another micro-batch chunk.
+    - **FP8 / 4-bit experts:** experts are most of the bytes; gpt-oss ships MXFP4 MoE weights so the 117B model fits one 80 GB GPU.
+    - **Sparse upcycling:** start the MoE from a dense checkpoint (experts copied from the MLP) for about 50% of the dense pre-training cost.
+  ru: |
+    - **Маршрутизация top-1 (Switch):** меньше вычислений роутера, вдвое меньше буфер ёмкости, чем у top-2, меньше коммуникации.
+    - **Мелкие и общие эксперты (DeepSeekMoE):** много маленьких экспертов, больше сочетаний при тех же FLOPs; общий эксперт держит общие знания.
+    - **Dropless-ядра (MegaBlocks):** блочно-разреженные умножения, без заполнения и без выброшенных токенов; в статье до 40% быстрее Tutel.
+    - **Маршрутизация с ограничением по узлам (DeepSeek-V3):** каждый токен попадает максимум на 4 узла, одна отправка по InfiniBand на узел, дальше NVLink.
+    - **Перекрытие (DualPipe):** all-to-all прячется за вычислениями другого куска micro-batch.
+    - **Эксперты в FP8 / 4 битах:** эксперты — большая часть байтов; gpt-oss поставляет веса MoE в MXFP4, и модель на 117B помещается в одну GPU на 80 GB.
+    - **Sparse upcycling:** MoE стартует с плотного checkpoint (эксперты скопированы из MLP) примерно за 50% стоимости плотного претрейна.
+moe.numbers:
+  en: |
+    - **Mixtral 8x7B:** $d$ = 4096, FFN 14336, 32 layers, 8 experts, top-2; one expert 176M; **46.7B total / 12.9B active**; 93 GB in bf16; ≈ 25.5 GFLOPs per token.
+    - **DeepSeek-V3:** 61 layers (first 3 dense), 256 routed + 1 shared, top-8, expert FFN 2048; **671B / 37B**; checkpoint 685B with the 14B MTP module; sigmoid gates × 2.5; γ = 0.001; seq-wise α = 0.0001; at most 4 nodes per token.
+    - **Kimi K2:** 1.04T / 32.6B, 384 experts + 1 shared, top-8; ≈ 1.04 TB in FP8 → 13 × 80 GB GPUs just for weights.
+    - **Switch:** aux $\alpha$ = 0.01, value 1 at uniform; usually < 1% tokens dropped; T5-Base quality 7× faster at equal FLOPs. **ST-MoE:** z-loss $c_z$ = 0.001; top-2, CF 1.25 train.
+    - **Capacity example:** 4096 tokens, 64 experts, top-2, CF 1.25 → 160 slots; 20% padding at perfect balance.
+    - **Distinct experts:** Mixtral batch 8 → $8(1 - 0.75^8) \approx 7.2$; DeepSeek-V3 batch 64 → ≈ 222 of 256.
+  ru: |
+    - **Mixtral 8x7B:** $d$ = 4096, FFN 14336, 32 слоя, 8 экспертов, top-2; один эксперт 176M; **46,7B всего / 12,9B активных**; 93 GB в bf16; ≈ 25,5 GFLOPs на токен.
+    - **DeepSeek-V3:** 61 слой (первые 3 плотные), 256 маршрутизируемых + 1 общий, top-8, FFN эксперта 2048; **671B / 37B**; checkpoint 685B вместе с модулем MTP на 14B; гейты sigmoid × 2,5; γ = 0,001; α по последовательности = 0,0001; не больше 4 узлов на токен.
+    - **Kimi K2:** 1,04T / 32,6B, 384 эксперта + 1 общий, top-8; ≈ 1,04 TB в FP8 → 13 GPU по 80 GB только под веса.
+    - **Switch:** aux $\alpha$ = 0,01, значение 1 при равномерности; обычно < 1% выброшенных токенов; качество T5-Base в 7 раз быстрее при равных FLOPs. **ST-MoE:** z-loss $c_z$ = 0,001; top-2, CF 1,25 на обучении.
+    - **Пример ёмкости:** 4096 токенов, 64 эксперта, top-2, CF 1,25 → 160 слотов; 20% заполнения при идеальном балансе.
+    - **Разные эксперты:** Mixtral при batch 8 → $8(1 - 0.75^8) \approx 7.2$; DeepSeek-V3 при batch 64 → ≈ 222 из 256.
+moe.q:
+  en:
+    - "Why is Mixtral 8x7B 46.7B parameters and not 56B, and how many are active per token?"
+    - "Why must the gate weight multiply the expert output?"
+    - "Write the Switch load-balancing loss. What is it at uniform routing?"
+    - "What is the capacity factor, and what happens to tokens over capacity?"
+    - "How does DeepSeek-V3 balance experts without an auxiliary loss?"
+    - "Is an MoE cheaper to serve than a dense model with the same active parameters?"
+  ru:
+    - "Почему у Mixtral 8x7B 46,7B параметров, а не 56B, и сколько из них активно на токен?"
+    - "Почему вес гейта обязан умножать выход эксперта?"
+    - "Запишите лосс балансировки Switch. Чему он равен при равномерной маршрутизации?"
+    - "Что такое capacity factor и что происходит с токенами сверх ёмкости?"
+    - "Как DeepSeek-V3 балансирует экспертов без вспомогательного лосса?"
+    - "Дешевле ли сервить MoE, чем плотную модель с тем же числом активных параметров?"
+moe.a:
+  en:
+    - |-
+      Only the FFN is copied 8 times; attention (1.34B), embeddings (0.26B) and norms are shared. Experts: $3 \times 4096 \times 14336 \approx 176$M each, × 8 × 32 ≈ 45.1B. Total ≈ 46.7B. Active: 2 experts per layer → 1.34 + 11.27 + 0.26 ≈ 12.9B. Memory follows the total (93 GB bf16), compute the active part.
+    - |-
+      Choosing the top $k$ is a hard decision with no gradient. The router learns only through the gate values that scale the expert outputs. With top-1 and renormalisation the gate is always 1 and the router gets no gradient from the main loss, which is why Switch multiplies by the raw probability $p_i$.
+    - |-
+      $\alpha N \sum_i f_i P_i$: $f_i$ = fraction of tokens dispatched to expert $i$, $P_i$ = mean router probability for $i$. Uniform: $f_i = P_i = 1/N$ → exactly 1, so the loss is $\alpha$ (0.01 in Switch). The gradient flows only through $P$, because $f$ comes from an arg-max. HF's version reports $k$ at uniform for top-$k$.
+    - |-
+      Each expert gets a fixed buffer: CF × tokens / experts (× $k$ for top-$k$ in most frameworks). Assignments beyond it are dropped in token order: that expert skips the token, which then passes on through the residual (or its other expert). Bigger CF = fewer drops but more padding; dropless kernels avoid both.
+    - |-
+      Each expert has a bias added to its score only when choosing the top $k$; the gate uses the unbiased score. After each step, overloaded experts' biases go down by γ and underloaded ones go up (γ = 0.001). No competing gradient. A tiny sequence-wise aux loss (α = 0.0001) stays against extreme imbalance within a sequence.
+    - |-
+      Same FLOPs per token, but it needs memory for all experts, and decode is memory-bound. At batch 1 it reads about the active weights; already at small batches it reads most experts (Mixtral batch 8: ≈ 7.2 of 8 per layer). So per step it is slower than the dense model; per token it is cheap only with large batches on a big deployment.
+  ru:
+    - |-
+      8 раз копируется только FFN; attention (1,34B), эмбеддинги (0,26B) и нормализации общие. Эксперты: $3 \times 4096 \times 14336 \approx 176$M каждый, × 8 × 32 ≈ 45,1B. Всего ≈ 46,7B. Активных: 2 эксперта в слое → 1,34 + 11,27 + 0,26 ≈ 12,9B. Память идёт по всем (93 GB bf16), вычисления — по активным.
+    - |-
+      Выбор top-$k$ — жёсткое решение без градиента. Роутер учится только через значения гейтов, которые масштабируют выходы экспертов. С top-1 и перенормировкой гейт всегда равен 1, и роутер не получает градиента от основного лосса; поэтому Switch умножает на исходную вероятность $p_i$.
+    - |-
+      $\alpha N \sum_i f_i P_i$: $f_i$ — доля токенов, отправленных эксперту $i$, $P_i$ — средняя вероятность роутера для $i$. Равномерно: $f_i = P_i = 1/N$ → ровно 1, и лосс равен $\alpha$ (0,01 в Switch). Градиент идёт только через $P$, потому что $f$ получается из arg-max. Версия HF для top-$k$ при равномерности показывает $k$.
+    - |-
+      Каждый эксперт получает буфер фиксированного размера: CF × токены / эксперты (× $k$ для top-$k$ в большинстве фреймворков). Назначения сверх него выбрасываются по порядку токенов: этот эксперт пропускает токен, и тот идёт дальше через residual (или через своего второго эксперта). Больший CF — меньше выброшенных, но больше заполнения; dropless-ядра избегают и того и другого.
+    - |-
+      У каждого эксперта есть смещение, которое прибавляется к оценке только при выборе top-$k$; гейт берёт оценку без смещения. После каждого шага смещения перегруженных экспертов уменьшаются на γ, недогруженных — растут (γ = 0,001). Конкурирующего градиента нет. Остаётся крошечный aux loss по последовательности (α = 0,0001) против крайнего дисбаланса внутри последовательности.
+    - |-
+      FLOPs на токен те же, но нужна память под всех экспертов, а decode ограничен памятью. При batch 1 читаются примерно активные веса; уже при небольших batch — большинство экспертов (Mixtral при batch 8: ≈ 7,2 из 8 в слое). Поэтому за шаг она медленнее плотной модели; на токен дешевле только при больших batch в большом развёртывании.
