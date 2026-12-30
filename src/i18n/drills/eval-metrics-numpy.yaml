@@ -1,0 +1,136 @@
+# Text of the eval-metrics-numpy drill. Code and tests: src/content/drills/eval-metrics-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "LLM evaluation statistics in numpy", ru: "Статистика оценки LLM на numpy" }
+body:
+  en: |
+    Write the statistics behind an honest LLM evaluation, using **numpy only**. A benchmark score is a noisy estimate, and an LLM judge has biases of its own. Interviewers check four things: that you can put an error bar on a score, that you compare two models on the **same** questions, that you measure how far a judge agrees with humans beyond chance, and that you turn pairwise votes into a ranking.
+
+    `correct`, `a`, `b` and the claim lists hold 0/1 values: 1 means the answer was right (or the claim was supported). Inputs may be Python lists or numpy arrays. **Do not modify them.**
+
+    1. `accuracy_ci(correct, z=1.96)` → floats `(acc, low, high)`: accuracy with a normal-approximation confidence interval.
+
+       $$
+       \hat{p} = \frac{1}{N}\sum_{q=1}^{N} c_q, \qquad \hat{p} \pm z\,\sqrt{\frac{\hat{p}\,(1-\hat{p})}{N}}
+       $$
+
+       In words: each question is a coin flip with an unknown chance $p$ of being right. The standard error of the mean of $N$ flips is $\sqrt{p(1-p)/N}$, and $z = 1.96$ covers 95%. Example: 80 of 100 correct gives $\sqrt{0.8 \cdot 0.2 / 100} = 0.04$, so the interval is $0.8 \pm 1.96 \cdot 0.04 = (0.722, 0.878)$. Keep the numbers in mind: on 1000 questions at 50% accuracy the interval is $\pm 1.96 \cdot \sqrt{0.25 / 1000} \approx \pm 3.1$ points. Do not clip the interval to $[0, 1]$. Note the weak spot: at 100% accuracy the width is 0, which is clearly wrong. The Wilson interval fixes this for small $N$ or accuracy near 0 or 1.
+    2. `paired_bootstrap(a, b, n_boot=2000, seed=0)` → floats `(mean_diff, low, high)`: a 95% interval for the accuracy gap between two models that answered the **same** $N$ questions.
+
+       $$
+       d_q = a_q - b_q, \qquad \bar{d}^{(k)} = \frac{1}{N}\sum_{q \in S_k} d_q \;\; (k = 1, \dots, B), \qquad (\text{low}, \text{high}) = \big(P_{2.5}(\bar{d}^{(k)}),\; P_{97.5}(\bar{d}^{(k)})\big)
+       $$
+
+       In words: draw $N$ question indices with replacement (the sample $S_k$), compute the mean difference on that sample, and repeat $B$ = `n_boot` times. The 2.5th and 97.5th percentiles of those means are the interval. Resample **questions**, and use the same indices for both models. Why it matters: easy questions are easy for both models, so $a$ and $b$ are correlated, and $\operatorname{Var}(a - b) = \operatorname{Var}(a) + \operatorname{Var}(b) - 2\operatorname{Cov}(a, b)$ is much smaller than the unpaired sum. A paired test can show a real 2-point gap that two separate intervals would hide. Hint: create `rng = np.random.default_rng(seed)` inside the function. Build one index matrix with `rng.integers(0, N, size=(n_boot, N))`, then use `d[idx].mean(axis=1)` and `np.percentile`. The tests do not need your exact random numbers. They check that the same seed gives the same result and that the width is right.
+    3. `cohen_kappa(x, y)` → float: agreement between two raters (for example an LLM judge and a human) on integer labels, corrected for chance.
+
+       $$
+       p_o = \frac{1}{N}\sum_{q} [x_q = y_q], \qquad p_e = \sum_{k} P_x(k)\, P_y(k), \qquad \kappa = \frac{p_o - p_e}{1 - p_e}
+       $$
+
+       In words: $p_o$ is how often the two agree. $p_e$ is how often they would agree by luck if each kept its own label frequencies ($P_x(k)$ is the share of items rater $x$ labels $k$). $\kappa = 1$ is perfect agreement, $0$ is chance level, and below 0 is worse than chance. Why raw agreement misleads: if the judge and the human each say "good" 90% of the time, independently, they agree on $0.9 \cdot 0.9 + 0.1 \cdot 0.1 = 82\%$ of items, yet $\kappa = 0$. Worked example: 50 items, both say yes on 20, only $x$ says yes on 5, only $y$ says yes on 10, both say no on 15. Then $p_o = 35/50 = 0.7$, $p_e = 0.5 \cdot 0.6 + 0.5 \cdot 0.4 = 0.5$ and $\kappa = 0.4$. Hint: take the labels from `np.union1d(x, y)`, so labels can be any integers. Edge case: when both raters give the same single label to every item, $p_e = 1$ and the formula is $0/0$. scikit-learn returns `nan` here. This drill returns **1.0**, because the raters agree perfectly.
+    4. `debias_pairwise(v_ab, v_ba)` → `(scores, bias_rate)`: remove position bias from a pairwise LLM judge. Many judges prefer whichever answer they see first. So ask twice. `v_ab[i] = 1` if the judge picked the first answer when A was shown first. `v_ba[i] = 1` if it picked the first answer when B was shown first.
+
+       $$
+       s_i = \tfrac{1}{2}\big(v^{AB}_i + (1 - v^{BA}_i)\big), \qquad \text{bias rate} = \frac{1}{N}\sum_i [v^{AB}_i = 1 \text{ and } v^{BA}_i = 1]
+       $$
+
+       In words: in the second order, B is shown first, so A wins when the judge picks the **second** answer ($v^{BA}_i = 0$). The score for A is 1 if A wins in both orders, 0 if B wins in both, and 0.5 if the orders disagree (call it a tie). This is the conservative rule from the MT-Bench paper (Zheng et al., 2023). `bias_rate` is the share of pairs where the judge picked the first-shown answer both times. No fixed preference explains that. Return `scores` as a float array. Note: the share of ties is the total inconsistency. It splits into first-position picks (this rate) and second-position picks.
+    5. `bradley_terry(wins, n_iter=200)` → float array `p`: strengths from a matrix of head-to-head results, as in an arena leaderboard. `wins[i, j]` is how often model $i$ beat model $j$. The model is
+
+       $$
+       P(i \text{ beats } j) = \frac{p_i}{p_i + p_j}, \qquad p_i \leftarrow \frac{W_i}{\sum_{j \ne i} \dfrac{n_{ij}}{p_i + p_j}}, \qquad n_{ij} = w_{ij} + w_{ji}
+       $$
+
+       In words: $W_i$ is the total number of wins of model $i$, and $n_{ij}$ is how many games $i$ and $j$ played. Repeat the update `n_iter` times, starting from all ones. This is the MM algorithm (Hunter, 2004). Each step increases the likelihood, and at the fixed point every model's expected number of wins equals its real number of wins. Only the ratios $p_i / p_j$ matter, so the scale is free. After every update, divide $p$ by its geometric mean, $\exp(\text{mean}(\log p))$, so the geometric mean is 1. Hint: compute all terms at once with `n / (p[:, None] + p[None, :])` and sum over rows. Ignore the diagonal: zero it in a **copy** of `wins`. The tests assume every model has at least one win and one loss. A model with no losses would see its strength grow without limit.
+    6. `elo_scale(p)` → the same shape as `p`: put the strengths on the familiar Elo-style scale.
+
+       $$
+       R_i = 400 \log_{10} p_i + 1000
+       $$
+
+       In words: with this scale the Elo formula $P(i \text{ beats } j) = 1 / \big(1 + 10^{(R_j - R_i)/400}\big)$ gives exactly $p_i / (p_i + p_j)$. Ten times the strength is +400 points. A 100-point lead means a $1 / (1 + 10^{-0.25}) \approx 64\%$ win rate. Chatbot Arena fits a Bradley–Terry model and reports it on this scale (scale 400, base 10, starting value 1000). Use `np.log10`, not `np.log`.
+    7. `faithfulness(claim_supported)` → float: a RAG metric. Split each answer into claims and check each claim against the retrieved context (in practice an LLM does both steps). `claim_supported` is a list with one 0/1 sequence per answer, one entry per claim.
+
+       $$
+       F = \frac{1}{|A'|}\sum_{a \in A'} \frac{\#\,\text{supported claims in } a}{\#\,\text{claims in } a}, \qquad A' = \{\text{answers with at least one claim}\}
+       $$
+
+       In words: score each answer by the share of its claims that the context supports (the RAGAS definition), then average over answers. Do **not** pool all claims: one long answer would outweigh many short ones. Example: answers with claims `[1, 1, 1, 1]` and `[0]` score $(1 + 0)/2 = 0.5$, not $4/5$. An answer with no claims (for example "I don't know") has $0/0$, so skip it instead of counting it as 0 or 1. Return `nan` if no answer has a claim. In a report, show how many answers were skipped next to the score.
+
+    The hidden tests check: the 80/100 example and the formula for several $N$; identical models give exactly $(0, 0, 0)$; the same seed gives the same interval whatever the global random state; the paired interval width on two highly correlated models; the $2 \times 2$ kappa example, perfect agreement, perfect disagreement and the $p_e = 1$ case; kappa with skewed labels, non-contiguous labels and independent raters; the position-bias cases; Bradley–Terry on a $3 : 1$ record, a symmetric matrix and a synthetic 6-model arena; the Elo scale; faithfulness with skipped answers; and that no input is modified.
+
+    **Stretch (Senior):** two models score 71.2% and 69.8% on the same 1000 questions. Each separate 95% interval is about $\pm 1.96 \sqrt{0.712 \cdot 0.288 / 1000} \approx \pm 2.8$ points, so the intervals overlap. Can the gap still be real? What does the paired bootstrap use that the separate intervals ignore? Chatbot Arena moved from online Elo updates to a Bradley–Terry fit. What problem with online Elo does that remove?
+  ru: |
+    Напишите статистику, на которой держится честная оценка LLM, **только на numpy**. Оценка на бенчмарке — это шумная оценка, а у LLM-судьи (judge) есть свои перекосы. Интервьюер проверяет четыре вещи: умеете ли вы поставить доверительный интервал на score, сравниваете ли две модели на **одних и тех же** вопросах, измеряете ли согласие судьи с людьми сверх случайного и умеете ли превратить попарные голоса в рейтинг.
+
+    `correct`, `a`, `b` и списки утверждений содержат значения 0/1: 1 — ответ верный (или утверждение подтверждено). Входы могут быть списками Python или массивами numpy. **Не изменяйте их.**
+
+    1. `accuracy_ci(correct, z=1.96)` → float `(acc, low, high)`: accuracy с доверительным интервалом в нормальном приближении.
+
+       $$
+       \hat{p} = \frac{1}{N}\sum_{q=1}^{N} c_q, \qquad \hat{p} \pm z\,\sqrt{\frac{\hat{p}\,(1-\hat{p})}{N}}
+       $$
+
+       Словами: каждый вопрос — это подбрасывание монеты с неизвестной вероятностью $p$ верного ответа. Стандартная ошибка среднего по $N$ броскам равна $\sqrt{p(1-p)/N}$, а $z = 1{,}96$ покрывает 95%. Пример: 80 верных из 100 дают $\sqrt{0{,}8 \cdot 0{,}2 / 100} = 0{,}04$, интервал $0{,}8 \pm 1{,}96 \cdot 0{,}04 = (0{,}722;\ 0{,}878)$. Полезно помнить: на 1000 вопросов при accuracy 50% интервал равен $\pm 1{,}96 \cdot \sqrt{0{,}25 / 1000} \approx \pm 3{,}1$ пункта. Не обрезайте интервал до $[0, 1]$. Слабое место формулы: при accuracy 100% ширина равна 0, что явно неверно. Интервал Уилсона (Wilson) исправляет это для малых $N$ и accuracy около 0 или 1.
+    2. `paired_bootstrap(a, b, n_boot=2000, seed=0)` → float `(mean_diff, low, high)`: 95% интервал для разницы accuracy двух моделей, которые ответили на **одни и те же** $N$ вопросов.
+
+       $$
+       d_q = a_q - b_q, \qquad \bar{d}^{(k)} = \frac{1}{N}\sum_{q \in S_k} d_q \;\; (k = 1, \dots, B), \qquad (\text{low}, \text{high}) = \big(P_{2.5}(\bar{d}^{(k)}),\; P_{97.5}(\bar{d}^{(k)})\big)
+       $$
+
+       Словами: выберите $N$ индексов вопросов с возвращением (выборка $S_k$), посчитайте среднюю разницу на этой выборке и повторите $B$ = `n_boot` раз. 2,5-й и 97,5-й перцентили этих средних и есть интервал. Перевыбирайте **вопросы** и берите одни и те же индексы для обеих моделей. Почему это важно: лёгкие вопросы лёгкие для обеих моделей, поэтому $a$ и $b$ коррелируют. Дисперсия $\operatorname{Var}(a - b) = \operatorname{Var}(a) + \operatorname{Var}(b) - 2\operatorname{Cov}(a, b)$ намного меньше, чем сумма без пар. Парный тест может показать реальный разрыв в 2 пункта, который два отдельных интервала скроют. Подсказка: создайте `rng = np.random.default_rng(seed)` внутри функции. Постройте одну матрицу индексов через `rng.integers(0, N, size=(n_boot, N))`, затем возьмите `d[idx].mean(axis=1)` и `np.percentile`. Тестам не нужны ваши точные случайные числа. Они проверяют, что один и тот же seed даёт один и тот же результат и что ширина интервала правильная.
+    3. `cohen_kappa(x, y)` → float: согласие двух разметчиков (например, LLM-судьи и человека) на целочисленных метках с поправкой на случайность.
+
+       $$
+       p_o = \frac{1}{N}\sum_{q} [x_q = y_q], \qquad p_e = \sum_{k} P_x(k)\, P_y(k), \qquad \kappa = \frac{p_o - p_e}{1 - p_e}
+       $$
+
+       Словами: $p_o$ — как часто они совпадают. $p_e$ — как часто они совпали бы случайно, если каждый сохранит свои частоты меток ($P_x(k)$ — доля объектов, которым разметчик $x$ ставит метку $k$). $\kappa = 1$ — полное согласие, $0$ — уровень случайности, меньше 0 — хуже случайного. Почему сырое совпадение обманывает: если судья и человек независимо говорят «хорошо» в 90% случаев, они совпадут на $0{,}9 \cdot 0{,}9 + 0{,}1 \cdot 0{,}1 = 82\%$ объектов, но $\kappa = 0$. Разобранный пример: 50 объектов, оба говорят «да» на 20, только $x$ говорит «да» на 5, только $y$ — на 10, оба говорят «нет» на 15. Тогда $p_o = 35/50 = 0{,}7$, $p_e = 0{,}5 \cdot 0{,}6 + 0{,}5 \cdot 0{,}4 = 0{,}5$ и $\kappa = 0{,}4$. Подсказка: берите метки из `np.union1d(x, y)`, тогда метки могут быть любыми целыми числами. Крайний случай: если оба разметчика ставят всем объектам одну и ту же метку, то $p_e = 1$ и формула даёт $0/0$. scikit-learn здесь возвращает `nan`. В этом упражнении верните **1.0**, потому что разметчики согласны полностью.
+    4. `debias_pairwise(v_ab, v_ba)` → `(scores, bias_rate)`: уберите позиционный перекос (position bias) попарного LLM-судьи. Многие судьи предпочитают тот ответ, который видят первым. Поэтому спросите дважды. `v_ab[i] = 1`, если судья выбрал первый ответ, когда A показан первым. `v_ba[i] = 1`, если он выбрал первый ответ, когда первым показан B.
+
+       $$
+       s_i = \tfrac{1}{2}\big(v^{AB}_i + (1 - v^{BA}_i)\big), \qquad \text{bias rate} = \frac{1}{N}\sum_i [v^{AB}_i = 1 \text{ и } v^{BA}_i = 1]
+       $$
+
+       Словами: во втором порядке первым показан B, поэтому A выигрывает, когда судья выбирает **второй** ответ ($v^{BA}_i = 0$). Оценка для A равна 1, если A выигрывает в обоих порядках, 0, если B выигрывает в обоих, и 0,5, если порядки расходятся (это ничья). Это консервативное правило из статьи про MT-Bench (Zheng et al., 2023). `bias_rate` — доля пар, где судья оба раза выбрал ответ, показанный первым. Никакое постоянное предпочтение этого не объясняет. Верните `scores` массивом float. Заметка: доля ничьих — это вся несогласованность. Она делится на выборы первой позиции (эта доля) и выборы второй позиции.
+    5. `bradley_terry(wins, n_iter=200)` → массив float `p`: силы моделей по матрице личных встреч, как в рейтинге арены. `wins[i, j]` — сколько раз модель $i$ обыграла модель $j$. Модель такая:
+
+       $$
+       P(i \text{ обыгрывает } j) = \frac{p_i}{p_i + p_j}, \qquad p_i \leftarrow \frac{W_i}{\sum_{j \ne i} \dfrac{n_{ij}}{p_i + p_j}}, \qquad n_{ij} = w_{ij} + w_{ji}
+       $$
+
+       Словами: $W_i$ — общее число побед модели $i$, $n_{ij}$ — сколько игр сыграли $i$ и $j$. Повторите обновление `n_iter` раз, начиная со всех единиц. Это MM-алгоритм (Hunter, 2004). Каждый шаг увеличивает правдоподобие, а в неподвижной точке ожидаемое число побед каждой модели равно реальному. Важны только отношения $p_i / p_j$, поэтому масштаб свободный. После каждого обновления делите $p$ на его среднее геометрическое $\exp(\text{mean}(\log p))$, чтобы среднее геометрическое было равно 1. Подсказка: посчитайте все слагаемые сразу через `n / (p[:, None] + p[None, :])` и просуммируйте по строкам. Диагональ игнорируйте: обнулите её в **копии** `wins`. Тесты предполагают, что у каждой модели есть хотя бы одна победа и одно поражение. Сила модели без поражений росла бы без предела.
+    6. `elo_scale(p)` → той же формы, что `p`: переведите силы в привычную шкалу в стиле Elo.
+
+       $$
+       R_i = 400 \log_{10} p_i + 1000
+       $$
+
+       Словами: в этой шкале формула Elo $P(i \text{ обыгрывает } j) = 1 / \big(1 + 10^{(R_j - R_i)/400}\big)$ даёт ровно $p_i / (p_i + p_j)$. Сила в 10 раз больше — это +400 очков. Отрыв в 100 очков означает долю побед $1 / (1 + 10^{-0{,}25}) \approx 64\%$. Chatbot Arena подгоняет модель Брэдли — Терри (Bradley–Terry) и показывает её в этой шкале (масштаб 400, основание 10, начальное значение 1000). Используйте `np.log10`, а не `np.log`.
+    7. `faithfulness(claim_supported)` → float: метрика для RAG. Каждый ответ делят на утверждения (claims) и проверяют каждое утверждение по найденному контексту (на практике оба шага делает LLM). `claim_supported` — список, по одной последовательности 0/1 на ответ, по одному значению на утверждение.
+
+       $$
+       F = \frac{1}{|A'|}\sum_{a \in A'} \frac{\#\,\text{подтверждённых утверждений в } a}{\#\,\text{утверждений в } a}, \qquad A' = \{\text{ответы хотя бы с одним утверждением}\}
+       $$
+
+       Словами: оцените каждый ответ долей его утверждений, которые подтверждает контекст (определение из RAGAS), затем усредните по ответам. **Не** складывайте все утверждения в одну кучу: один длинный ответ перевесил бы много коротких. Пример: ответы с утверждениями `[1, 1, 1, 1]` и `[0]` дают $(1 + 0)/2 = 0{,}5$, а не $4/5$. У ответа без утверждений (например, «не знаю») получается $0/0$, поэтому пропустите его, а не считайте за 0 или 1. Верните `nan`, если ни у одного ответа нет утверждений. В отчёте показывайте рядом со score, сколько ответов пропущено.
+
+    Скрытые тесты проверяют: пример 80/100 и формулу для разных $N$; одинаковые модели дают ровно $(0, 0, 0)$; один и тот же seed даёт один и тот же интервал при любом глобальном состоянии генератора; ширину парного интервала на двух сильно коррелированных моделях; пример kappa $2 \times 2$, полное согласие, полное несогласие и случай $p_e = 1$; kappa с перекошенными метками, метками не подряд и независимыми разметчиками; случаи позиционного перекоса; Брэдли — Терри на счёте $3 : 1$, на симметричной матрице и на синтетической арене из 6 моделей; шкалу Elo; faithfulness с пропущенными ответами; что ни один вход не изменяется.
+
+    **Со звёздочкой (Senior):** две модели набрали 71,2% и 69,8% на одних и тех же 1000 вопросах. Каждый отдельный 95% интервал равен примерно $\pm 1{,}96 \sqrt{0{,}712 \cdot 0{,}288 / 1000} \approx \pm 2{,}8$ пункта, и интервалы пересекаются. Может ли разрыв всё равно быть реальным? Что использует парный bootstrap, чего не видят отдельные интервалы? Chatbot Arena перешла с онлайн-обновлений Elo на подгонку Брэдли — Терри. Какую проблему онлайн-Elo это убирает?
+
+test.test_accuracy_ci_example: { en: "accuracy_ci: 80 of 100 correct gives 0.8 ± 1.96 · 0.04 = (0.7216, 0.8784); z is used", ru: "accuracy_ci: 80 верных из 100 дают 0.8 ± 1.96 · 0.04 = (0.7216, 0.8784); z учитывается" }
+test.test_accuracy_ci_formula: { en: "accuracy_ci matches acc ± z·√(acc(1 − acc)/N) for several N; the width shrinks as 1/√N; all correct gives zero width", ru: "accuracy_ci совпадает с acc ± z·√(acc(1 − acc)/N) для разных N; ширина падает как 1/√N; все верные дают нулевую ширину" }
+test.test_bootstrap_identical: { en: "paired_bootstrap: identical models give exactly (0, 0, 0); the point estimate is mean(a) − mean(b)", ru: "paired_bootstrap: одинаковые модели дают ровно (0, 0, 0); точечная оценка — mean(a) − mean(b)" }
+test.test_bootstrap_seed: { en: "paired_bootstrap: the same seed gives the same result whatever the global random state; another seed changes it", ru: "paired_bootstrap: один и тот же seed даёт тот же результат при любом глобальном состоянии генератора; другой seed его меняет" }
+test.test_bootstrap_paired_width: { en: "paired_bootstrap resamples questions for both models together: on correlated models the interval is ≈ ±1.96 · sd(a − b)/√N, far narrower than unpaired", ru: "paired_bootstrap перевыбирает вопросы сразу для обеих моделей: на коррелированных моделях интервал ≈ ±1.96 · sd(a − b)/√N, намного уже непарного" }
+test.test_kappa_hand: { en: "cohen_kappa: 2×2 example (20, 5, 10, 15) gives 0.4; perfect agreement 1; always disagreeing −1; one shared label for everything gives 1", ru: "cohen_kappa: пример 2×2 (20, 5, 10, 15) даёт 0.4; полное согласие 1; полное несогласие −1; одна общая метка для всех даёт 1" }
+test.test_kappa_labels_and_chance: { en: "cohen_kappa uses each rater's own label frequencies (not 1/K), any integer labels, a label only one rater uses; independent raters give ≈ 0", ru: "cohen_kappa использует частоты меток каждого разметчика (не 1/K), любые целые метки, метку только одного разметчика; независимые разметчики дают ≈ 0" }
+test.test_debias_cases: { en: "debias_pairwise: hand example gives scores [1, 0, 0.5, 0.5] and bias rate 0.25; v_ba = 0 means A won", ru: "debias_pairwise: ручной пример даёт оценки [1, 0, 0.5, 0.5] и bias rate 0.25; v_ba = 0 значит, что выиграл A" }
+test.test_debias_position_bias: { en: "debias_pairwise: an always-first judge gives all ties (0.5) and bias rate 1; an always-second judge gives ties and rate 0", ru: "debias_pairwise: судья, который всегда выбирает первый ответ, даёт одни ничьи (0.5) и bias rate 1; всегда второй — ничьи и 0" }
+test.test_bt_small: { en: "bradley_terry: a 3–1 record gives p = (√3, 1/√3); a symmetric matrix gives all ones; a non-zero diagonal changes nothing", ru: "bradley_terry: счёт 3–1 даёт p = (√3, 1/√3); симметричная матрица даёт все единицы; ненулевая диагональ ничего не меняет" }
+test.test_bt_recovers: { en: "bradley_terry recovers the order and strength ratios of a synthetic 6-model arena; expected wins = real wins; geometric mean 1", ru: "bradley_terry восстанавливает порядок и отношения сил на синтетической арене из 6 моделей; ожидаемые победы = реальные; среднее геометрическое 1" }
+test.test_elo_scale: { en: "elo_scale: p = 1 is 1000, 10× the strength is +400, and the Elo win probability equals p_i / (p_i + p_j)", ru: "elo_scale: p = 1 даёт 1000, сила в 10 раз больше — +400, вероятность победы по Elo равна p_i / (p_i + p_j)" }
+test.test_faithfulness: { en: "faithfulness: mean over answers of the supported-claim share (not pooled over claims); answers with no claims are skipped; none left gives nan", ru: "faithfulness: среднее по ответам доли подтверждённых утверждений (не по всем утверждениям сразу); ответы без утверждений пропускаются; если не осталось ни одного — nan" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет входы" }

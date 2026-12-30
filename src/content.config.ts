@@ -57,6 +57,8 @@ export const VIZ = [
   "DecisionBoundary",
   "TreeExplorer",
   "BoostingStepper",
+  "JudgeArena",
+  "EvalNoise",
 ] as const;
 
 export type Block =
