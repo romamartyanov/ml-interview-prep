@@ -16,7 +16,10 @@ export type ParamType = "string" | "number" | "integer";
 export interface Param { type: ParamType; enum?: readonly string[] }
 export interface ToolDef { params: Record<string, Param>; required: readonly string[]; schemaTokens: number }
 
-/** The tool set the model sees. schemaTokens = rough size of the tool's name, description and JSON schema in the prompt. */
+/**
+ * The tool set the model sees. schemaTokens = rough size of the tool's name, description and JSON schema in the prompt.
+ * Every schema is closed ("additionalProperties": false, as strict tool modes require), so an unknown field is an error.
+ */
 export const TOOLS: Record<ToolName, ToolDef> = {
   get_order: { params: { order_id: { type: "string" } }, required: ["order_id"], schemaTokens: 110 },
   check_policy: {
@@ -68,7 +71,8 @@ const typeOf = (v: Json): string => (v === null ? "null" : Array.isArray(v) ? "a
 const matches = (v: Json, t: ParamType) =>
   t === "string" ? typeof v === "string" || isTxt(v) : t === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === "number" && Number.isInteger(v);
 
-/** JSON-schema-style check of a tool call, done by the app before anything runs. */
+/** JSON-schema-style check of a tool call, done by the app before anything runs: required, type, enum, and no extra fields
+ *  (additionalProperties: false; plain JSON Schema allows extra fields by default). */
 export function validateArgs(tool: string, args: Args): Issue[] {
   const def = (TOOLS as Record<string, ToolDef | undefined>)[tool];
   if (!def) return [{ problem: "unknown_tool", field: tool }];
@@ -95,7 +99,8 @@ export function issueMessage(i: Issue): string {
 }
 
 export interface GuardBlock { amount: number; limit: number; orderTotal: number; overTotal: boolean }
-/** Business rule in code (not in the prompt): a refund above APPROVAL_LIMIT is never run without a human. */
+/** Business rule in code (not in the prompt): a refund above APPROVAL_LIMIT is never run without a human. A real guard would
+ *  also refuse amount > orderTotal outright (reported as overTotal); the scripted scenarios only need the limit. */
 export function guardCheck(tool: ToolName, args: Args, orderTotal: number): GuardBlock | null {
   if (tool !== "issue_refund") return null;
   const amount = args.amount as number;
