@@ -72,7 +72,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 6 | distributed-training | llm/70 | senior | dist- | parallelism-numpy | done (fact-checked and published 2026-12-30) |
 | 7 | agents | llm/90 | senior | agent- | agent-loop-numpy | done (fact-checked and published 2026-12-30) |
 | 8 | moe | llm/55 | senior | moe- | moe-router-numpy | done (fact-checked and published 2026-12-30) |
-| 9 | vector-search | llm/80 | mid | vs- | ann-numpy | queued |
+| 9 | vector-search | llm/80 | mid | vs- | ann-numpy | writing (started 2026-12-30 on the Mac session) |
 | 10 | cnn-architectures | cv/15 | mid | cnn- | (optional) | queued |
 | 11 | segmentation | cv/35 | mid | seg- | (optional) | queued |
 
