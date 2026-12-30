@@ -1,0 +1,141 @@
+# Text of the parallelism-numpy drill. Code and tests: src/content/drills/parallelism-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Distributed training in numpy: ring all-reduce, ZeRO, tensor and pipeline parallelism", ru: "Распределённое обучение на numpy: ring all-reduce, ZeRO, тензорный и конвейерный параллелизм" }
+body:
+  en: |
+    Simulate on one machine what GPUs do to each other during distributed training. Use **numpy only**. Each *rank* (one GPU, one process) is one element of a Python list. Interviewers like these questions: why ring all-reduce sends so little, how much memory each ZeRO stage saves, why Megatron splits the first MLP matrix by columns, and how big the pipeline bubble is. Writing the code once makes the numbers stick.
+
+    Work in float64. Return **new** arrays and do not change the inputs.
+
+    **The collectives in one line each.** A *collective* is an operation that all ranks call together.
+
+    - **all-reduce:** every rank starts with its own array and ends with the sum of all of them. DDP uses it to add up the gradients.
+    - **reduce-scatter:** the sum is cut into $N$ parts, and rank $r$ ends with only part $r$.
+    - **all-gather:** each rank has one part, and every rank ends with all parts joined together.
+    - all-reduce = reduce-scatter, then all-gather. ZeRO and FSDP use the two halves separately.
+
+    **The ring idea.** Put the $N$ ranks in a circle. Each rank sends only to its right neighbour ($r \to r+1$, and the last one to rank 0). Cut every rank's vector into $N$ chunks. During reduce-scatter ($N-1$ steps) each chunk travels around the circle and picks up one more term at every hop. During all-gather ($N-1$ more steps) the finished chunks travel around again, so everyone gets a copy. At every step each rank sends one chunk of $\text{size}/N$ numbers. So each rank sends $2(N-1)\cdot\text{size}/N$ numbers in total. That is always less than $2\cdot\text{size}$, however many ranks there are. In a naive scheme every rank sends its whole vector to every other rank, which costs $(N-1)\cdot\text{size}$ per rank.
+
+    Example with 3 ranks. Rank $r$ holds three chunks $a_r, b_r, c_r$ (chunks 0, 1, 2). The table shows what each rank sends at each step:
+
+    | step | rank 0 → rank 1 | rank 1 → rank 2 | rank 2 → rank 0 |
+    |---|---|---|---|
+    | reduce-scatter, $s = 0$ | $a_0$ | $b_1$ | $c_2$ |
+    | reduce-scatter, $s = 1$ | $c_0 + c_2$ | $a_0 + a_1$ | $b_1 + b_2$ |
+    | all-gather, $s = 0$ | full $b$ | full $c$ | full $a$ |
+    | all-gather, $s = 1$ | full $a$ | full $b$ | full $c$ |
+
+    In reduce-scatter the receiver **adds** the chunk to its own copy. After it, rank 0 holds the full $b = b_0 + b_1 + b_2$, rank 1 the full $c$, rank 2 the full $a$. So rank $r$ holds the finished chunk $(r+1) \bmod N$. In all-gather the receiver **overwrites** its copy. Each rank sent 4 chunks. With 3 numbers per rank (one per chunk) that is 4 numbers, and indeed $2 \cdot 2/3 \cdot 3 = 4$.
+
+    1. `ring_all_reduce(grads)` → `(outputs, sent)`.
+       - `grads` is a list of $N$ arrays with the same shape. Flatten each into its own copy.
+       - Split the positions with `np.array_split(np.arange(size), N)`. Chunks may differ in size by 1: size 10 over 4 ranks gives 3, 3, 2, 2.
+       - Reduce-scatter, steps $s = 0, \dots, N-2$: rank $r$ sends chunk $(r - s) \bmod N$ to rank $(r+1) \bmod N$, which adds it.
+       - All-gather, steps $s = 0, \dots, N-2$: rank $r$ sends chunk $(r + 1 - s) \bmod N$ to rank $(r+1) \bmod N$, which overwrites it.
+       - `outputs`: $N$ separate arrays with the input shape. `sent[r]`: how many numbers rank $r$ sent. With $N = 1$ nothing is sent.
+       - Hint: in a real step all GPUs send at the same moment. So first take a copy of every message of the step, then deliver them all.
+       - Why it matters: every rank ends with **bit-identical** numbers, because each chunk is summed once and then copied. If ranks added the terms in different orders, float rounding would make the model copies slowly drift apart.
+    2. `reduce_scatter(grads)` → a list of $N$ 1-D arrays. Element $r$ is the sum over ranks of chunk $r$ (in `np.array_split` order). `all_gather(shards)` → a list of $N$ arrays. Every rank gets all shards joined together, each in its own array. Shards may have different sizes.
+       - Note: the ring above leaves chunk $r+1$ on rank $r$. Here rank $r$ must get chunk $r$, as in NCCL and PyTorch. Shift the ring by one, or just add up chunk $r$ directly.
+       - Where they are used: ZeRO-2 reduce-scatters the gradients, so each rank keeps only the part its optimizer shard needs. FSDP (ZeRO-3) all-gathers a layer's weights just before it runs, then frees them.
+    3. `zero_memory_gb(n_params, n_gpus, stage)` → GB per GPU (1 GB = $10^9$ bytes).
+       - Mixed-precision Adam keeps 16 bytes per parameter: 2 (bf16 or fp16 weights) + 2 (bf16 or fp16 gradients) + 12 (fp32 master weights, Adam $m$, Adam $v$). These numbers come from the ZeRO paper (Rajbhandari et al., 2019).
+       - With $\Psi$ parameters and $N$ GPUs: stage 0 (plain DDP) $16\Psi$; stage 1 shards the optimizer states, $4\Psi + 12\Psi/N$; stage 2 also shards the gradients, $2\Psi + 14\Psi/N$; stage 3 also shards the weights, $16\Psi/N$.
+       - In words: whatever is sharded is divided by $N$; whatever is not sharded stays whole on every GPU.
+       - A stage other than 0–3, or `n_gpus < 1`, raises `ValueError`.
+       - This counts model states only. Activations, temporary buffers and memory fragmentation come on top.
+    4. `tensor_parallel_mlp(x, W1, W2, t)` → `(y, partials)`. The dense MLP is $y = \operatorname{relu}(x W_1) W_2$, with $x$ of shape `(..., d)`, $W_1$ `(d, h)`, $W_2$ `(h, d)`.
+       - Split the $h$ hidden units into $t$ groups with `np.array_split(np.arange(h), t)`. Rank $i$ owns group `cols_i`.
+       - Rank $i$ computes `relu(x @ W1[:, cols_i]) @ W2[cols_i, :]`. This is a partial sum with the full output shape.
+       - The "all-reduce" is the sum of the partials. Return it together with the list of partials.
+       - Why the columns of $W_1$: a column of $W_1$ gives one hidden unit, and it is complete on that rank. ReLU (and GeLU) acts on each number separately. So each rank applies it to its own hidden units, and no communication is needed. Then the rows of $W_2$ that belong to those units turn them into a partial output. This is the Megatron-LM scheme (Shoeybi et al., 2019): one all-reduce per MLP in the forward pass.
+       - Example: $x = [1, -1]$, $W_1 = [[1, 2], [3, -1]]$, $W_2 = [[5], [7]]$. Dense: $x W_1 = [-2, 3]$, relu gives $[0, 3]$, so $y = 0 \cdot 5 + 3 \cdot 7 = 21$. Column split with $t = 2$: rank 0 gives $\operatorname{relu}(-2) \cdot 5 = 0$, rank 1 gives $\operatorname{relu}(3) \cdot 7 = 21$, and the sum is 21. If you split $W_1$ by **rows** instead, rank 0 gets $1 \cdot [1, 2] = [1, 2]$ and rank 1 gets $-1 \cdot [3, -1] = [-3, 1]$. Applying relu to each part and adding gives $[1, 2] + [0, 1] = [1, 3]$, so $y = 5 + 21 = 26$. That is wrong, because $\operatorname{relu}(a + b) \ne \operatorname{relu}(a) + \operatorname{relu}(b)$. A row split would need an extra all-reduce before the ReLU.
+    5. `pipeline_bubble(p, m, v=1)` → `(bubble / total time, bubble / useful time)`.
+       - The model is cut into $p$ stages on $p$ GPUs, and the batch into $m$ micro-batches. At the start the last stages wait until the first micro-batch reaches them, and at the end the first stages wait. This idle time is the *bubble*.
+       - GPipe and 1F1B ($v = 1$): the bubble is $(p-1)/m$ of the useful time and $(p-1)/(m + p - 1)$ of the total time. 1F1B has the same bubble as GPipe. It only saves activation memory.
+       - Interleaved 1F1B: each GPU holds $v$ smaller chunks of layers. The bubble shrinks to $(p-1)/(v m)$ of the useful time, and its share of the total is $(p-1)/(v m + p - 1)$. The price is $v$ times more communication between stages. The paper's schedule also needs $m$ to be a multiple of $p$.
+       - This is the closed-form, idealised model from Narayanan et al. (2021, arXiv 2104.04473): all stages take the same time, and communication is ignored.
+       - $p < 1$, $m < 1$ or $v < 1$ raises `ValueError`.
+
+    **Check by hand:** $p = 4$ stages, $m = 4$ micro-batches. The bubble is $3/4$ of the useful work, and $3/(4 + 3) = 3/7 \approx 43\%$ of the total time. With $m = 16$ it falls to $3/16$ and $3/19 \approx 16\%$. With $m = 4p$ the bubble is always below $25\%$ of the useful work, because $(p-1)/(4p) < 1/4$.
+
+    **Stretch (Senior/Lead):** how much model-state memory does a 70B model need per GPU with ZeRO-3 on 64 GPUs? A ring all-reduce needs $2(N-1)$ steps, and each step has a fixed start-up delay. Why does that hurt with many small tensors, and how does DDP's gradient bucketing help? Why do teams keep tensor parallelism inside one node and put pipeline stages across nodes?
+  ru: |
+    Смоделируйте на одной машине, что GPU делают друг с другом при распределённом обучении. Используйте **только numpy**. Каждый *rank* (одна GPU, один процесс) — это один элемент списка Python. На собеседованиях это любят спрашивать: почему ring all-reduce пересылает так мало, сколько памяти экономит каждая стадия ZeRO, почему Megatron режет первую матрицу MLP по столбцам и какого размера «пузырь» (bubble) в конвейере. Если один раз написать код, цифры запоминаются.
+
+    Считайте во float64. Возвращайте **новые** массивы и не меняйте входы.
+
+    **Коллективные операции, по строке на каждую.** *Коллективная операция* (collective) — это операция, которую вызывают все rank'и вместе.
+
+    - **all-reduce:** у каждого rank'а свой массив, а в конце у каждого — сумма всех массивов. DDP так складывает градиенты.
+    - **reduce-scatter:** сумму режут на $N$ частей, и rank $r$ получает только часть $r$.
+    - **all-gather:** у каждого rank'а одна часть, а в конце у каждого — все части, склеенные вместе.
+    - all-reduce = reduce-scatter, затем all-gather. ZeRO и FSDP используют эти половины по отдельности.
+
+    **Идея кольца.** Поставьте $N$ rank'ов в круг. Каждый отправляет данные только правому соседу ($r \to r+1$, последний — rank'у 0). Разрежьте вектор каждого rank'а на $N$ кусков (chunks). На reduce-scatter ($N-1$ шагов) каждый кусок проходит по кругу и на каждом переходе добавляет ещё одно слагаемое. На all-gather (ещё $N-1$ шагов) готовые куски снова идут по кругу, и копия появляется у всех. На каждом шаге каждый rank отправляет один кусок из $\text{size}/N$ чисел. Значит, всего каждый rank отправляет $2(N-1)\cdot\text{size}/N$ чисел. Это всегда меньше $2\cdot\text{size}$, сколько бы ни было rank'ов. В наивной схеме каждый rank шлёт весь свой вектор всем остальным, и это стоит $(N-1)\cdot\text{size}$ на rank.
+
+    Пример с 3 rank'ами. У rank'а $r$ три куска $a_r, b_r, c_r$ (куски 0, 1, 2). В таблице — что отправляет каждый rank на каждом шаге:
+
+    | шаг | rank 0 → rank 1 | rank 1 → rank 2 | rank 2 → rank 0 |
+    |---|---|---|---|
+    | reduce-scatter, $s = 0$ | $a_0$ | $b_1$ | $c_2$ |
+    | reduce-scatter, $s = 1$ | $c_0 + c_2$ | $a_0 + a_1$ | $b_1 + b_2$ |
+    | all-gather, $s = 0$ | весь $b$ | весь $c$ | весь $a$ |
+    | all-gather, $s = 1$ | весь $a$ | весь $b$ | весь $c$ |
+
+    На reduce-scatter получатель **прибавляет** кусок к своей копии. После этого у rank'а 0 готовый $b = b_0 + b_1 + b_2$, у rank'а 1 — готовый $c$, у rank'а 2 — готовый $a$. То есть у rank'а $r$ готов кусок $(r+1) \bmod N$. На all-gather получатель **перезаписывает** свою копию. Каждый rank отправил 4 куска. При 3 числах на rank (по одному на кусок) это 4 числа, и действительно $2 \cdot 2/3 \cdot 3 = 4$.
+
+    1. `ring_all_reduce(grads)` → `(outputs, sent)`.
+       - `grads` — список из $N$ массивов одной формы. Вытяните каждый в одномерную собственную копию.
+       - Разбейте позиции через `np.array_split(np.arange(size), N)`. Куски могут отличаться по размеру на 1: размер 10 на 4 rank'а даёт 3, 3, 2, 2.
+       - Reduce-scatter, шаги $s = 0, \dots, N-2$: rank $r$ отправляет кусок $(r - s) \bmod N$ rank'у $(r+1) \bmod N$, и тот его прибавляет.
+       - All-gather, шаги $s = 0, \dots, N-2$: rank $r$ отправляет кусок $(r + 1 - s) \bmod N$ rank'у $(r+1) \bmod N$, и тот его перезаписывает.
+       - `outputs`: $N$ отдельных массивов исходной формы. `sent[r]`: сколько чисел отправил rank $r$. При $N = 1$ ничего не отправляется.
+       - Подсказка: в реальном шаге все GPU отправляют одновременно. Поэтому сначала скопируйте все сообщения шага, а потом доставьте их.
+       - Почему это важно: у всех rank'ов получаются **побитово одинаковые** числа, потому что каждый кусок суммируется один раз, а потом копируется. Если бы rank'и складывали слагаемые в разном порядке, ошибки округления float постепенно развели бы копии модели.
+    2. `reduce_scatter(grads)` → список из $N$ одномерных массивов. Элемент $r$ — сумма по rank'ам куска $r$ (в порядке `np.array_split`). `all_gather(shards)` → список из $N$ массивов. Каждый rank получает все части, склеенные вместе, каждый в своём массиве. Части могут быть разного размера.
+       - Заметка: кольцо выше оставляет на rank'е $r$ кусок $r+1$. Здесь rank $r$ должен получить кусок $r$, как в NCCL и PyTorch. Сдвиньте кольцо на один или просто сложите кусок $r$ напрямую.
+       - Где это используется: ZeRO-2 делает reduce-scatter градиентов, и каждый rank хранит только ту часть, которая нужна его шарду (shard) оптимизатора. FSDP (ZeRO-3) делает all-gather весов слоя прямо перед его запуском, а потом освобождает их.
+    3. `zero_memory_gb(n_params, n_gpus, stage)` → ГБ на одну GPU (1 ГБ = $10^9$ байт).
+       - Adam со смешанной точностью (mixed precision) хранит 16 байт на параметр: 2 (веса в bf16 или fp16) + 2 (градиенты в bf16 или fp16) + 12 (fp32-копия весов, $m$ и $v$ из Adam). Эти цифры — из статьи о ZeRO (Rajbhandari et al., 2019).
+       - При $\Psi$ параметрах и $N$ GPU: стадия 0 (обычный DDP) $16\Psi$; стадия 1 шардирует состояния оптимизатора, $4\Psi + 12\Psi/N$; стадия 2 шардирует ещё и градиенты, $2\Psi + 14\Psi/N$; стадия 3 — ещё и веса, $16\Psi/N$.
+       - Словами: всё, что шардировано, делится на $N$; всё остальное целиком лежит на каждой GPU.
+       - Стадия не из 0–3 или `n_gpus < 1` — `ValueError`.
+       - Здесь считаются только состояния модели. Активации, временные буферы и фрагментация памяти идут сверху.
+    4. `tensor_parallel_mlp(x, W1, W2, t)` → `(y, partials)`. Обычный MLP: $y = \operatorname{relu}(x W_1) W_2$, где $x$ формы `(..., d)`, $W_1$ — `(d, h)`, $W_2$ — `(h, d)`.
+       - Разбейте $h$ скрытых нейронов на $t$ групп через `np.array_split(np.arange(h), t)`. Rank $i$ владеет группой `cols_i`.
+       - Rank $i$ считает `relu(x @ W1[:, cols_i]) @ W2[cols_i, :]`. Это частичная сумма полной выходной формы.
+       - «All-reduce» — это сумма частичных сумм. Верните её вместе со списком частичных сумм.
+       - Почему по столбцам $W_1$: один столбец $W_1$ даёт один скрытый нейрон, и он целиком считается на своём rank'е. ReLU (и GeLU) действует на каждое число отдельно. Поэтому каждый rank применяет её к своим нейронам, и обмен данными не нужен. Затем строки $W_2$ для этих нейронов превращают их в частичный выход. Это схема Megatron-LM (Shoeybi et al., 2019): один all-reduce на MLP в прямом проходе.
+       - Пример: $x = [1, -1]$, $W_1 = [[1, 2], [3, -1]]$, $W_2 = [[5], [7]]$. Без разбиения: $x W_1 = [-2, 3]$, после relu $[0, 3]$, значит $y = 0 \cdot 5 + 3 \cdot 7 = 21$. Разбиение по столбцам, $t = 2$: rank 0 даёт $\operatorname{relu}(-2) \cdot 5 = 0$, rank 1 даёт $\operatorname{relu}(3) \cdot 7 = 21$, сумма 21. Если же разрезать $W_1$ по **строкам**, rank 0 получит $1 \cdot [1, 2] = [1, 2]$, а rank 1 — $-1 \cdot [3, -1] = [-3, 1]$. Relu от каждой части и сумма дают $[1, 2] + [0, 1] = [1, 3]$, то есть $y = 5 + 21 = 26$. Это неверно, потому что $\operatorname{relu}(a + b) \ne \operatorname{relu}(a) + \operatorname{relu}(b)$. При разбиении по строкам понадобился бы лишний all-reduce перед ReLU.
+    5. `pipeline_bubble(p, m, v=1)` → `(пузырь / всё время, пузырь / полезное время)`.
+       - Модель режут на $p$ стадий на $p$ GPU, а батч — на $m$ микробатчей (micro-batches). В начале последние стадии ждут, пока до них дойдёт первый микробатч, а в конце ждут первые стадии. Это время простоя и есть *пузырь* (bubble).
+       - GPipe и 1F1B ($v = 1$): пузырь равен $(p-1)/m$ от полезного времени и $(p-1)/(m + p - 1)$ от всего времени. У 1F1B такой же пузырь, как у GPipe. Он экономит только память на активации.
+       - Interleaved 1F1B: каждая GPU держит $v$ меньших кусков слоёв. Пузырь сжимается до $(p-1)/(v m)$ от полезного времени, а его доля во всём времени — $(p-1)/(v m + p - 1)$. Цена — в $v$ раз больше передачи данных между стадиями. Кроме того, в статье это расписание требует, чтобы $m$ делилось на $p$.
+       - Это идеализированная формула в замкнутом виде из статьи Narayanan et al. (2021, arXiv 2104.04473): все стадии работают одинаковое время, а передача данных не учитывается.
+       - $p < 1$, $m < 1$ или $v < 1$ — `ValueError`.
+
+    **Проверка вручную:** $p = 4$ стадии, $m = 4$ микробатча. Пузырь — это $3/4$ полезной работы и $3/(4 + 3) = 3/7 \approx 43\%$ всего времени. При $m = 16$ он падает до $3/16$ и $3/19 \approx 16\%$. При $m = 4p$ пузырь всегда меньше $25\%$ полезной работы, потому что $(p-1)/(4p) < 1/4$.
+
+    **Со звёздочкой (Senior/Lead):** сколько памяти на состояния модели нужно на одну GPU модели на 70B с ZeRO-3 на 64 GPU? Ring all-reduce делает $2(N-1)$ шагов, и у каждого шага есть фиксированная задержка на запуск. Почему это мешает, когда маленьких тензоров много, и как помогает объединение градиентов в корзины (bucketing) в DDP? Почему тензорный параллелизм обычно держат внутри одного узла, а стадии конвейера разносят по узлам?
+
+test.test_ring_by_hand: { en: "ring_all_reduce by hand: 3 ranks with [1,2,3], [10,20,30], [100,200,300] → every rank gets [111,222,333]; each sent 4 numbers", ru: "ring_all_reduce вручную: 3 rank'а с [1,2,3], [10,20,30], [100,200,300] → у каждого [111,222,333]; каждый отправил 4 числа" }
+test.test_ring_sum: { en: "ring_all_reduce = the elementwise sum on every rank, shape kept, for N = 1, 2, 3, 4, 7 and sizes not divisible by N", ru: "ring_all_reduce = поэлементная сумма на каждом rank'е, форма сохраняется, для N = 1, 2, 3, 4, 7 и размеров, не кратных N" }
+test.test_ring_traffic_divisible: { en: "ring traffic: each rank sends exactly 2(N−1)/N × size numbers (size 12: N=2 → 12, N=3 → 16, N=4 → 18); N=1 sends 0", ru: "трафик кольца: каждый rank отправляет ровно 2(N−1)/N × size чисел (size 12: N=2 → 12, N=3 → 16, N=4 → 18); при N=1 — 0" }
+test.test_ring_traffic_uneven: { en: "ring traffic, uneven chunks (size 10, N=3, 4, 7): ranks send 2(N−1)·size in total, each rank within 2 of 2(N−1)/N × size", ru: "трафик кольца, неравные куски (size 10, N=3, 4, 7): всего отправлено 2(N−1)·size, у каждого rank'а не дальше 2 от 2(N−1)/N × size" }
+test.test_ring_not_naive: { en: "ring beats the naive schemes: with N=8 no rank sends (N−1)·size (all-to-all) or carries everything (one 'server' rank)", ru: "кольцо лучше наивных схем: при N=8 ни один rank не шлёт (N−1)·size (все всем) и не везёт всё один (rank-«сервер»)" }
+test.test_ring_identical_copies: { en: "every rank holds a bit-identical result in its own array: no shared memory, inputs unchanged", ru: "у каждого rank'а побитово одинаковый результат в собственном массиве: без общей памяти, входы не изменены" }
+test.test_reduce_scatter: { en: "reduce_scatter: rank r gets the sum of chunk r (np.array_split order); size 10 over 4 ranks → shard sizes 3, 3, 2, 2", ru: "reduce_scatter: rank r получает сумму куска r (порядок np.array_split); size 10 на 4 rank'а → размеры частей 3, 3, 2, 2" }
+test.test_all_gather: { en: "all_gather: every rank gets the concatenation of all shards (sizes 3, 1, 2 → 6), each in its own array", ru: "all_gather: каждый rank получает склейку всех частей (размеры 3, 1, 2 → 6), каждый в своём массиве" }
+test.test_rs_ag_is_all_reduce: { en: "all_gather(reduce_scatter(g)) = ring_all_reduce(g) (flattened), for N = 2, 3, 5 and uneven sizes", ru: "all_gather(reduce_scatter(g)) = ring_all_reduce(g) (в одномерном виде), для N = 2, 3, 5 и неравных размеров" }
+test.test_zero_7b: { en: "ZeRO, 7B params on 8 GPUs: stage 0 (DDP) 112 GB, stage 1 38.5 GB, stage 2 26.25 GB, stage 3 14 GB per GPU", ru: "ZeRO, 7B параметров на 8 GPU: стадия 0 (DDP) 112 ГБ, стадия 1 38.5 ГБ, стадия 2 26.25 ГБ, стадия 3 14 ГБ на GPU" }
+test.test_zero_paper: { en: "ZeRO paper example, 7.5B params on 64 GPUs: 120, 31.4, 16.6 and 1.88 GB (Figure 1, rounded)", ru: "пример из статьи о ZeRO, 7.5B параметров на 64 GPU: 120, 31.4, 16.6 и 1.88 ГБ (рисунок 1, с округлением)" }
+test.test_zero_scaling: { en: "ZeRO scaling: 1 GPU → 16 B/param for every stage; stage 3 falls as 1/N; stages 1 and 2 never go below 4 and 2 B/param", ru: "масштабирование ZeRO: на 1 GPU — 16 Б/параметр на любой стадии; стадия 3 падает как 1/N; стадии 1 и 2 не опускаются ниже 4 и 2 Б/параметр" }
+test.test_zero_invalid: { en: "ZeRO: stage 4 or −1, or 0 GPUs, raise ValueError", ru: "ZeRO: стадия 4 или −1, или 0 GPU — ValueError" }
+test.test_tp_by_hand: { en: "tensor parallel by hand: x=[1,−1], W1=[[1,2],[3,−1]], W2=[[5],[7]], t=2 → partials [0] and [21], y = 21", ru: "тензорный параллелизм вручную: x=[1,−1], W1=[[1,2],[3,−1]], W2=[[5],[7]], t=2 → частичные суммы [0] и [21], y = 21" }
+test.test_tp_matches_dense: { en: "tensor parallel = the unsplit MLP for t = 1, 2, 3, 4 with hidden size 10 (not divisible by 3 or 4), also for (B, T, d) input", ru: "тензорный параллелизм = MLP без разбиения для t = 1, 2, 3, 4 при скрытом размере 10 (не кратен 3 и 4), в том числе для входа (B, T, d)" }
+test.test_tp_partials: { en: "each partial is relu(x @ W1[:, cols_i]) @ W2[cols_i, :] for the np.array_split column groups, not a row split of W1", ru: "каждая частичная сумма — relu(x @ W1[:, cols_i]) @ W2[cols_i, :] для групп столбцов из np.array_split, а не разбиение W1 по строкам" }
+test.test_bubble_values: { en: "pipeline bubble: p=4, m=4 → 3/7 of the time and 3/4 of the useful work; p=4, m=16 → 3/19 and 3/16; p=1 → 0", ru: "пузырь конвейера: p=4, m=4 → 3/7 всего времени и 3/4 полезной работы; p=4, m=16 → 3/19 и 3/16; p=1 → 0" }
+test.test_bubble_interleaved: { en: "interleaved schedule: v=2 halves the bubble relative to useful work (p=4, m=4 → 3/8, total share 3/11); v=4 quarters it", ru: "interleaved-расписание: v=2 вдвое уменьшает пузырь относительно полезной работы (p=4, m=4 → 3/8, доля во всём времени 3/11); v=4 — вчетверо" }
+test.test_bubble_invalid: { en: "pipeline bubble: p < 1 or m < 1 raise ValueError", ru: "пузырь конвейера: p < 1 или m < 1 — ValueError" }

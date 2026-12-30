@@ -61,6 +61,8 @@ export const VIZ = [
   "EvalNoise",
   "TrainingSignals",
   "EarlySignal",
+  "ParallelismPlanner",
+  "PipelineSchedule",
 ] as const;
 
 export type Block =
