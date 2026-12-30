@@ -53,6 +53,8 @@ export const VIZ = [
   "ClipSimilarity",
   "AnchorMatching",
   "DetrMatching",
+  "BiasVariance",
+  "DecisionBoundary",
 ] as const;
 
 export type Block =
