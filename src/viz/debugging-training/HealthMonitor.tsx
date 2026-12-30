@@ -170,7 +170,8 @@ export default function HealthMonitor({ t }: { t: Record<string, string> }) {
           )}
       </div>
       <p className="viz-sub" style={{ marginTop: 8 }}>
-        {[t[`why.${act}.${init}`], residual ? t[norm ? "why.res_ln" : "why.res"] : "", norm && !residual ? t["why.ln"] : "", t["note"]].filter(Boolean).join(" ")}
+        {/* the per-init text describes a plain stack; residual and LayerNorm have their own explanations */}
+        {[!residual && !norm ? t[`why.${act}.${init}`] : "", residual ? t[norm ? "why.res_ln" : "why.res"] : "", norm && !residual ? t["why.ln"] : "", t["note"]].filter(Boolean).join(" ")}
       </p>
     </div>
   );

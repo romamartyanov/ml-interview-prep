@@ -13,7 +13,7 @@ dbg-init-loss.key_points:
     - "Fix: scale the last layer down (or init it at 0), check the loss returns to ≈ ln C"
     - "LLM with V = 32,000: ln 32,000 ≈ 10.37"
     - "Imbalanced classes: also remember the prior entropy; binary with 1% positives: H ≈ 0.056, while ln 2 ≈ 0.693 is the loss of a logit at 0"
-    - "Optionally start at H by setting the output bias to the log of the class frequencies (RetinaNet: −ln 99 ≈ −4.6 for π = 0.01)"
+    - "Optionally start at H by setting the output bias to the log of the class frequencies; for one sigmoid output, to the log-odds of the prior (RetinaNet: −ln 99 ≈ −4.6 for π = 0.01)"
   ru:
     - "Свежая модель с маленьким выходным слоем даёт каждому классу около 1/C, поэтому cross-entropy на шаге 0 равна ln C: ln 10 ≈ 2,30"
     - "9,7 значит, что модель уверенно ошибается: в среднем правильный класс получает вероятность порядка e^(−9,7) ≈ 6 · 10⁻⁵; выходной слой (или масштаб логитов) инициализирован слишком крупно"
@@ -21,7 +21,7 @@ dbg-init-loss.key_points:
     - "Исправление: уменьшить последний слой (или инициализировать нулём) и проверить, что loss вернулся к ≈ ln C"
     - "LLM с V = 32 000: ln 32 000 ≈ 10,37"
     - "Несбалансированные классы: помнить ещё и энтропию априорного распределения; бинарная задача с 1% позитивов: H ≈ 0,056, а ln 2 ≈ 0,693 — это loss логита, равного 0"
-    - "Можно стартовать сразу с H, поставив bias выхода равным логарифму частот классов (RetinaNet: −ln 99 ≈ −4,6 при π = 0,01)"
+    - "Можно стартовать сразу с H, поставив bias выхода равным логарифму частот классов; для одного sigmoid-выхода — log-odds априорной вероятности (RetinaNet: −ln 99 ≈ −4,6 при π = 0,01)"
 dbg-init-loss.answer:
   en: |
     **Main point:** I expected about $\ln 10 \approx 2.30$. A loss of 9.7 means the model starts out confidently wrong, and the output layer is initialised too large.
@@ -185,14 +185,14 @@ dbg-plateau.key_points:
     - "The model learned only the class prior: it ignores the input"
     - "Usual cause: labels misaligned with inputs (two lists sorted differently, a shuffled index, a wrong join key), or inputs that carry no signal (all zeros, constant after a bad normalisation, the wrong tensor)"
     - "Confirm: decode a batch with labels; compare predicted distribution with the prior (nearly identical for every input); input-independent baseline gives the same loss"
-    - "Other causes of the same curve: the graph cut after the last layer's bias (only the bias learns), a frozen backbone outputting constants, dead features (all-zero activations), too strong regularisation"
+    - "Other causes of the same curve: the features reaching the last layer are constant, so only its bias matters (a frozen backbone outputting constants, dead features with all-zero activations); too strong regularisation"
     - "Overfit-one-batch may still pass on misaligned labels; it does not catch this"
   ru:
     - "1,61 = ln 5: ожидаемый loss на шаге 0; 1,39 = энтропия частот классов: −Σ p ln p ≈ 1,392"
     - "Модель выучила только априорное распределение классов: она не смотрит на вход"
     - "Обычная причина: метки не совпадают со входами (два списка отсортированы по-разному, перемешанный индекс, неправильный ключ join) или во входах нет сигнала (все нули, константа после неверной нормализации, не тот тензор)"
     - "Подтверждение: декодировать батч с метками; сравнить предсказанное распределение с априорным (почти одинаковое для любого входа); baseline без входа даёт тот же loss"
-    - "Другие причины такой же кривой: граф разорван после bias последнего слоя (учится только bias), замороженный backbone выдаёт константы, мёртвые признаки (все активации нулевые), слишком сильная регуляризация"
+    - "Другие причины такой же кривой: признаки на входе последнего слоя постоянны, поэтому значение имеет только его bias (замороженный backbone выдаёт константы, мёртвые признаки — все активации нулевые); слишком сильная регуляризация"
     - "Переобучение на одном батче на рассогласованных метках может пройти; оно это не ловит"
 dbg-plateau.answer:
   en: |
@@ -212,7 +212,7 @@ dbg-plateau.answer:
     **Other causes of the same curve:**
 
     - inputs with no signal: all zeros, constant after a broken normalisation, the wrong tensor passed to the model;
-    - only the last bias learns: the graph is cut before it, or the backbone is frozen and its outputs are constant (for example, dead ReLUs);
+    - only the last bias matters: the features reaching the last layer are constant, for example a frozen backbone with constant outputs or dead ReLUs (a frozen backbone with *varying* features is a linear probe and does learn something);
     - very strong regularisation or a tiny LR for everything except the bias.
 
     In each case the check is the same: does the prediction change when the input changes?
@@ -233,7 +233,7 @@ dbg-plateau.answer:
     **Другие причины такой же кривой:**
 
     - во входах нет сигнала: все нули, константа после сломанной нормализации, в модель передан не тот тензор;
-    - учится только последний bias: граф разорван до него или backbone заморожен и его выходы постоянны (например, из-за мёртвых ReLU);
+    - значение имеет только последний bias: признаки на входе последнего слоя постоянны, например замороженный backbone с постоянными выходами или мёртвые ReLU (замороженный backbone с *меняющимися* признаками — это linear probe, и он чему-то учится);
     - очень сильная регуляризация или крошечный LR для всего, кроме bias.
 
     Во всех случаях проверка одна: меняется ли предсказание, когда меняется вход?
@@ -267,7 +267,7 @@ dbg-nan-hunt.answer:
 
     **1. Read the dashboard before the NaN.**
 
-    - **The loss scale.** GradScaler halves the scale on every overflow. A scale that kept falling for hundreds of steps means something overflowed again and again. A scale that dropped below 1 means it overflows even unscaled: an activation or logit is above fp16's 65,504.
+    - **The loss scale.** GradScaler halves the scale on every overflow. A scale that kept falling for hundreds of steps means something overflowed again and again. A scale that dropped below 1 means something is non-finite even without scaling, for example an activation or logit above fp16's 65,504.
     - Gradient norm, the largest activation, the largest attention logit, the output-logit norm: they usually grow for a while first.
     - Skipped steps; a single bad data source in the per-source loss.
 
@@ -293,7 +293,7 @@ dbg-nan-hunt.answer:
 
     **1. Прочитать дашборд до NaN.**
 
-    - **Масштаб loss.** GradScaler уменьшает масштаб вдвое при каждом переполнении. Масштаб, который падал сотни шагов, значит, что что-то переполнялось снова и снова. Масштаб ниже 1 значит, что переполняется даже без масштабирования: какая-то активация или логит больше 65 504 — предела fp16.
+    - **Масштаб loss.** GradScaler уменьшает масштаб вдвое при каждом переполнении. Масштаб, который падал сотни шагов, значит, что что-то переполнялось снова и снова. Масштаб ниже 1 значит, что что-то не конечно даже без масштабирования, например активация или логит больше 65 504 — предела fp16.
     - Норма градиента, самая большая активация, самый большой логит attention, норма выходных логитов: обычно они какое-то время растут заранее.
     - Пропущенные шаги; один плохой источник данных в loss по источникам.
 
@@ -327,7 +327,7 @@ dbg-grad-accum.key_points:
     - "Per-token mean over the whole batch: (1024 + 384 + 576) / (512 + 128 + 384) = 1984 / 1024 = 1.9375"
     - "Mean of means weights each token of the 128-token micro-batch 4× as much as a token of the 512-token one: short sequences are over-weighted"
     - "Fix: reduction='sum' per micro-batch, divide by the total number of non-ignored tokens in the accumulated batch"
-    - "Forgetting /K entirely: K× gradient; with SGD = K× LR; with Adam mostly hidden, but clipping and weight decay balance change"
+    - "Forgetting /K entirely: K× gradient; with SGD = K× LR; with Adam mostly hidden, but clipping cuts harder, and with L2 weight decay inside the gradient (Adam's weight_decay, not AdamW) the balance changes"
     - "DDP: gradients are averaged over ranks; all-reduce the token count, divide by the global count and multiply by the world size (4); use no_sync for all but the last micro-batch"
     - "Hugging Face fixed exactly this in its trainer and causal-LM loss in October 2024"
   ru:
@@ -335,7 +335,7 @@ dbg-grad-accum.key_points:
     - "Среднее по токенам всего батча: (1024 + 384 + 576) / (512 + 128 + 384) = 1984 / 1024 = 1,9375"
     - "Среднее из средних даёт каждому токену micro-batch на 128 токенов в 4 раза больший вес, чем токену micro-batch на 512: короткие последовательности получают лишний вес"
     - "Исправление: reduction='sum' в каждом micro-batch и деление на общее число не игнорируемых токенов в накопленном батче"
-    - "Если вообще забыть деление на K: градиент в K раз больше; для SGD это LR в K раз больше; для Adam в основном незаметно, но меняется клиппинг и баланс с weight decay"
+    - "Если вообще забыть деление на K: градиент в K раз больше; для SGD это LR в K раз больше; для Adam в основном незаметно, но клиппинг режет сильнее, а при L2 weight decay внутри градиента (weight_decay у Adam, не AdamW) меняется баланс"
     - "DDP: градиенты усредняются по rank; сделать all-reduce числа токенов, делить на глобальное число и умножать на число rank (4); no_sync для всех micro-batch, кроме последнего"
     - "Hugging Face исправили ровно это в своём trainer и loss для causal LM в октябре 2024 года"
 dbg-grad-accum.answer:
@@ -353,7 +353,7 @@ dbg-grad-accum.answer:
 
     **The fix.** Count the non-ignored tokens of the whole accumulated batch first: $N = 1024$. For each micro-batch compute the summed loss (`reduction="sum"`, `ignore_index=-100`) and call `(loss_sum / N).backward()`. The accumulated gradient is then exactly the gradient of one big batch.
 
-    **If you forget the division by K altogether,** the gradient is K times too large. With SGD that is a K× larger LR. With Adam the update barely changes, because Adam normalises by the gradient's scale; but gradient clipping at a fixed norm now cuts much harder, and the balance with weight decay shifts. So the bug can hide.
+    **If you forget the division by K altogether,** the gradient is K times too large. With SGD that is a K× larger LR. With Adam the update barely changes, because Adam normalises by the gradient's scale; but gradient clipping at a fixed norm now cuts much harder. With L2 weight decay added to the gradient (`torch.optim.Adam` with `weight_decay`), the balance between the loss and the decay also shifts; AdamW's decoupled decay is not affected. So the bug can hide.
 
     **With DDP on 4 GPUs:**
 
@@ -373,7 +373,7 @@ dbg-grad-accum.answer:
 
     **Исправление.** Сначала посчитайте не игнорируемые токены всего накопленного батча: $N = 1024$. Для каждого micro-batch считайте суммарный loss (`reduction="sum"`, `ignore_index=-100`) и вызывайте `(loss_sum / N).backward()`. Тогда накопленный градиент ровно равен градиенту одного большого батча.
 
-    **Если вообще забыть деление на K,** градиент в K раз больше. Для SGD это LR в K раз больше. Для Adam обновление почти не меняется, потому что Adam нормирует на масштаб градиента; но клиппинг по фиксированной норме теперь режет гораздо сильнее, и сдвигается баланс с weight decay. Поэтому баг может прятаться.
+    **Если вообще забыть деление на K,** градиент в K раз больше. Для SGD это LR в K раз больше. Для Adam обновление почти не меняется, потому что Adam нормирует на масштаб градиента; но клиппинг по фиксированной норме теперь режет гораздо сильнее. Если L2 weight decay добавляется к градиенту (`torch.optim.Adam` с `weight_decay`), сдвигается ещё и баланс между loss и decay; на развязанный (decoupled) decay в AdamW это не влияет. Поэтому баг может прятаться.
 
     **С DDP на 4 GPU:**
 
@@ -445,7 +445,7 @@ dbg-fp16-bf16.answer:
 
     **Loss scaling лечит обнуление.** Умножьте loss на $S$ перед backward; каждый градиент в $S$ раз больше и остаётся в диапазоне; перед шагом разделите на $S$. `torch.amp.GradScaler` подбирает $S$ динамически: начинает с $2^{16} = 65{,}536$; когда какой-то градиент Inf или NaN, пропускает шаг и уменьшает $S$ вдвое; после 2000 шагов подряд без переполнения удваивает $S$. Порядок: `scale(loss).backward()`, `unscale_`, клиппинг, `step`, `update`. Логируйте масштаб и пропущенные шаги: масштаб, который всё время падает, значит повторяющиеся переполнения.
 
-    **Сбои bf16.** 8 значащих бит: следующее число после 1,0 — это $1 + 2^{-7} \approx 1.0078$. Обновление $10^{-4}$ к весу 1,0 округляется до нуля. Поэтому держите fp32 master-веса и fp32 состояние оптимизатора, а свёртки (суммы в softmax, нормы, loss) считайте в fp32. Многое из этого делает autocast. Loss scaling не нужен.
+    **Сбои bf16.** 8 значащих бит: следующее число после 1,0 — это $1 + 2^{-7} \approx 1.0078$. Обновление $10^{-4}$ к весу 1,0 округляется до нуля. Поэтому держите fp32 master-веса и fp32 состояние оптимизатора, а редукции (суммы в softmax, нормы, loss) считайте в fp32. Многое из этого делает autocast. Loss scaling не нужен.
 
     **Когда я всё же выберу fp16:** железо без быстрого bf16 (например, GPU NVIDIA до Ampere) или когда модель будет работать в fp16, и я хочу, чтобы обучение и продакшен видели одно и то же округление. Тогда GradScaler, чувствительные операции в fp32 и наблюдение за масштабом.
 dbg-fp16-bf16.follow_ups:
@@ -476,7 +476,7 @@ dbg-finetune-worse.answer:
 
     **1. The LR destroys the features.** An LR that is fine for training from scratch rewrites pretrained features in the first few hundred steps. Sign: the training loss goes *up* in the first steps, or the validation accuracy starts below the probe and never recovers. Fix: a much lower LR with warmup; lower LRs for lower layers (layer-wise LR decay).
 
-    **2. The random head.** A freshly initialised head produces large, noisy gradients, and they flow into the backbone at the start. Fix: train the head alone first (that *is* the linear probe), then unfreeze the backbone with a small LR. This is LP-FT (Kumar et al., 2022).
+    **2. The random head.** A freshly initialised head sends large, uninformative gradients into the backbone at the start. While the head is still being learned, the backbone changes too and the pretrained features get distorted. Fix: train the head alone first (that *is* the linear probe), then unfreeze the backbone with a small LR. This is LP-FT (Kumar et al., 2022; they show the damage is largest out of distribution).
 
     **3. BatchNorm with 4 images per GPU.** Batch statistics over 4 images are noisy, and in train mode the running statistics are overwritten by these noisy estimates. `requires_grad=False` does not stop that: it freezes $\gamma$ and $\beta$, not the running mean and variance. Fix: keep the BN layers in eval mode (`FrozenBatchNorm2d`), or use SyncBatchNorm across GPUs, or GroupNorm.
 
@@ -490,7 +490,7 @@ dbg-finetune-worse.answer:
 
     **1. LR разрушает признаки.** LR, нормальный для обучения с нуля, за первые несколько сотен шагов переписывает предобученные признаки. Признак: training loss в первые шаги растёт, или validation accuracy стартует ниже probe и так и не восстанавливается. Исправление: LR намного меньше и с warmup; меньший LR для нижних слоёв (layer-wise LR decay).
 
-    **2. Случайная голова.** Только что инициализированная голова даёт большие шумные градиенты, и в начале они текут в backbone. Исправление: сначала обучить одну голову (это и *есть* linear probe), потом разморозить backbone с маленьким LR. Это LP-FT (Kumar et al., 2022).
+    **2. Случайная голова.** Только что инициализированная голова в начале посылает в backbone большие бессмысленные градиенты. Пока голова ещё учится, backbone тоже меняется, и предобученные признаки искажаются. Исправление: сначала обучить одну голову (это и *есть* linear probe), потом разморозить backbone с маленьким LR. Это LP-FT (Kumar et al., 2022; они показывают, что сильнее всего страдает качество вне распределения обучения).
 
     **3. BatchNorm на 4 картинках на GPU.** Статистики батча по 4 картинкам шумные, а в режиме train running-статистики перезаписываются этими шумными оценками. `requires_grad=False` этому не мешает: он замораживает $\gamma$ и $\beta$, а не running mean и variance. Исправление: держать слои BN в режиме eval (`FrozenBatchNorm2d`), или SyncBatchNorm между GPU, или GroupNorm.
 
@@ -607,8 +607,8 @@ dbg-regression.answer:
 
     **3. A cheap comparison.** Keep the loss of the first 200 steps of the good run, with its seed.
 
-    - **Step 0** is one forward pass on the same weights and batch. On the same hardware and software it should match to about 5–6 significant digits. A mismatch means the model, the init, the data or the loss changed, which narrows the search a lot.
-    - With deterministic settings on the same machine type, the first 100–200 steps should also match closely. On other GPUs or library versions, rounding differences grow, so compare against a band from several seeds.
+    - **Step 0** is one forward pass on the same weights and batch. On the same hardware and software it should match to about 5–6 significant digits (a rule of thumb; fully deterministic settings often give an exact match). A mismatch means the model, the init, the data or the loss changed, which narrows the search a lot.
+    - With deterministic settings on the same machine type, the first 100–200 steps should also match closely (again a rule of thumb). On other GPUs or library versions, rounding differences grow, so compare against a band from several seeds.
 
     **4. Bisect.** `git bisect run` with a script that trains 200 steps and returns "good" if the curve stays in the band. About $\log_2(\text{commits})$ runs: 4 for 10 commits, about 10 for 1,000. If the effect only appears late, bisect on a smaller model or a shorter schedule first, then confirm at full scale.
 
@@ -627,8 +627,8 @@ dbg-regression.answer:
 
     **3. Дешёвое сравнение.** Храните loss первых 200 шагов хорошего прогона вместе с его seed.
 
-    - **Шаг 0** — это один прямой проход на тех же весах и батче. На том же железе и софте он должен совпадать примерно до 5–6 значащих цифр. Несовпадение значит, что изменились модель, инициализация, данные или loss, — это сильно сужает поиск.
-    - С детерминированными настройками на машине того же типа первые 100–200 шагов тоже должны почти совпадать. На других GPU или версиях библиотек различия округления растут, поэтому сравнивайте с полосой по нескольким seed.
+    - **Шаг 0** — это один прямой проход на тех же весах и батче. На том же железе и софте он должен совпадать примерно до 5–6 значащих цифр (это эмпирическое правило; при полностью детерминированных настройках часто совпадает точно). Несовпадение значит, что изменились модель, инициализация, данные или loss, — это сильно сужает поиск.
+    - С детерминированными настройками на машине того же типа первые 100–200 шагов тоже должны почти совпадать (тоже эмпирическое правило). На других GPU или версиях библиотек различия округления растут, поэтому сравнивайте с полосой по нескольким seed.
 
     **4. Бисекция.** `git bisect run` со скриптом, который учит 200 шагов и возвращает «good», если кривая осталась в полосе. Примерно $\log_2 N$ запусков для $N$ коммитов: 4 на 10 коммитов, около 10 на 1000. Если эффект проявляется только поздно, сначала ищите на модели поменьше или с коротким расписанием, потом подтвердите на полном масштабе.
 
@@ -674,7 +674,7 @@ dbg-team-process.answer:
 
     **3. Standard dashboards** that every run gets without extra work: loss per data source, gradient norm before clipping and the clip rate, the LR actually applied, update-to-weight ratio per layer group, the largest activation and logit, loss scale and skipped steps for fp16, tokens per second, data-loader wait, per-rank step time.
 
-    **4. Alerts that page a person:** any NaN; a gradient norm above about 5× its running median; a loss spike above the rolling median by more than $k$ median absolute deviations; throughput down by 10–20%; one rank much slower than the rest.
+    **4. Alerts that page a person:** any NaN; a gradient norm above about 5× its running median; a loss spike above the rolling median by more than $k$ median absolute deviations; throughput down by 10–20%; one rank much slower than the rest. These thresholds are rules of thumb: tune them on past runs.
 
     **5. Reproducibility by default.** Every run saves its resolved config, the data version, `pip freeze`, the driver and CUDA versions and the seeds. Then a regression can be bisected.
 
@@ -696,7 +696,7 @@ dbg-team-process.answer:
 
     **3. Стандартные дашборды**, которые каждый прогон получает без лишней работы: loss по источникам данных, норма градиента до клиппинга и доля клиппинга, реально применённый LR, отношение обновления к весам по группам слоёв, самая большая активация и логит, масштаб loss и пропущенные шаги для fp16, токены в секунду, ожидание загрузчика данных, время шага по rank.
 
-    **4. Алерты, которые зовут человека:** любой NaN; норма градиента выше примерно 5× своей скользящей медианы; всплеск loss выше скользящей медианы больше чем на $k$ медианных абсолютных отклонений; скорость упала на 10–20%; один rank сильно медленнее остальных.
+    **4. Алерты, которые зовут человека:** любой NaN; норма градиента выше примерно 5× своей скользящей медианы; всплеск loss выше скользящей медианы больше чем на $k$ медианных абсолютных отклонений; скорость упала на 10–20%; один rank сильно медленнее остальных. Эти пороги — эмпирические правила: подбирайте их по прошлым прогонам.
 
     **5. Воспроизводимость по умолчанию.** Каждый прогон сохраняет свой разрешённый конфиг, версию данных, `pip freeze`, версии драйвера и CUDA и seed. Тогда регрессию можно искать бисекцией.
 
@@ -733,9 +733,9 @@ dbg-spike-policy.answer:
   en: |
     **Main point:** write the policy before the run, in three tiers by severity, so that the common case is automatic and a person is called only when the cheap fixes fail.
 
-    **Detection.** Flag a spike when the loss is above its rolling median by more than $k$ median absolute deviations, or the gradient norm is above about 5× its running median. Also watch early-warning signals: the largest attention logit, activation norms, the clip rate.
+    **Detection.** Flag a spike when the loss is above its rolling median by more than $k$ median absolute deviations, or the gradient norm is above about 5× its running median (both thresholds are rules of thumb to tune on past runs). Also watch early-warning signals: the largest attention logit, activation norms, the clip rate.
 
-    **Tier 1: a spike that recovers.** If the loss returns to trend within a few hundred steps, continue. Log the step and the batch ids, and look at the data later: garbage or repeated text is a common trigger.
+    **Tier 1: a spike that recovers.** If the loss returns to trend within a few hundred steps, continue. Log the step and the batch ids, and look at the data later: garbage or repeated text can be a trigger. But do not assume it: PaLM found that the batches around its spikes did not spike when trained from an earlier checkpoint, so the cause was the batches together with that model state.
 
     **Tier 2: no recovery, or divergence.** Rewind automatically to the last checkpoint before the spike and skip the batches around it. PaLM did this: restart about 100 steps before the spike and skip roughly 200–500 batches (see [optimizers](../optimizers/#stability)). This needs exact resume state: weights, optimiser state, scheduler, RNG and the data-loader position.
 
@@ -752,9 +752,9 @@ dbg-spike-policy.answer:
   ru: |
     **Главное:** написать политику до прогона, в три уровня по серьёзности, чтобы частый случай обрабатывался автоматически, а человека звали только тогда, когда дешёвые меры не помогли.
 
-    **Обнаружение.** Помечать всплеск, когда loss выше своей скользящей медианы больше чем на $k$ медианных абсолютных отклонений или норма градиента выше примерно 5× своей скользящей медианы. И следить за ранними сигналами: самый большой логит attention, нормы активаций, доля клиппинга.
+    **Обнаружение.** Помечать всплеск, когда loss выше своей скользящей медианы больше чем на $k$ медианных абсолютных отклонений или норма градиента выше примерно 5× своей скользящей медианы (оба порога — эмпирические правила, их подбирают по прошлым прогонам). И следить за ранними сигналами: самый большой логит attention, нормы активаций, доля клиппинга.
 
-    **Уровень 1: всплеск, который проходит.** Если loss за несколько сотен шагов вернулся к тренду, продолжать. Записать шаг и id батчей и позже посмотреть на данные: мусор или повторяющийся текст — частый спусковой крючок.
+    **Уровень 1: всплеск, который проходит.** Если loss за несколько сотен шагов вернулся к тренду, продолжать. Записать шаг и id батчей и позже посмотреть на данные: мусор или повторяющийся текст может быть спусковым крючком. Но не считайте это заранее: в PaLM батчи вокруг всплесков не давали всплеска, если учить на них с более раннего checkpoint, то есть причина была в этих батчах вместе с тем состоянием модели.
 
     **Уровень 2: нет восстановления или расхождение.** Автоматически откатиться к последнему checkpoint до всплеска и пропустить батчи вокруг него. Так делали в PaLM: перезапуск примерно за 100 шагов до всплеска и пропуск примерно 200–500 батчей (см. [оптимизаторы](../optimizers/#stability)). Для этого нужно точное состояние для продолжения: веса, состояние оптимизатора, scheduler, генераторы и позиция загрузчика данных.
 
@@ -856,7 +856,7 @@ dbg-restart-cost.answer:
     - The cluster costs $512 \times \$2 = \$1{,}024$ per hour, so $24 \times \$1{,}024 \approx \$24{,}600$ per day.
     - Both options lose the 6 hours since the checkpoint: $6 \times \$1{,}024 \approx \$6{,}100$. That money is gone either way.
     - **Option A, debug with the cluster idle for a day:** about \$24,600 more, plus the calendar day. And if the fix does not hold, you pay again.
-    - **Option B, restart now with a lower LR:** the cluster keeps producing. If it diverges again after, say, 10 hours, you lose up to those 10 hours of progress (about \$10,000) plus the time to the next checkpoint, and you have learned that the mitigation is not enough.
+    - **Option B, restart now with a lower LR:** the cluster keeps producing. If it diverges again after, say, 10 hours, you lose the progress since the last healthy checkpoint: at most those 10 hours (about \$10,000), and less if the checkpoints written in between are still good. And you have learned that the mitigation is not enough.
 
     **What I would do:**
 
@@ -873,7 +873,7 @@ dbg-restart-cost.answer:
     - Кластер стоит $512 \times \$2 = \$1{,}024$ в час, то есть $24 \times \$1{,}024 \approx \$24{,}600$ в день.
     - Оба варианта теряют 6 часов с момента checkpoint: $6 \times \$1{,}024 \approx \$6{,}100$. Эти деньги потеряны в любом случае.
     - **Вариант A, день отладки с простаивающим кластером:** ещё около \$24 600 плюс календарный день. А если исправление не удержит, платите снова.
-    - **Вариант B, перезапуск сразу с меньшим LR:** кластер продолжает работать. Если он снова разойдётся, скажем, через 10 часов, вы теряете до этих 10 часов прогресса (около \$10 000) плюс время до следующего checkpoint и узнаёте, что меры недостаточно.
+    - **Вариант B, перезапуск сразу с меньшим LR:** кластер продолжает работать. Если он снова разойдётся, скажем, через 10 часов, вы теряете прогресс с последнего здорового checkpoint: самое большее эти 10 часов (около \$10 000) и меньше, если записанные за это время checkpoint ещё хорошие. И вы узнаёте, что меры недостаточно.
 
     **Что бы я сделал:**
 
