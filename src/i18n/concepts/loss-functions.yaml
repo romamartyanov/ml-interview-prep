@@ -287,10 +287,10 @@ smoothing.body:
     **Focal loss.** In dense object detection, almost all candidate boxes are easy background. Their many small losses add up and drown the few hard objects. Focal loss down-weights easy examples:
 
     $$
-    \text{FL}(p_y) = -\alpha\,(1 - p_y)^{\gamma}\,\log p_y
+    \text{FL}(p_y) = -\alpha_y\,(1 - p_y)^{\gamma}\,\log p_y
     $$
 
-    The factor $(1 - p_y)^\gamma$ is near 0 for well-classified examples and near 1 for hard ones. With $\gamma = 2$: at $p_y = 0.9$ the loss is multiplied by $0.1^2 = 0.01$ (100× smaller), at $p_y = 0.1$ only by $0.81$. RetinaNet (Lin et al., 2017) used $\gamma = 2$, $\alpha = 0.25$. $\gamma = 0$ gives back plain (weighted) cross-entropy.
+    The factor $(1 - p_y)^\gamma$ is near 0 for well-classified examples and near 1 for hard ones. With $\gamma = 2$: at $p_y = 0.9$ the loss is multiplied by $0.1^2 = 0.01$ (100× smaller), at $p_y = 0.1$ only by $0.81$. $\alpha_y$ is a class weight: $\alpha$ for the rare class (objects) and $1 - \alpha$ for the background. RetinaNet (Lin et al., 2017) used $\gamma = 2$, $\alpha = 0.25$. So the rare class gets the **smaller** weight: $\gamma$ already removes most of the easy background loss. $\gamma = 0$ gives back plain (weighted) cross-entropy.
 
     **Class weights.** The simplest fix for imbalance: multiply each example's loss by a weight for its class, for example inversely proportional to the class frequency (`weight=` in `F.cross_entropy`, `pos_weight=` in BCE with logits). Alternatives: re-sampling the data, or moving the decision threshold after training. Check the effect on the metric you care about (recall on the rare class, PR-AUC), not on the loss.
   ru: |
@@ -307,10 +307,10 @@ smoothing.body:
     **Focal loss.** В плотной детекции объектов (dense detection) почти все кандидаты-боксы — лёгкий фон. Их многочисленные маленькие лоссы складываются и заглушают немногие трудные объекты. Focal loss уменьшает вес лёгких примеров:
 
     $$
-    \text{FL}(p_y) = -\alpha\,(1 - p_y)^{\gamma}\,\log p_y
+    \text{FL}(p_y) = -\alpha_y\,(1 - p_y)^{\gamma}\,\log p_y
     $$
 
-    Множитель $(1 - p_y)^\gamma$ почти 0 для хорошо распознанных примеров и почти 1 для трудных. При $\gamma = 2$: при $p_y = 0.9$ лосс умножается на $0.1^2 = 0.01$ (в 100 раз меньше), при $p_y = 0.1$ — всего на $0.81$. В RetinaNet (Lin et al., 2017) брали $\gamma = 2$, $\alpha = 0.25$. При $\gamma = 0$ получается обычная (взвешенная) cross-entropy.
+    Множитель $(1 - p_y)^\gamma$ почти 0 для хорошо распознанных примеров и почти 1 для трудных. При $\gamma = 2$: при $p_y = 0.9$ лосс умножается на $0.1^2 = 0.01$ (в 100 раз меньше), при $p_y = 0.1$ — всего на $0.81$. $\alpha_y$ — вес класса: $\alpha$ для редкого класса (объекты) и $1 - \alpha$ для фона. В RetinaNet (Lin et al., 2017) брали $\gamma = 2$, $\alpha = 0.25$. То есть редкий класс получает **меньший** вес: $\gamma$ уже убирает большую часть лосса лёгкого фона. При $\gamma = 0$ получается обычная (взвешенная) cross-entropy.
 
     **Веса классов (class weights).** Самое простое средство от дисбаланса: умножить лосс каждого примера на вес его класса, например обратно пропорциональный частоте класса (`weight=` в `F.cross_entropy`, `pos_weight=` в BCE with logits). Альтернативы: пересэмплировать данные или сдвинуть порог решения после обучения. Проверяйте эффект по нужной метрике (recall на редком классе, PR-AUC), а не по лоссу.
 
@@ -372,7 +372,7 @@ contrastive.body:
     L = -\log \frac{e^{s(q, k^+)/T}}{\sum_j e^{s(q, k_j)/T}}
     $$
 
-    It is exactly the cross-entropy from above, over one positive and $N - 1$ negatives. The **temperature** $T$ sets how sharp the softmax is: a small $T$ focuses on the hardest negatives, a large $T$ treats them more evenly. More negatives (bigger batch) usually means a harder, more useful task. CLIP-style training applies it in both directions, image→text and text→image.
+    The sum in the denominator runs over all $N$ candidates: the positive and the $N - 1$ negatives. So it is exactly the cross-entropy from above, with the positive as the correct class. The **temperature** $T$ sets how sharp the softmax is: a small $T$ focuses on the hardest negatives, a large $T$ treats them more evenly. More negatives (bigger batch) usually means a harder, more useful task. CLIP-style training applies it in both directions, image→text and text→image.
 
     **Triplet / margin loss.** For an anchor $a$, a positive $p$ and a negative $n$, with distance $d$ and margin $m$:
 
@@ -387,7 +387,7 @@ contrastive.body:
     **Tie the loss to the product metric.** Ask what the product actually rewards and pick the loss whose optimum matches it:
 
     - The product shows a top-10 list → a ranking or contrastive loss, not per-item MSE on ratings.
-    - The product needs calibrated probabilities (pricing, risk, thresholds set by the business) → cross-entropy, no focal loss, check calibration.
+    - The product needs calibrated probabilities (pricing, risk, thresholds set by the business) → plain cross-entropy, and measure calibration. Class weights, $\alpha$ and focal loss all change the predicted probabilities, so recalibrate on validation data if you use them.
     - Missing a rare positive costs far more than a false alarm → class weights or a different threshold, chosen on the business cost.
     - Then verify offline (metric, not loss) and online (A/B). A lower loss that does not move the product metric is not progress.
   ru: |
@@ -399,7 +399,7 @@ contrastive.body:
     L = -\log \frac{e^{s(q, k^+)/T}}{\sum_j e^{s(q, k_j)/T}}
     $$
 
-    Это ровно та же cross-entropy, что выше, — по одному позитиву и $N - 1$ негативам. **Температура (temperature)** $T$ задаёт, насколько острый softmax: маленькое $T$ фокусируется на самых трудных негативах, большое — относится к ним ровнее. Больше негативов (больше батч) — обычно задача труднее и полезнее. Обучение в стиле CLIP применяет лосс в обе стороны: картинка→текст и текст→картинка.
+    Сумма в знаменателе идёт по всем $N$ кандидатам: позитиву и $N - 1$ негативам. Значит, это ровно та же cross-entropy, что выше, где правильный класс — позитив. **Температура (temperature)** $T$ задаёт, насколько острый softmax: маленькое $T$ фокусируется на самых трудных негативах, большое — относится к ним ровнее. Больше негативов (больше батч) — обычно задача труднее и полезнее. Обучение в стиле CLIP применяет лосс в обе стороны: картинка→текст и текст→картинка.
 
     **Triplet / margin loss.** Для якоря (anchor) $a$, позитива $p$ и негатива $n$, с расстоянием $d$ и зазором (margin) $m$:
 
@@ -414,7 +414,7 @@ contrastive.body:
     **Свяжите лосс с продуктовой метрикой.** Спросите, что на самом деле вознаграждает продукт, и выберите лосс, чей оптимум с этим совпадает:
 
     - Продукт показывает топ-10 → ranking- или contrastive-лосс, а не MSE по рейтингам каждого объекта.
-    - Продукту нужны калиброванные вероятности (цены, риски, пороги задаёт бизнес) → cross-entropy, без focal loss, проверяйте калибровку.
+    - Продукту нужны калиброванные вероятности (цены, риски, пороги задаёт бизнес) → обычная cross-entropy, и измеряйте калибровку. Веса классов, $\alpha$ и focal loss меняют предсказанные вероятности, поэтому если вы их используете, откалибруйте модель на валидации.
     - Пропуск редкого позитива стоит намного дороже ложной тревоги → веса классов или другой порог, выбранный по бизнес-стоимости.
     - Потом проверяйте офлайн (по метрике, не по лоссу) и онлайн (A/B-тест). Меньший лосс, который не двигает продуктовую метрику, — не прогресс.
 
