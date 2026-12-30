@@ -21,7 +21,7 @@ loss-ce-vs-mse.answer:
     Cross-entropy matches what the model outputs (probabilities) and gives strong gradients exactly when the model is most wrong.
 
     - **It is maximum likelihood.** The model predicts a distribution $p$ over classes. Cross-entropy $L = -\log p_{y}$ is the negative log-probability of the true class. Minimising it is the same as maximising the likelihood of the labels.
-    - **It punishes confident mistakes.** Say the true class gets $p = 0.01$. Cross-entropy is $-\ln 0.01 \approx 4.6$ and grows without limit as $p \to 0$. MSE is $(1 - 0.01)^2 \approx 0.98$ and can never go above 1. So MSE barely tells a confident mistake from a mild one.
+    - **It punishes confident mistakes.** Say the true class gets $p = 0.01$. Cross-entropy is $-\ln 0.01 \approx 4.6$ and grows without limit as $p \to 0$. MSE on that probability is $(1 - 0.01)^2 \approx 0.98$ and can never go above 1. So MSE barely tells a confident mistake from a mild one.
     - **The gradient does not vanish.** With a sigmoid output, the CE gradient on the logit is $p - y$. The gradient of $\tfrac12(p - y)^2$ is $(p - y)\,p(1 - p)$. At $p = 0.01$, $y = 1$: CE gives $-0.99$, MSE gives about $-0.0098$, roughly 100× smaller. The model learns slowest exactly where it is most wrong.
     - **Optimisation is easier.** For logistic regression, CE is convex in the weights. Sigmoid + MSE is not.
 
@@ -30,7 +30,7 @@ loss-ce-vs-mse.answer:
     Cross-entropy подходит к тому, что выдаёт модель (вероятности), и даёт сильный градиент как раз тогда, когда модель ошибается сильнее всего.
 
     - **Это максимальное правдоподобие (maximum likelihood).** Модель предсказывает распределение $p$ по классам. Cross-entropy $L = -\log p_{y}$ — это минус логарифм вероятности верного класса. Минимизировать её — то же самое, что максимизировать правдоподобие меток.
-    - **Она штрафует уверенные ошибки.** Пусть верный класс получил $p = 0.01$. Cross-entropy равна $-\ln 0.01 \approx 4.6$ и растёт без предела при $p \to 0$. MSE равна $(1 - 0.01)^2 \approx 0.98$ и никогда не превышает 1. MSE почти не отличает уверенную ошибку от слабой.
+    - **Она штрафует уверенные ошибки.** Пусть верный класс получил $p = 0.01$. Cross-entropy равна $-\ln 0.01 \approx 4.6$ и растёт без предела при $p \to 0$. MSE на этой вероятности равна $(1 - 0.01)^2 \approx 0.98$ и никогда не превышает 1. MSE почти не отличает уверенную ошибку от слабой.
     - **Градиент не исчезает.** С sigmoid на выходе градиент CE по логиту равен $p - y$. Градиент $\tfrac12(p - y)^2$ — $(p - y)\,p(1 - p)$. При $p = 0.01$, $y = 1$: у CE это $-0.99$, у MSE примерно $-0.0098$, то есть примерно в 100 раз меньше. Модель учится медленнее всего там, где ошибается сильнее всего.
     - **Оптимизация проще.** Для логистической регрессии CE выпукла по весам. Sigmoid + MSE — нет.
 
@@ -212,13 +212,13 @@ loss-initial-check.key_points:
     - "A fresh model should be close to a uniform guess: loss ≈ ln K"
     - "ln 50,257 ≈ 10.8; for 10 classes, ln 10 ≈ 2.303"
     - "Much higher (e.g. 30) means confident wrong predictions: logits too large at init (output layer scale, missing final norm)"
-    - "Much lower than ln K at step 0 suggests a bug: label leakage, wrong targets, or loss averaged wrongly"
+    - "Much lower than ln K at step 0 suggests a bug in the loss: wrong averaging or masking; a loss that falls far too fast in the first steps suggests label leakage"
     - "Fix: small init for the output layer, zero bias, check the loss reduction and masking"
   ru:
     - "Свежая модель должна быть близка к равномерному угадыванию: лосс ≈ ln K"
     - "ln 50 257 ≈ 10.8; для 10 классов ln 10 ≈ 2.303"
     - "Намного больше (например, 30) — уверенные неверные предсказания: логиты слишком большие при инициализации (масштаб выходного слоя, нет финальной нормализации)"
-    - "Намного меньше ln K на шаге 0 — признак бага: утечка меток (label leakage), не те таргеты, неправильное усреднение лосса"
+    - "Намного меньше ln K на шаге 0 — признак бага в самом лоссе: неправильное усреднение или маска; слишком быстрое падение лосса в первые шаги — признак утечки меток (label leakage)"
     - "Исправление: маленькая инициализация выходного слоя, нулевой bias, проверка усреднения лосса и маски"
 loss-initial-check.answer:
   en: |
@@ -230,11 +230,11 @@ loss-initial-check.answer:
 
     - The output projection is initialised too large, so the logits have a big spread.
     - A missing final normalisation layer, or a wrong scale on tied embeddings.
-    - A bias in the last layer set to something non-zero.
+    - A bias in the last layer initialised to large, uneven values. (The same constant added to every logit changes nothing.)
 
     The early steps then mostly shrink the logits. That wastes compute and can make training unstable.
 
-    **If you see much less than 10.8 at step 0**, suspect a bug. Examples: the target leaks into the input (no shift by one token, a broken causal mask), padding tokens are counted as easy targets, or the loss is divided by the wrong number.
+    **If you see much less than 10.8 at step 0**, suspect a bug in the loss itself. An untrained model cannot exploit anything yet, so the usual cause is the averaging: masked or padding positions add 0 to the sum but still count in the denominator, or the loss is divided by the wrong number. **If the loss falls far below 10.8 within the first few hundred steps**, suspect leakage: the target leaks into the input (no shift by one token, a broken causal mask).
 
     This check takes one forward pass. Do it before every new run.
   ru: |
@@ -246,11 +246,11 @@ loss-initial-check.answer:
 
     - Выходная проекция инициализирована слишком большой, и у логитов большой разброс.
     - Нет финального слоя нормализации или неверный масштаб у связанных эмбеддингов (tied embeddings).
-    - Bias последнего слоя задан ненулевым.
+    - Bias последнего слоя инициализирован большими и разными значениями. (Одинаковая константа ко всем логитам ничего не меняет.)
 
     Тогда первые шаги в основном уменьшают логиты. Это тратит compute и может сделать обучение нестабильным.
 
-    **Если на шаге 0 лосс намного меньше 10.8**, ищите баг. Например: таргет утекает во вход (нет сдвига на один токен, сломана каузальная маска), паддинг считается как лёгкий таргет, или лосс делится не на то число.
+    **Если на шаге 0 лосс намного меньше 10.8**, ищите баг в самом лоссе. Необученная модель ещё ничем не может воспользоваться, поэтому обычная причина — усреднение: замаскированные позиции или паддинг дают 0 в сумму, но всё равно считаются в знаменателе, или лосс делится не на то число. **Если лосс падает намного ниже 10.8 за первые несколько сотен шагов**, подозревайте утечку: таргет попадает во вход (нет сдвига на один токен, сломана каузальная маска).
 
     Эта проверка стоит один прямой проход. Делайте её перед каждым новым запуском.
 loss-initial-check.follow_ups:
@@ -319,13 +319,13 @@ loss-label-smoothing.key_points:
     - "With plain CE the loss keeps falling as logits grow, so the model is pushed to be over-confident"
     - "With smoothing the best logit gap is finite: K = 10, ε = 0.1 gives targets 0.91 / 0.01, gap ln 91 ≈ 4.5"
     - "Often improves accuracy and calibration, and the minimum loss is no longer 0 (≈ 0.50 in the example)"
-    - "Can hurt when you need the probabilities or the logits themselves (e.g. as a teacher for distillation); tune ε"
+    - "Can hurt when you need the probabilities or the logits themselves: a smoothed teacher distils worse (Müller et al. 2019) because similarity between classes is erased; tune ε"
   ru:
     - "One-hot таргет заменяют на (1 − ε) на верном классе плюс ε/K, распределённые по всем классам; часто ε = 0.1 (Szegedy et al. 2016, Inception)"
     - "С обычной CE лосс падает, пока логиты растут, и модель толкают к излишней уверенности"
     - "Со smoothing лучшая разница логитов конечна: K = 10, ε = 0.1 дают таргеты 0.91 / 0.01, разница ln 91 ≈ 4.5"
     - "Часто улучшает точность и калибровку (calibration); минимальный лосс больше не 0 (≈ 0.50 в примере)"
-    - "Может вредить, когда нужны сами вероятности или логиты (например, учитель для дистилляции); ε надо подбирать"
+    - "Может вредить, когда нужны сами вероятности или логиты: учитель со smoothing хуже дистиллируется (Müller et al. 2019), потому что стирается сходство между классами; ε надо подбирать"
 loss-label-smoothing.answer:
   en: |
     Label smoothing softens the target so the model stops trying to reach 100% confidence. It was popularised by Szegedy et al. (2016) when training Inception, with $\varepsilon = 0.1$.
@@ -337,7 +337,7 @@ loss-label-smoothing.answer:
     **Things to know.**
 
     - The minimum loss is no longer 0. It is the entropy of the smoothed target, about 0.50 in the example. Do not compare loss values between runs with and without smoothing.
-    - It can hurt when the exact probabilities or logit structure matter downstream, for example when the model is a teacher for distillation, or when you rank by confidence.
+    - It can hurt when the exact probabilities or logit structure matter downstream. Distillation: Müller, Kornblith and Hinton (2019) found that a teacher trained with smoothing makes a worse student. Smoothing pulls each class into a tight cluster and erases the information about which wrong classes are similar, and that is what the student learns from. Ranking by confidence (for example, abstaining on low-confidence inputs) can also get worse.
     - Too large an $\varepsilon$ makes the model under-confident. Tune it like any regulariser, and check calibration on validation data.
   ru: |
     Label smoothing смягчает таргет, чтобы модель не стремилась к уверенности 100%. Его популяризовали Szegedy et al. (2016) при обучении Inception, с $\varepsilon = 0.1$.
@@ -349,7 +349,7 @@ loss-label-smoothing.answer:
     **Что важно знать.**
 
     - Минимальный лосс больше не 0. Он равен энтропии сглаженного таргета, примерно 0.50 в примере. Не сравнивайте значения лосса между запусками со smoothing и без.
-    - Может вредить, когда дальше важны точные вероятности или структура логитов. Например, если модель — учитель для дистилляции (distillation) или вы ранжируете по уверенности.
+    - Может вредить, когда дальше важны точные вероятности или структура логитов. Дистилляция (distillation): Müller, Kornblith и Hinton (2019) показали, что учитель, обученный со smoothing, даёт худшего ученика. Smoothing стягивает каждый класс в плотный кластер и стирает информацию о том, какие неверные классы похожи, а именно на ней учится ученик. Может ухудшиться и ранжирование по уверенности (например, отказ от ответа на неуверенных входах).
     - Слишком большой $\varepsilon$ делает модель неуверенной. Подбирайте его, как любой регуляризатор, и проверяйте калибровку на валидации.
 loss-label-smoothing.follow_ups:
   en: ["How would you measure calibration?", "How is label smoothing different from temperature scaling after training?"]
@@ -359,15 +359,15 @@ loss-focal-imbalance.q: { en: "You train a detector or classifier where 99% of e
 loss-focal-imbalance.key_points:
   en:
     - "Class weights scale the loss per class: they fix the count imbalance but treat easy and hard examples the same"
-    - "Focal loss: FL = −α(1 − p)^γ log p; the factor (1 − p)^γ shrinks the loss of examples the model already gets right"
+    - "Focal loss: FL = −α_t(1 − p_t)^γ log p_t; the factor (1 − p_t)^γ shrinks the loss of examples the model already gets right"
     - "With γ = 2: p = 0.9 → factor 0.01 (100× smaller); p = 0.1 → factor 0.81"
-    - "RetinaNet (Lin et al. 2017) used γ = 2, α = 0.25; α is small because γ already down-weights the many easy negatives"
+    - "RetinaNet (Lin et al. 2017) used γ = 2, α = 0.25: α on the rare (object) class, 1 − α = 0.75 on background; α is small because γ already down-weights the many easy negatives"
     - "Both distort probabilities; recalibrate or tune the threshold afterwards. Also consider resampling"
   ru:
     - "Веса классов масштабируют лосс по классу: исправляют дисбаланс по количеству, но лёгкие и трудные примеры весят одинаково"
-    - "Focal loss: FL = −α(1 − p)^γ log p; множитель (1 − p)^γ уменьшает лосс примеров, которые модель уже решает верно"
+    - "Focal loss: FL = −α_t(1 − p_t)^γ log p_t; множитель (1 − p_t)^γ уменьшает лосс примеров, которые модель уже решает верно"
     - "При γ = 2: p = 0.9 → множитель 0.01 (в 100 раз меньше); p = 0.1 → множитель 0.81"
-    - "RetinaNet (Lin et al. 2017) использовал γ = 2, α = 0.25; α маленький, потому что γ уже снижает вес множества лёгких негативов"
+    - "RetinaNet (Lin et al. 2017) использовал γ = 2, α = 0.25: α на редком классе (объекты), 1 − α = 0.75 на фоне; α маленький, потому что γ уже снижает вес множества лёгких негативов"
     - "Оба способа искажают вероятности; после этого калибруйте или подбирайте порог. Также подумайте о ресемплинге"
 loss-focal-imbalance.answer:
   en: |
@@ -375,27 +375,31 @@ loss-focal-imbalance.answer:
 
     **Class weights.** Multiply the loss of class $c$ by $w_c$, often about inverse frequency. Simple and works for moderate imbalance. But an easy negative and a hard negative get the same weight.
 
-    **Focal loss** (Lin et al. 2017, RetinaNet): $FL = -\alpha\,(1 - p_t)^{\gamma}\log p_t$, where $p_t$ is the probability of the true class. The factor $(1 - p_t)^{\gamma}$ shrinks the loss of examples the model already handles. With $\gamma = 2$:
+    **Focal loss** (Lin et al. 2017, RetinaNet): $FL = -\alpha_t\,(1 - p_t)^{\gamma}\log p_t$, where $p_t$ is the probability of the true class and $\alpha_t$ is $\alpha$ for the rare class and $1 - \alpha$ for the rest. The factor $(1 - p_t)^{\gamma}$ shrinks the loss of examples the model already handles. With $\gamma = 2$:
 
     - Easy example, $p_t = 0.9$: CE is $0.105$. The factor is $0.1^2 = 0.01$, so the loss becomes about $0.00105$, 100× smaller.
     - Hard example, $p_t = 0.1$: CE is $2.303$. The factor is $0.9^2 = 0.81$, so the loss stays about $1.87$.
 
-    RetinaNet used $\gamma = 2$ and $\alpha = 0.25$. The $\alpha$ for the rare class is below 0.5 because $\gamma$ already removes most of the weight of the easy negatives.
+    RetinaNet used $\gamma = 2$ and $\alpha = 0.25$. The $\alpha$ for the rare class is below 0.5 because $\gamma$ already removes most of the weight of the easy negatives. The paper notes $\alpha = 0.5$ works nearly as well; $\gamma$ matters much more.
 
-    **My choice.** Start with plain CE plus class weights or resampling. It is easy to reason about. Move to focal loss when there are huge numbers of easy negatives, as in dense detection. Either way, do not assume the output probabilities are still calibrated: class weights and $\alpha$ shift them. Tune the decision threshold on validation data, or recalibrate.
+    RetinaNet also changed the **initialisation**: the last-layer bias is set so every candidate starts with a rare-class probability of about 0.01. With the default 0.5, the huge number of background candidates gives a large loss at the first step, and training is unstable.
+
+    **My choice.** Start with plain CE plus class weights or resampling. It is easy to reason about. Move to focal loss when there are huge numbers of easy negatives, as in dense detection. Either way, do not assume the output probabilities are still calibrated: class weights and $\alpha$ shift them, and $\gamma$ makes the model less confident. (Mukhoti et al. 2020 found that this can even fix the over-confidence of deep classifiers, but measure it, do not assume it.) Tune the decision threshold on validation data, or recalibrate.
   ru: |
     Проблема не только в том, что негативов много, но и в том, что они лёгкие. Их маленькие лоссы складываются и заглушают полезный сигнал. Веса классов исправляют количество. Focal loss исправляет «лёгкость».
 
     **Веса классов (class weights).** Лосс класса $c$ умножается на $w_c$, часто примерно обратно частоте. Просто и работает при умеренном дисбалансе. Но лёгкий и трудный негатив получают одинаковый вес.
 
-    **Focal loss** (Lin et al. 2017, RetinaNet): $FL = -\alpha\,(1 - p_t)^{\gamma}\log p_t$, где $p_t$ — вероятность верного класса. Множитель $(1 - p_t)^{\gamma}$ уменьшает лосс примеров, с которыми модель уже справляется. При $\gamma = 2$:
+    **Focal loss** (Lin et al. 2017, RetinaNet): $FL = -\alpha_t\,(1 - p_t)^{\gamma}\log p_t$, где $p_t$ — вероятность верного класса, а $\alpha_t$ равен $\alpha$ для редкого класса и $1 - \alpha$ для остальных. Множитель $(1 - p_t)^{\gamma}$ уменьшает лосс примеров, с которыми модель уже справляется. При $\gamma = 2$:
 
     - Лёгкий пример, $p_t = 0.9$: CE равна $0.105$. Множитель $0.1^2 = 0.01$, лосс примерно $0.00105$, в 100 раз меньше.
     - Трудный пример, $p_t = 0.1$: CE равна $2.303$. Множитель $0.9^2 = 0.81$, лосс остаётся примерно $1.87$.
 
-    В RetinaNet взяли $\gamma = 2$ и $\alpha = 0.25$. Вес $\alpha$ для редкого класса меньше 0.5, потому что $\gamma$ уже убирает большую часть веса лёгких негативов.
+    В RetinaNet взяли $\gamma = 2$ и $\alpha = 0.25$. Вес $\alpha$ для редкого класса меньше 0.5, потому что $\gamma$ уже убирает большую часть веса лёгких негативов. В статье отмечают, что $\alpha = 0.5$ работает почти так же; $\gamma$ важнее.
 
-    **Мой выбор.** Начинаю с обычной CE плюс веса классов или ресемплинг (resampling). Так проще рассуждать. На focal loss перехожу, когда лёгких негативов огромное количество, как в плотной детекции (dense detection). В обоих случаях не считайте, что вероятности на выходе всё ещё откалиброваны: веса классов и $\alpha$ их сдвигают. Подбирайте порог решения на валидации или делайте калибровку.
+    Ещё RetinaNet изменил **инициализацию**: bias последнего слоя задают так, чтобы каждый кандидат стартовал с вероятностью редкого класса около 0.01. При стандартных 0.5 огромное число фоновых кандидатов даёт большой лосс на первом шаге, и обучение нестабильно.
+
+    **Мой выбор.** Начинаю с обычной CE плюс веса классов или ресемплинг (resampling). Так проще рассуждать. На focal loss перехожу, когда лёгких негативов огромное количество, как в плотной детекции (dense detection). В обоих случаях не считайте, что вероятности на выходе всё ещё откалиброваны: веса классов и $\alpha$ их сдвигают, а $\gamma$ делает модель менее уверенной. (Mukhoti et al. 2020 показали, что это может даже исправить излишнюю уверенность глубоких классификаторов, но это надо измерять, а не предполагать.) Подбирайте порог решения на валидации или делайте калибровку.
 loss-focal-imbalance.follow_ups:
   en: ["What happens to focal loss when γ = 0?", "Which metric would you report for a 1% positive class?"]
   ru: ["Во что превращается focal loss при γ = 0?", "Какую метрику вы покажете для класса с 1% положительных?"]
