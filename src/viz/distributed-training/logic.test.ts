@@ -53,14 +53,25 @@ describe("communication", () => {
   });
 
   const base = { model: m7, dp: 8, tp: 1, pp: 1, seq: 2048, micro: 1, checkpointing: false };
-  it("DP traffic: DDP, ZeRO-1 and ZeRO-2 send the same; ZeRO-3 sends 1.5×", () => {
-    const c = ([0, 1, 2, 3] as const).map((zero) => commPerStep({ ...base, zero }).dp);
+  it("DP traffic per forward-backward pass: DDP, ZeRO-1 and ZeRO-2 send the same; ZeRO-3 sends 1.5×", () => {
+    const c = ([0, 1, 2, 3] as const).map((zero) => commPerStep({ ...base, zero }).dpPerPass);
     // 7B, 8 GPUs: 2 × 7/8 × (7e9 × 2 bytes) = 24.5 GB; ZeRO-3: 3 × 7/8 × 14 GB = 36.75 GB
     close(c[0] / GB, 24.5);
     expect(c[1]).toBe(c[0]);
     expect(c[2]).toBe(c[0]);
     close(c[3] / c[0], 1.5);
     close(c[3] / GB, 36.75);
+  });
+
+  it("DP traffic per step with m micro-batches: DDP / ZeRO-1 once, ZeRO-2 m + 1 passes, ZeRO-3 3m passes", () => {
+    const c = ([0, 1, 2, 3] as const).map((zero) => commPerStep({ ...base, zero }).dp);
+    const pass = (7 / 8) * 14 * GB; // one ring pass over the 14 GB of bf16 weights / gradients
+    close(c[0], 2 * pass);
+    expect(c[1]).toBe(c[0]);
+    close(c[2], (MICRO_BATCHES + 1) * pass);
+    close(c[3], 3 * MICRO_BATCHES * pass); // 8 micro-batches: 294 GB
+    close(commPerStep({ ...base, zero: 3, m: 1 }).dp, commPerStep({ ...base, zero: 3, m: 1 }).dpPerPass);
+    expect(commPerStep({ ...base, zero: 3, dp: 1 }).dp).toBe(0);
   });
 
   it("TP traffic: 4 all-reduces per layer of b·s·h·2 bytes (6 with recompute), times layers and micro-batches", () => {
