@@ -46,10 +46,11 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-30 | tokenization | done: 2 errors (tie-break rule contradicted the stepper and drill; cl100k digit-token count) + 1 imprecision (end-of-word marker) fixed |
 | 2026-12-30 | loss-functions | done: 0 errors + 2 imprecisions (½ factor on the MSE gradient, "no longer calibrated" too absolute) fixed; paper claims checked from memory, numbers recomputed |
 | 2026-12-30 | sourced re-check: loss-functions + tokenization | done: 1 error (BERT keeps "playing" whole; example now tokenization → token ##ization) + 16 imprecisions/incomplete answers fixed (focal α_t and prior init, InfoNCE denominator, SentencePiece NFKC + UNK in BERT/T5, strawberry split, glitch-token detection, calibration notes), all with source URLs |
+| 2026-12-30 | contrastive-clip | done (sourced): 1 error (all-gather must carry gradients when each GPU computes only its rows) + 15 imprecisions/incomplete answers fixed (released models sit at the 1/τ=100 cap, SigLIP wins below ~16k batch, cosine ranges qualified, WiSE-FT, false-negative mitigations) |
 
 ## Resume here
 
-`tokenization` (llm/5, Mid, `tok-`, `bpe-numpy`) and `loss-functions` (core/25, Mid, `loss-`, `losses-numpy`, from TOPIC_MAP Batch 5) were written and fact-checked on 2026-12-30. To save time, each topic was written by four parallel agents in one worktree (text, viz, questions, drill; each touching only its own files), then merged and fact-checked by a separate agent as usual. Next: the rest of the Batch 4 queue (contrastive-clip first), then Batch 5 from TOPIC_MAP.
+`tokenization` (llm/5, Mid, `tok-`, `bpe-numpy`) and `loss-functions` (core/25, Mid, `loss-`, `losses-numpy`, from TOPIC_MAP Batch 5) were written and fact-checked on 2026-12-30. To save time, each topic was written by four parallel agents in one worktree (text, viz, questions, drill; each touching only its own files), then merged and fact-checked by a separate agent as usual. `contrastive-clip` (cv/40, Senior, `clip-`, `infonce-numpy`) followed the same day with a fully sourced fact-check; both earlier topics got a sourced re-check. Next: the rest of the Batch 4 queue (object-detection first), then Batch 5 from TOPIC_MAP.
 
 `new-optimizers-fp8` (core/35, Lead, q prefix `nopt-`, drill `muon-fp8-numpy`) and `metrics` (core/40, Mid, q prefix `met-`, drill `metrics-numpy`, owner asked for wider coverage: 18 questions, 3 labs) are fact-checked and published (2026-12-26). Next: the Batch 4 queue below (contrastive-clip).
 
@@ -62,7 +63,7 @@ Batch 3 is merged, fact-checked and published (2026-12-17). The owner asked to k
 | # | slug | track/order | q prefix | drill | status |
 |---|---|---|---|---|---|
 | 1 | optimizers | core/30 | opt- | optimizers-numpy | done (fact-checked 2026-12-17) |
-| 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | merged 2026-12-30, sourced fact-check in progress |
+| 2 | contrastive-clip | cv/40 | clip- | infonce-numpy | done (fact-checked 2026-12-30) |
 | 3 | object-detection | cv/25 | det- | anchors-numpy | queued |
 | 4 | distributed-training | llm/70 | dist- | (optional) | queued |
 | 5 | moe | llm/55 | moe- | moe-router-numpy | queued |

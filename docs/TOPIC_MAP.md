@@ -96,7 +96,7 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Object detection | Two-stage, one-stage, anchors vs anchor-free, DETR | Mid | Queued |
 | Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM | Mid | Queued |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
-| Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Queued |
+| Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |
 | Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2, when pretrained features are enough | Senior | New idea |
 | Open-vocabulary and foundation models | Grounding DINO, OWL-ViT, SAM, using VLMs as detectors | Senior | New idea |
 | Depth estimation | Monocular relative vs metric depth, stereo basics, Depth Anything | Senior | Later |
