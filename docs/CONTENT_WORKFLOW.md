@@ -54,8 +54,8 @@ This is the required process for every new topic (concept page, system-design ca
 
 | # | slug | track/order | level | q prefix | drill | status |
 |---|---|---|---|---|---|---|
-| 1 | object-detection | cv/25 | mid | det- | anchors-numpy | writing |
-| 2 | classic-ml | core/5 | mid | cml- | linreg-logreg-numpy | queued |
+| 1 | object-detection | cv/25 | mid | det- | anchors-numpy | merged locally; sourced fact-check running (`review/factcheck-object-detection`); not published |
+| 2 | classic-ml | core/5 | mid | cml- | linreg-logreg-numpy | writing (`concept/classic-ml`) |
 | 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | queued |
 | 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | queued (includes RAG evaluation) |
 | 5 | debugging-training | core/45 | senior | dbg- | (optional) | queued |
