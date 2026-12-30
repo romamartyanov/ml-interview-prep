@@ -1,0 +1,128 @@
+# Text of the training-signals-numpy drill. Code and tests: src/content/drills/training-signals-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Training signals in numpy: KL, DPO logs, EMA, early stopping", ru: "Сигналы обучения на numpy: KL, логи DPO, EMA, ранняя остановка" }
+body:
+  en: |
+    Write five signals that tell you, during training, whether the model is learning what you want. Use **numpy only**. A falling loss is not enough: in RL the model can drift far from where it started, in DPO the loss can improve while the answers get worse, and the last checkpoint is often not the best one. Interviewers check that you can compute these numbers from what you already log (log-probs and scores) and that you know how to read them.
+
+    Inputs may be Python lists or numpy arrays. **Do not modify them.**
+
+    1. `kl_estimates(logp_policy, logp_ref)` → floats `(k1_mean, k3_mean)`. In RLHF and GRPO the model being trained (the *policy*) must stay close to a frozen *reference* model. The KL divergence measures how far it has moved. The exact KL needs the full distribution over the vocabulary at every position. That is expensive, so in practice you keep only the log-prob of the token that was actually sampled, under both models. The inputs are these log-probs, for tokens **sampled from the policy**. They have the same shape, for example `(B, T)`.
+
+       $$
+       \mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref}) = \mathbb{E}_{x \sim \pi_\theta}\Big[\log \frac{\pi_\theta(x)}{\pi_\text{ref}(x)}\Big], \qquad
+       r = \frac{\pi_\text{ref}(x)}{\pi_\theta(x)}, \qquad
+       k_1 = -\log r, \qquad k_3 = (r - 1) - \log r
+       $$
+
+       In words: $k_1$ is the plain log-ratio. Its average is right (it is *unbiased*), but it is negative on every token the reference likes more than the policy does. So it is noisy, and a batch mean can even come out below 0, although a real KL never is. $k_3$ adds $r - 1$. This term has mean 0 under the policy, because $\mathbb{E}_{x \sim \pi_\theta}[r] = \sum_x \pi_\theta(x)\,\frac{\pi_\text{ref}(x)}{\pi_\theta(x)} = 1$. So $k_3$ is still unbiased. And because $\log x \le x - 1$, every single token gives $k_3 \ge 0$. Example: two tokens with $r = 0.5$ and $r = 4$. Then $k_1 = 0.693$ and $-1.386$ (mean $-0.347$), while $k_3 = 0.193$ and $1.614$ (mean $0.903$). Both estimators come from John Schulman's note "Approximating KL Divergence" (2020). In his Gaussian example with a true KL of 0.005, the standard deviation of $k_1$ is 20 times the true KL, and that of $k_3$ only about 1.4 times. GRPO (DeepSeekMath, 2024) uses $k_3$ as its per-token KL penalty. Hint: `log_r = logp_ref - logp_policy`, then $r - 1$ = `np.expm1(log_r)`, which stays exact when $r$ is close to 1. Return the means over all tokens. Watch out: both estimators are unbiased only for tokens sampled from the **current** policy. Old samples or samples from another model break this.
+    2. `dpo_monitor(pol_chosen, pol_rejected, ref_chosen, ref_rejected, beta)` → a dict. The inputs are summed sequence log-probs per preference pair, shape `(B,)`, under the policy (`pol_*`) and the frozen reference (`ref_*`). The DPO loss itself is in the drill "SFT and DPO losses". Here you compute what you watch next to it.
+
+       $$
+       \Delta_c = \log \pi_\theta(y_c) - \log \pi_\text{ref}(y_c), \qquad r_c = \beta\,\Delta_c, \qquad
+       \Delta_r,\ r_r\ \text{(the same for the rejected answer)}, \qquad
+       \text{accuracy} = \operatorname{mean}\big[r_c > r_r\big]
+       $$
+
+       Return these keys, each a mean over the batch: `"reward_chosen"` ($r_c$), `"reward_rejected"` ($r_r$), `"margin"` ($r_c - r_r$), `"accuracy"`, `"logp_change_chosen"` ($\Delta_c$, no $\beta$), `"logp_change_rejected"` ($\Delta_r$), and `"both_falling"`: a bool, `True` when the mean $\Delta_c < 0$ **and** the mean $\Delta_r < 0$.
+
+       In words: the implicit reward divided by $\beta$ is just how much the log-prob of that answer changed since the start of training. Hugging Face TRL logs these numbers as `rewards/chosen`, `rewards/rejected`, `rewards/margins` and `rewards/accuracies`. So a negative `rewards/chosen` means the model now gives the **chosen** answer a lower probability than at the start. The loss only sees the gap. Both log-probs can fall, as long as the rejected one falls faster. Example with $\beta = 0.1$: the chosen log-probs change by $-2$ and $+1$ (mean $-0.5$), the rejected ones by $-5$ and $-5$. Accuracy is 1 and the margin is $0.1 \cdot (-0.5 + 5) = 0.45$, so the training looks great. Yet both answers got less likely: the probability went to other answers that nobody checked. Razin et al. (2024) call the fall of the chosen answer's likelihood *likelihood displacement*. A common fix is to add an SFT term on the chosen answer. Count accuracy with a strict `>`. At step 0 the policy equals the reference, every pair is a tie, and the accuracy is 0, not 0.5. TRL counts it the same way.
+    3. `ema_update(ema, params, decay)` → a **new** array, and `ema_bias_corrected(ema, decay, step)` → array. An exponential moving average (EMA) is a running average that forgets old values slowly. You use it for two things. First, to smooth a noisy loss curve so you can read the trend. Second, to keep an averaged copy of the weights. You evaluate that copy next to the raw weights, and it often scores better. DDPM, for example, used an EMA of the weights with decay 0.9999.
+
+       $$
+       e_t = \beta\, e_{t-1} + (1 - \beta)\, x_t, \qquad
+       \hat{e}_t = \frac{e_t}{1 - \beta^{\,t}} \quad (\text{for } e_0 = 0)
+       $$
+
+       In words: keep a share $\beta$ (the decay) of the old average and add a share $1 - \beta$ of the new value. The average covers roughly the last $1 / (1 - \beta)$ steps: 10 steps for 0.9, 1000 steps for 0.999. If the average starts at 0, the first values are pulled toward 0. Example: decay 0.9 and a constant signal of 3. After one step $e_1 = 0.1 \cdot 3 = 0.3$. The weights on all values seen so far add up to $1 - \beta^t$, so dividing by it gives back exactly 3 (here $0.3 / 0.1$). Adam uses the same correction for its moments. `step` is the number of updates done so far, starting at 1. Hint: do not write `ema *= decay`. That changes the caller's array in place. Build a new array instead. An EMA of weights usually starts from the initial weights, not from 0, so it needs no correction.
+    4. `mc_loglik_choice(option_logprobs, option_lengths, normalize)` → int, and `mc_accuracy(list_of_logprobs, list_of_lengths, answers, normalize)` → float. During pretraining you want a benchmark signal every few thousand steps, long before the model can follow instructions. So you do not generate text. For a multiple-choice question you compute the log-prob of each option's text given the question, and the model "picks" the option with the highest score. There is no sampling and no answer parsing, and the result is the same every time.
+
+       $$
+       \hat{k} = \arg\max_k\; s_k, \qquad
+       s_k = \log p(\text{option}_k \mid \text{question}) \quad \text{or} \quad s_k = \frac{\log p(\text{option}_k \mid \text{question})}{\text{length}_k}
+       $$
+
+       In words: every extra token adds a negative log-prob, so the plain sum favours short options. Dividing by the length (the average log-prob per token) removes that bias. Example: option A has a log-prob of $-6$ over 2 tokens, option B has $-9$ over 6 tokens. The raw sum picks A ($-6 > -9$). Per token, A scores $-3$ and B scores $-1.5$, so the normalised score picks B. lm-evaluation-harness reports both: `acc` (raw sum) and `acc_norm`. Its `acc_norm` divides by the option's length in characters, so the score does not depend on the tokenizer. Here the length is given in tokens. Hint: `np.argmax` returns the first of equal values, which is the tie rule here. Questions can have different numbers of options, so loop over questions in `mc_accuracy`.
+    5. `best_checkpoint(metric, mode="max", patience=None, min_delta=0.0)` → ints `(best_index, stop_index)`. `metric[i]` is the held-out score at evaluation $i$: use `"max"` for accuracy and `"min"` for a loss.
+
+       In words, the rules are:
+       - Without patience, every evaluation runs and `stop_index` is the last index.
+       - With patience, keep a *reference*: the value at the last real improvement. It starts as `metric[0]`. An evaluation is an improvement only if it beats the reference by **more** than `min_delta`. Then it becomes the new reference and the count goes back to 0. Otherwise the count goes up by 1.
+       - `stop_index` is the first evaluation where the count reaches `patience`. If that never happens, it is the last index.
+       - `best_index` is the best value among evaluations `0 … stop_index`. Later evaluations never ran. On a tie, take the earliest: same score, fewer training steps.
+
+       Example, a validation loss with patience 3: `[3.0, 2.5, 2.2, 2.3, 2.25, 2.4, 1.0]`. After 2.2, the values 2.3, 2.25 and 2.4 are three in a row that do not beat 2.2. So training stops at index 5, and the best checkpoint is index 2. Note that 2.25 beats the previous value (2.3) but not the reference, so it does not reset the count. `min_delta` stops tiny noise from counting as progress. Note that the reference moves only on a real improvement. So several small gains can add up to one real gain and reset the count. This is how the EarlyStopping callbacks in Keras and PyTorch Lightning work. `best_index` still uses the true best value. Hint: multiply the metric by $-1$ in `"min"` mode, so that larger is always better.
+
+    The hidden tests check: identical log-probs give $(0, 0)$; the 2-token example; $k_3 \ge 0$ and the sign of $k_1$ token by token; that both estimators match the exact KL in the right direction on 200 000 sampled tokens; the DPO example where both log-probs fall; accuracy with ties; the EMA formula, no in-place change and the closed form; exact bias correction at every step; length normalisation changing the answer; multiple-choice accuracy; best checkpoint with max and min, ties, patience, `min_delta`; and that no input is modified.
+
+    **Stretch (Senior):** in a GRPO run, the logged mean of $k_1$ is negative on some steps. Is that a bug? Your DPO run shows accuracy 0.95 and a growing margin, but people say the answers got worse. Which two numbers do you check first, and why? Early in pretraining, multiple-choice accuracy jumps around near chance level. Which smoother number could you track from the same log-probs?
+  ru: |
+    Напишите пять сигналов, по которым прямо во время обучения видно, учится ли модель тому, чему нужно. Только **numpy**. Падающего loss мало: в RL модель может уйти далеко от того, с чего начинала; в DPO loss может улучшаться, а ответы — становиться хуже; последний чекпоинт часто не самый лучший. Интервьюер проверяет, умеете ли вы посчитать эти числа из того, что уже логируете (log-вероятности и метрики), и понимаете ли, как их читать.
+
+    Входы могут быть списками Python или массивами numpy. **Не изменяйте их.**
+
+    1. `kl_estimates(logp_policy, logp_ref)` → float `(k1_mean, k3_mean)`. В RLHF и GRPO обучаемая модель (*policy*) должна оставаться близко к замороженной эталонной модели (*reference*). KL-дивергенция показывает, насколько далеко она ушла. Для точного KL нужно полное распределение по словарю на каждой позиции. Это дорого, поэтому на практике хранят только log-вероятность реально выбранного токена под обеими моделями. На входе как раз такие log-вероятности для токенов, **сэмплированных из policy**. Формы одинаковые, например `(B, T)`.
+
+       $$
+       \mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref}) = \mathbb{E}_{x \sim \pi_\theta}\Big[\log \frac{\pi_\theta(x)}{\pi_\text{ref}(x)}\Big], \qquad
+       r = \frac{\pi_\text{ref}(x)}{\pi_\theta(x)}, \qquad
+       k_1 = -\log r, \qquad k_3 = (r - 1) - \log r
+       $$
+
+       Словами: $k_1$ — это просто логарифм отношения. В среднем он даёт верное значение (он *несмещённый*, unbiased), но отрицателен на каждом токене, который reference любит больше, чем policy. Поэтому он шумный, и среднее по batch может даже оказаться меньше 0, хотя настоящий KL отрицательным не бывает. $k_3$ добавляет $r - 1$. У этого слагаемого среднее под policy равно 0, потому что $\mathbb{E}_{x \sim \pi_\theta}[r] = \sum_x \pi_\theta(x)\,\frac{\pi_\text{ref}(x)}{\pi_\theta(x)} = 1$. Значит, $k_3$ тоже несмещённый. А так как $\log x \le x - 1$, каждый отдельный токен даёт $k_3 \ge 0$. Пример: два токена с $r = 0{,}5$ и $r = 4$. Тогда $k_1 = 0{,}693$ и $-1{,}386$ (среднее $-0{,}347$), а $k_3 = 0{,}193$ и $1{,}614$ (среднее $0{,}903$). Обе оценки взяты из заметки Джона Шульмана (John Schulman) «Approximating KL Divergence» (2020). В его примере с гауссианами и истинным KL 0,005 стандартное отклонение $k_1$ в 20 раз больше самого KL, а у $k_3$ — примерно в 1,4 раза. GRPO (DeepSeekMath, 2024) использует $k_3$ как штраф KL на каждом токене. Подсказка: `log_r = logp_ref - logp_policy`, а $r - 1$ = `np.expm1(log_r)` — так точность не теряется, когда $r$ близко к 1. Верните средние по всем токенам. Осторожно: обе оценки несмещённые, только если токены сэмплированы из **текущей** policy. Старые сэмплы или сэмплы другой модели это ломают.
+    2. `dpo_monitor(pol_chosen, pol_rejected, ref_chosen, ref_rejected, beta)` → словарь. На входе суммарные log-вероятности последовательностей для каждой пары предпочтений, форма `(B,)`, под policy (`pol_*`) и под замороженной reference (`ref_*`). Сама функция потерь DPO есть в задаче «Функции потерь SFT и DPO». Здесь вы считаете то, за чем следят рядом с ней.
+
+       $$
+       \Delta_c = \log \pi_\theta(y_c) - \log \pi_\text{ref}(y_c), \qquad r_c = \beta\,\Delta_c, \qquad
+       \Delta_r,\ r_r\ \text{(то же для отвергнутого ответа)}, \qquad
+       \text{accuracy} = \operatorname{mean}\big[r_c > r_r\big]
+       $$
+
+       Верните ключи, каждый — среднее по batch: `"reward_chosen"` ($r_c$), `"reward_rejected"` ($r_r$), `"margin"` ($r_c - r_r$), `"accuracy"`, `"logp_change_chosen"` ($\Delta_c$, без $\beta$), `"logp_change_rejected"` ($\Delta_r$) и `"both_falling"`: bool, `True`, когда среднее $\Delta_c < 0$ **и** среднее $\Delta_r < 0$.
+
+       Словами: неявная награда, делённая на $\beta$, — это просто то, насколько изменилась log-вероятность ответа с начала обучения. Hugging Face TRL логирует эти числа как `rewards/chosen`, `rewards/rejected`, `rewards/margins` и `rewards/accuracies`. Значит, отрицательный `rewards/chosen` говорит: модель теперь даёт **выбранному** ответу меньшую вероятность, чем в начале. Loss видит только разницу. Обе log-вероятности могут падать, если отвергнутая падает быстрее. Пример при $\beta = 0{,}1$: log-вероятности выбранных ответов изменились на $-2$ и $+1$ (среднее $-0{,}5$), отвергнутых — на $-5$ и $-5$. Accuracy равна 1, margin равен $0{,}1 \cdot (-0{,}5 + 5) = 0{,}45$, и обучение выглядит отлично. Но оба ответа стали менее вероятными: вероятность ушла в другие ответы, которые никто не проверял. Разин и соавторы (Razin et al., 2024) называют падение вероятности выбранного ответа *смещением правдоподобия* (likelihood displacement). Частое решение — добавить слагаемое SFT по выбранному ответу. Считайте accuracy через строгое `>`. На шаге 0 policy совпадает с reference, каждая пара — ничья, и accuracy равна 0, а не 0,5. TRL считает так же.
+    3. `ema_update(ema, params, decay)` → **новый** массив и `ema_bias_corrected(ema, decay, step)` → массив. Экспоненциальное скользящее среднее (exponential moving average, EMA) — это среднее, которое медленно забывает старые значения. Его используют для двух вещей. Во-первых, чтобы сгладить шумную кривую loss и увидеть тренд. Во-вторых, чтобы держать усреднённую копию весов. Эту копию оценивают рядом с обычными весами, и она часто даёт лучший результат. Например, в DDPM использовали EMA весов с decay 0,9999.
+
+       $$
+       e_t = \beta\, e_{t-1} + (1 - \beta)\, x_t, \qquad
+       \hat{e}_t = \frac{e_t}{1 - \beta^{\,t}} \quad (\text{при } e_0 = 0)
+       $$
+
+       Словами: оставьте долю $\beta$ (decay) от старого среднего и добавьте долю $1 - \beta$ нового значения. Среднее охватывает примерно последние $1 / (1 - \beta)$ шагов: 10 шагов при 0,9, 1000 шагов при 0,999. Если среднее стартует с 0, первые значения тянутся к 0. Пример: decay 0,9 и постоянный сигнал 3. После первого шага $e_1 = 0{,}1 \cdot 3 = 0{,}3$. Веса всех уже увиденных значений в сумме дают $1 - \beta^t$, поэтому деление на эту сумму возвращает ровно 3 (здесь $0{,}3 / 0{,}1$). Adam делает такую же поправку для своих моментов. `step` — число уже сделанных обновлений, начиная с 1. Подсказка: не пишите `ema *= decay`. Это меняет массив вызывающего кода на месте. Создайте новый массив. EMA весов обычно стартует с начальных весов, а не с 0, поэтому поправка ему не нужна.
+    4. `mc_loglik_choice(option_logprobs, option_lengths, normalize)` → int и `mc_accuracy(list_of_logprobs, list_of_lengths, answers, normalize)` → float. Во время предобучения (pretraining) нужен сигнал с бенчмарка каждые несколько тысяч шагов, задолго до того, как модель научится следовать инструкциям. Поэтому текст не генерируют. Для вопроса с вариантами ответа считают log-вероятность текста каждого варианта при данном вопросе, и модель «выбирает» вариант с самой высокой оценкой. Нет сэмплирования, нет разбора ответа, и результат каждый раз один и тот же.
+
+       $$
+       \hat{k} = \arg\max_k\; s_k, \qquad
+       s_k = \log p(\text{вариант}_k \mid \text{вопрос}) \quad \text{или} \quad s_k = \frac{\log p(\text{вариант}_k \mid \text{вопрос})}{\text{длина}_k}
+       $$
+
+       Словами: каждый лишний токен добавляет отрицательную log-вероятность, поэтому простая сумма выгодна коротким вариантам. Деление на длину (средняя log-вероятность на токен) убирает этот перекос. Пример: у варианта A log-вероятность $-6$ на 2 токена, у варианта B $-9$ на 6 токенов. Простая сумма выбирает A ($-6 > -9$). На токен у A выходит $-3$, у B $-1{,}5$, и нормированная оценка выбирает B. lm-evaluation-harness показывает обе: `acc` (простая сумма) и `acc_norm`. Её `acc_norm` делит на длину варианта в символах, чтобы оценка не зависела от токенизатора. Здесь длина дана в токенах. Подсказка: `np.argmax` возвращает первое из равных значений — это и есть правило для ничьей. У вопросов может быть разное число вариантов, поэтому в `mc_accuracy` пройдите по вопросам циклом.
+    5. `best_checkpoint(metric, mode="max", patience=None, min_delta=0.0)` → int `(best_index, stop_index)`. `metric[i]` — метрика на отложенной выборке (held-out) при оценке номер $i$: `"max"` для accuracy и `"min"` для loss.
+
+       Словами, правила такие:
+       - Без patience выполняются все оценки, и `stop_index` — последний индекс.
+       - С patience храните *опорное значение* (reference): значение при последнем настоящем улучшении. Сначала это `metric[0]`. Оценка считается улучшением, только если она лучше опорного значения **больше** чем на `min_delta`. Тогда она становится новым опорным значением, а счётчик сбрасывается в 0. Иначе счётчик растёт на 1.
+       - `stop_index` — первая оценка, на которой счётчик дошёл до `patience`. Если этого не случилось, это последний индекс.
+       - `best_index` — лучшее значение среди оценок `0 … stop_index`. Более поздние оценки так и не были выполнены. При ничьей берите самую раннюю: score тот же, а шагов обучения меньше.
+
+       Пример: validation loss с patience 3: `[3.0, 2.5, 2.2, 2.3, 2.25, 2.4, 1.0]`. После 2.2 значения 2.3, 2.25 и 2.4 — три подряд, которые не лучше 2.2. Обучение останавливается на индексе 5, а лучший чекпоинт — индекс 2. Заметьте: 2.25 лучше предыдущего значения (2.3), но не лучше опорного, поэтому счётчик не сбрасывается. `min_delta` не даёт мелкому шуму сойти за прогресс. Опорное значение сдвигается только при настоящем улучшении. Поэтому несколько маленьких улучшений могут вместе дать одно настоящее и сбросить счётчик. Так работают колбэки EarlyStopping в Keras и PyTorch Lightning. `best_index` при этом всё равно берёт настоящее лучшее значение. Подсказка: в режиме `"min"` умножьте метрику на $-1$, тогда больше всегда значит лучше.
+
+    Скрытые тесты проверяют: одинаковые log-вероятности дают $(0, 0)$; пример с 2 токенами; $k_3 \ge 0$ и знак $k_1$ для каждого токена; что обе оценки совпадают с точным KL в правильном направлении на 200 000 сэмплированных токенов; пример DPO, где обе log-вероятности падают; accuracy с ничьими; формулу EMA, отсутствие изменений на месте и формулу в замкнутом виде; точную поправку смещения на каждом шаге; нормировку по длине, которая меняет ответ; accuracy по вопросам с вариантами; лучший чекпоинт для max и min, ничьи, patience, `min_delta`; что ни один вход не изменяется.
+
+    **Со звёздочкой (Senior):** в запуске GRPO среднее $k_1$ в логах на некоторых шагах отрицательное. Это баг? В запуске DPO accuracy 0,95 и margin растёт, но люди говорят, что ответы стали хуже. Какие два числа вы проверите первыми и почему? В начале предобучения accuracy на вопросах с вариантами скачет около уровня случайного угадывания. Какое более гладкое число можно отслеживать по тем же log-вероятностям?
+
+test.test_kl_identical: { en: "kl_estimates: identical log-probs give exactly (0, 0); returns two floats", ru: "kl_estimates: одинаковые log-вероятности дают ровно (0, 0); возвращает два float" }
+test.test_kl_hand: { en: "kl_estimates: 2 tokens with r = p_ref/p_policy = (0.5, 4) give k1 = −ln2/2 = −0.346574, k3 = (2.5 − ln2)/2 = 0.903426", ru: "kl_estimates: 2 токена с r = p_ref/p_policy = (0.5, 4) дают k1 = −ln2/2 = −0.346574, k3 = (2.5 − ln2)/2 = 0.903426" }
+test.test_kl_per_token_signs: { en: "per token: k3 ≥ 0 always, k1 < 0 exactly when the reference gives the token a higher log-prob; works on (B, T) arrays", ru: "для каждого токена: k3 ≥ 0 всегда, k1 < 0 ровно тогда, когда reference даёт токену большую log-вероятность; работает на массивах (B, T)" }
+test.test_kl_unbiased: { en: "on 200 000 tokens sampled from the policy, k1 and k3 are both close to the exact KL(policy ‖ ref), not KL(ref ‖ policy)", ru: "на 200 000 токенах, сэмплированных из policy, k1 и k3 оба близки к точному KL(policy ‖ ref), а не KL(ref ‖ policy)" }
+test.test_dpo_both_falling: { en: "dpo_monitor: hand example, β = 0.1; both log-probs fall while accuracy is 1 and the margin grows → both_falling = True", ru: "dpo_monitor: ручной пример, β = 0.1; обе log-вероятности падают, при этом accuracy равна 1 и margin растёт → both_falling = True" }
+test.test_dpo_accuracy_ties: { en: "dpo_monitor: policy = reference gives accuracy 0 (a tie is not a win), margin 0, both_falling False; mixed batch gives 0.5", ru: "dpo_monitor: policy = reference даёт accuracy 0 (ничья — не победа), margin 0, both_falling False; смешанный batch даёт 0.5" }
+test.test_ema_update: { en: "ema_update: decay·ema + (1 − decay)·params; returns a new array and leaves ema unchanged; matches the closed form", ru: "ema_update: decay·ema + (1 − decay)·params; возвращает новый массив и не меняет ema; совпадает с формулой в замкнутом виде" }
+test.test_ema_bias_correction: { en: "ema_bias_corrected: a constant signal started from 0 is recovered exactly at every step (step = number of updates)", ru: "ema_bias_corrected: постоянный сигнал при старте с 0 восстанавливается точно на каждом шаге (step = число обновлений)" }
+test.test_mc_choice: { en: "mc_loglik_choice: raw sum picks the short option, length normalisation picks the long one; ties pick the first", ru: "mc_loglik_choice: простая сумма выбирает короткий вариант, нормировка по длине — длинный; при ничьей выбирается первый" }
+test.test_mc_accuracy: { en: "mc_accuracy: questions with different numbers of options; normalised and raw accuracy differ (3/4 vs 2/4)", ru: "mc_accuracy: вопросы с разным числом вариантов; нормированная и простая accuracy различаются (3/4 против 2/4)" }
+test.test_best_no_patience: { en: "best_checkpoint without patience: best by max or by min, the first one on ties; stop_index = the last evaluation", ru: "best_checkpoint без patience: лучшее по max или по min, при ничьей — первое; stop_index = последняя оценка" }
+test.test_best_patience: { en: "patience: stop after `patience` evaluations in a row with no gain over the best so far (not over the previous one); later evaluations ignored", ru: "patience: остановка после `patience` оценок подряд без улучшения относительно лучшего (а не предыдущего) значения; более поздние оценки не учитываются" }
+test.test_best_min_delta: { en: "min_delta: gains of min_delta or less do not reset patience; the reference moves only on a real gain; best_index is still the true best", ru: "min_delta: улучшения на min_delta и меньше не сбрасывают patience; опорное значение сдвигается только при настоящем улучшении; best_index — всё равно настоящее лучшее" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет входы" }

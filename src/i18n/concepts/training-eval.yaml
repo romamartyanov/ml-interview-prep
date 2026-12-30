@@ -1,0 +1,943 @@
+# Text of the "evaluating during training" page. Page structure: src/content/concepts/core/training-eval.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Evaluating during training", ru: "Оценка во время обучения" }
+summary:
+  en: "How to tell during pretraining, fine-tuning and RL that a model is really learning: why the training loss is not enough for generative models, train and validation curves, early stopping, held-out loss per domain, evals that give signal early, SFT checks beyond validation loss, reward hacking and KL, DPO log-probs, pass@k and entropy in RL, fixed-seed sample grids, FID and EMA weights for diffusion, and how to design evals and pick checkpoints."
+  ru: "Как понять во время предобучения, fine-tuning и RL, что модель правда учится: почему training loss мало что говорит о генеративных моделях, кривые train и validation, ранняя остановка, held-out loss по доменам, бенчмарки, которые дают сигнал рано, проверки SFT помимо validation loss, reward hacking и KL, log-probs в DPO, pass@k и энтропия в RL, сетки картинок с фиксированными seed, FID и EMA-веса для диффузии, и как построить оценку и выбрать checkpoint."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    When the training loss goes down, you know one thing: the optimiser is doing its job on the training data. You do not know that the model is getting better at what you actually want.
+
+    For classification and segmentation the gap is small. You keep a **held-out set**: labelled data the model never trains on. Validation accuracy or IoU on it measures the goal directly. If it goes up, the model is learning. If training accuracy goes up and validation accuracy goes down, the model is memorising.
+
+    For LLMs and image generators the gap is large, for three reasons:
+
+    - **The loss is a proxy.** The next-token loss rewards the exact words of the reference answer. The diffusion loss rewards predicting the added noise. Neither one is "a helpful answer" or "a good image".
+    - **Many outputs are valid.** A good answer in other words than the reference still gets a high loss. There are thousands of good images for one prompt.
+    - **The goal has many parts:** correct, safe, short enough, in the right format, and without losing old skills.
+
+    So you watch several signals at once. And at each **checkpoint** (a saved copy of the weights) you run small, fixed evals.
+
+    <div class="table-wrap">
+
+    | Stage | What the training signal is | What it misses | What to watch as well |
+    |---|---|---|---|
+    | Classification, segmentation | cross-entropy or Dice loss | little | validation accuracy or IoU, per class |
+    | LLM pretraining | next-token loss | which skills grow | held-out loss per domain, small evals that give signal early |
+    | SFT | loss on the answer tokens | quality; other valid answers | win rate against the base model, format checks, forgetting |
+    | DPO, RLHF | preference loss or reward | reward hacking | KL to the starting model, answer length, held-out win rate |
+    | RL with verifiable rewards | share of answers that pass a checker | narrowing, truncated answers | held-out pass@1 and pass@k, entropy |
+    | Diffusion | denoising loss | sample quality | fixed-seed sample grids, FID, CLIP score |
+
+    </div>
+
+    An everyday example. A student prepares for a driving test. The hours of study go up every day. That proves effort, not skill: it is the training loss. A practice test with new questions shows whether they are learning: that is the held-out set. A drive with an instructor shows whether they can actually drive. For a classifier the practice test is enough. For a generative model you also need the drive.
+
+    This page is about watching a model *while it trains* and choosing checkpoints. Evaluating a finished model is on the [LLM evaluation](../../llm/llm-evaluation/) page. The formulas for accuracy, IoU, perplexity and FID are on the [metrics](../metrics/) page.
+  ru: |
+    Когда training loss падает, вы знаете одно: оптимизатор делает свою работу на обучающих данных. Но вы не знаете, становится ли модель лучше в том, что вам на самом деле нужно.
+
+    В классификации и сегментации этот разрыв маленький. Вы держите **отложенный набор (held-out set)**: размеченные данные, на которых модель никогда не учится. Validation accuracy или IoU на нём меряют цель напрямую. Растёт — модель учится. Accuracy на обучении растёт, а на validation падает — модель запоминает.
+
+    У LLM и генераторов картинок разрыв большой, по трём причинам:
+
+    - **Loss — это заменитель цели (proxy).** Next-token loss награждает точные слова эталонного ответа. Loss диффузии награждает угадывание добавленного шума. Ни то, ни другое не равно «полезному ответу» или «хорошей картинке».
+    - **Правильных ответов много.** Хороший ответ другими словами, чем в эталоне, всё равно получает высокий loss. На один промпт есть тысячи хороших картинок.
+    - **У цели много частей:** верно, безопасно, не слишком длинно, в нужном формате и без потери старых навыков.
+
+    Поэтому вы следите сразу за несколькими сигналами. А на каждом **checkpoint** (сохранённой копии весов) гоняете небольшие фиксированные проверки.
+
+    <div class="table-wrap">
+
+    | Этап | Что даёт обучение | Чего этот сигнал не видит | За чем следить ещё |
+    |---|---|---|---|
+    | Классификация, сегментация | cross-entropy или Dice loss | почти ничего | validation accuracy или IoU, по классам |
+    | Предобучение LLM | next-token loss | какие навыки растут | held-out loss по доменам, небольшие бенчмарки, которые дают сигнал рано |
+    | SFT | loss на токенах ответа | качество; другие правильные ответы | win rate против базовой модели, проверки формата, забывание |
+    | DPO, RLHF | loss на предпочтениях или награда (reward) | reward hacking | KL к стартовой модели, длина ответа, win rate на отложенных промптах |
+    | RL с проверяемыми наградами | доля ответов, прошедших проверку | сужение модели, обрезанные ответы | pass@1 и pass@k на отложенных задачах, энтропия |
+    | Диффузия | loss денойзинга | качество картинок | сетки картинок с фиксированными seed, FID, CLIP score |
+
+    </div>
+
+    Пример из жизни. Ученик готовится к экзамену на права. Часы занятий растут каждый день. Это доказывает старание, а не умение: это training loss. Пробный тест с новыми вопросами показывает, учится ли он: это held-out set. Поездка с инструктором показывает, умеет ли он водить. Для классификатора хватает пробного теста. Для генеративной модели нужна ещё и поездка.
+
+    Эта страница о том, как следить за моделью *во время обучения* и выбирать checkpoint. Оценка готовой модели — на странице [оценки LLM](../../llm/llm-evaluation/). Формулы accuracy, IoU, perplexity и FID — на странице [метрик](../metrics/).
+
+# ---------- see it ----------
+h.see: { en: "See it: a training dashboard", ru: "Посмотреть вживую: дашборд обучения" }
+see.body:
+  en: |
+    A simulated training dashboard with made-up but realistic curves. Pick a stage (SFT, DPO, RL with verifiable rewards, diffusion) and a scenario. A dashed line marks the best checkpoint by the stage's quality goal, and the panels that reveal the problem are highlighted.
+
+    Try this:
+
+    1. Start with **healthy** for each stage. See which curves move together and which stay flat.
+    2. **SFT, overfitting:** the training loss keeps falling, but the validation loss turns up, the held-out win rate peaks and slips, and repetition grows. The best checkpoint is well before the end.
+    3. **SFT, forgetting:** the win rate climbs even higher than in the healthy run, while the general-benchmark score drops. Only the curve for skills you did *not* train shows the problem.
+    4. **DPO, over-optimisation:** preference accuracy on training pairs nears 100% while held-out accuracy stalls. Chosen *and* rejected log-probs both fall. Answers get much longer, and the raw win rate hides what the length-controlled win rate shows.
+    5. **RL, reward hacking:** the training reward jumps late in the run, while the held-out pass rate falls and KL climbs. The reward alone would say everything is fine.
+    6. **RL, entropy collapse:** the entropy drops to near 0 within the first steps, the reward plateaus early, and pass@64 falls below where it started while pass@1 rises a little. The model is narrowing.
+    7. **Diffusion:** in the healthy run the loss is almost flat while FID keeps improving, and the EMA curve is smoother than the raw one. In the memorisation run the training loss keeps falling and the held-out loss rises. FID even improves a little, but the share of samples that nearly copy training images climbs past the limit.
+
+    Each time, ask yourself: which single curve would have caught this problem?
+  ru: |
+    Симуляция дашборда обучения с выдуманными, но реалистичными кривыми. Выберите этап (SFT, DPO, RL с проверяемыми наградами, диффузия) и сценарий. Пунктирная линия отмечает лучший checkpoint по цели качества этого этапа, а панели, на которых видна проблема, подсвечены.
+
+    Попробуйте:
+
+    1. Начните со сценария **healthy** (здоровый прогон) для каждого этапа. Посмотрите, какие кривые движутся вместе, а какие стоят на месте.
+    2. **SFT, переобучение:** training loss продолжает падать, но validation loss разворачивается вверх, win rate на отложенных промптах достигает пика и сползает, а повторов становится больше. Лучший checkpoint — задолго до конца.
+    3. **SFT, забывание:** win rate растёт даже выше, чем в здоровом прогоне, а оценка на общих бенчмарках падает. Проблему видно только на кривой тех навыков, которым вы *не* учили.
+    4. **DPO, переоптимизация:** точность предпочтений на обучающих парах подходит к 100%, а на отложенных стоит на месте. Log-probs и выбранных, *и* отвергнутых ответов падают. Ответы сильно удлиняются, и сырой win rate прячет то, что показывает win rate с поправкой на длину.
+    5. **RL, reward hacking:** награда на обучении резко прыгает в конце прогона, а доля решённых отложенных задач падает и KL растёт. По одной награде всё выглядело бы отлично.
+    6. **RL, обвал энтропии:** энтропия падает почти до 0 в первые же шаги, награда рано выходит на плато, а pass@64 опускается ниже стартового уровня, пока pass@1 чуть растёт. Модель сужается.
+    7. **Диффузия:** в здоровом прогоне loss почти плоский, а FID продолжает улучшаться, и кривая EMA глаже сырой. В прогоне с запоминанием training loss продолжает падать, а held-out loss растёт. FID даже немного улучшается, но доля картинок, почти копирующих обучающие, переваливает за допустимый предел.
+
+    Каждый раз спрашивайте себя: какая одна кривая поймала бы эту проблему?
+
+# ---------- baseline ----------
+h.baseline: { en: "The easy case: classification and segmentation", ru: "Простой случай: классификация и сегментация" }
+baseline.body:
+  en: |
+    Interviewers often start here, and the same habits carry over to LLMs.
+
+    **Three splits.** The *training* set fits the weights. The *validation* set picks checkpoints and hyperparameters. The *test* set is looked at once, at the end. Freeze the validation and test sets: the same items and the same preprocessing for the whole project. Otherwise numbers from different weeks cannot be compared.
+
+    **Reading the two curves:**
+
+    <div class="table-wrap">
+
+    | What you see | What it usually means | What to do |
+    |---|---|---|
+    | both losses fall | the model is learning | keep going |
+    | training loss falls, validation loss flat or rising | overfitting | early stopping, more data, augmentation, regularisation |
+    | both flat and high | underfitting or a bug | check the LR, the data and the labels; overfit one batch |
+    | validation better than training | dropout or augmentation are on only in training, or the validation set is easier | usually fine; check for leakage |
+    | validation jumps around | the validation set is too small | a bigger set; report an interval |
+
+    </div>
+
+    **Early stopping and choosing the checkpoint.** Evaluate every N steps and keep the checkpoint with the best validation metric, not the last one. Choose by the metric you care about (IoU, F1), not only by the loss. The validation loss can rise while accuracy still improves: the model becomes over-confident on the few examples it gets wrong, and each of them costs a lot of loss. Use **patience**: stop only after the metric has not improved for, say, 5 evaluations in a row. One bad point is often noise.
+
+    **Per-class and per-slice metrics.** An average can hide a class that never learns. Log per-class IoU or recall, and the slices you care about: night images, small objects, rare classes. For segmentation, check thin and small classes separately (see [detection and segmentation metrics](../metrics/#det)).
+
+    **Look at predictions.** At each evaluation, log the predicted labels or masks for a fixed set of 16–32 validation images. Use the same images every time, so you see change in the model, not change in the images.
+
+    **Sanity checks before a long run:**
+
+    - The loss at step 0 should match theory. With $C$ balanced classes and a fresh model, cross-entropy is about $\ln C$: $\ln 10 \approx 2.30$ for 10 classes.
+    - Overfit one small batch to near-zero loss. If the model cannot, there is a bug in the data, the labels or the loss.
+    - Beat a trivial baseline, such as always predicting the most common class.
+
+    These checks, and what to do when they fail, belong to debugging; a separate page on debugging training is planned.
+
+    **A rare exception.** On tiny algorithmic datasets, validation accuracy can jump long after training accuracy reaches 100% (*grokking*, Power et al., 2022). On real data this is rare. But it is one more reason to use patience and keep old checkpoints, instead of stopping at the first plateau.
+  ru: |
+    Интервьюеры часто начинают отсюда, и те же привычки переносятся на LLM.
+
+    **Три части данных.** *Обучающая* (training) подбирает веса. *Валидационная* (validation) выбирает checkpoint и гиперпараметры. На *тестовую* (test) смотрят один раз, в конце. Заморозьте validation и test: одни и те же примеры и одна и та же предобработка на весь проект. Иначе числа за разные недели нельзя сравнить.
+
+    **Как читать две кривые:**
+
+    <div class="table-wrap">
+
+    | Что видно | Что это обычно значит | Что делать |
+    |---|---|---|
+    | оба loss падают | модель учится | продолжать |
+    | training loss падает, validation loss стоит или растёт | переобучение | ранняя остановка, больше данных, аугментации, регуляризация |
+    | оба стоят и высокие | недообучение или баг | проверить LR, данные и метки; переобучить на одном батче |
+    | на validation лучше, чем на обучении | dropout или аугментации включены только при обучении, или validation проще | обычно нормально; проверить утечку |
+    | validation скачет | validation слишком маленький | набор побольше; показывать интервал |
+
+    </div>
+
+    **Ранняя остановка (early stopping) и выбор checkpoint.** Оценивайте каждые N шагов и оставляйте checkpoint с лучшей метрикой на validation, а не последний. Выбирайте по метрике, которая вам важна (IoU, F1), а не только по loss. Validation loss может расти, пока accuracy ещё растёт: модель становится слишком уверенной на немногих примерах, где ошибается, и каждый из них стоит много loss. Используйте **терпение (patience)**: останавливайтесь, только если метрика не улучшалась, скажем, 5 оценок подряд. Одна плохая точка часто просто шум.
+
+    **Метрики по классам и срезам.** Среднее может прятать класс, который вообще не учится. Логируйте IoU или recall по каждому классу и срезы, которые вам важны: ночные снимки, мелкие объекты, редкие классы. В сегментации отдельно смотрите тонкие и мелкие классы (см. [метрики детекции и сегментации](../metrics/#det)).
+
+    **Смотрите на предсказания.** На каждой оценке логируйте предсказанные метки или маски для фиксированного набора из 16–32 картинок из validation. Картинки каждый раз одни и те же — тогда вы видите изменение модели, а не изменение картинок.
+
+    **Проверки на здравый смысл (sanity checks) до долгого прогона:**
+
+    - Loss на шаге 0 должен совпадать с теорией. При $C$ сбалансированных классах и свежей модели cross-entropy примерно равна $\ln C$: $\ln 10 \approx 2.30$ для 10 классов.
+    - Переобучите модель на одном маленьком батче почти до нулевого loss. Если не выходит, баг в данных, метках или loss.
+    - Обгоните тривиальный baseline, например «всегда самый частый класс».
+
+    Эти проверки и что делать, если они провалились, — тема отладки; отдельная страница про отладку обучения запланирована.
+
+    **Редкое исключение.** На крошечных алгоритмических датасетах validation accuracy может резко вырасти намного позже, чем accuracy на обучении дошла до 100% (*grokking*, Power et al., 2022). На реальных данных это редкость. Но это ещё одна причина использовать patience и хранить старые checkpoint, а не останавливаться на первом плато.
+
+# ---------- pretraining ----------
+h.pretrain: { en: "LLM pretraining: held-out loss and evals that give signal early", ru: "Предобучение LLM: held-out loss и бенчмарки, которые дают сигнал рано" }
+pretrain.body:
+  en: |
+    In pretraining the model usually sees each token about once (one *epoch*). Then the training loss on a fresh batch is already a fair estimate of the loss on unseen text from the same mix. So the held-out set is not mainly about overfitting. It does three other jobs:
+
+    - **Comparability.** Every run sees different batches. A fixed held-out set gives numbers you can compare across runs, data mixtures and checkpoints.
+    - **Domains.** Report held-out loss per domain: web, code, maths, each language, your target domain. The average can improve while code gets worse, because the mixture changed. Paloma (Magnusson et al., 2023) is a public set built this way: perplexity over 546 English and code domains.
+    - **Repeated data.** If one source is repeated, its training loss falls below its held-out loss. A growing gap for one domain means the model is memorising that domain.
+
+    To compare models with different tokenizers, use bits per byte, not perplexity (see [metrics](../metrics/#gen)).
+
+    **Small, fast eval suites on checkpoints.** Every few thousand steps, run a fixed set of benchmarks: a few thousand multiple-choice questions scored by log-likelihood, plus a few hundred short generations. These show which skills are growing.
+
+    **The catch: many benchmarks show nothing early.** A small or early model answers a 4-option multiple-choice benchmark at about chance, 25%. On 1,000 questions, pure guessing gives 25% ± 2.7 points (95% range: $1.96 \cdot \sqrt{0.25 \cdot 0.75 / 1000} \approx 0.027$). Real progress hides inside that noise.
+
+    The demo below is a toy 4-option benchmark answered by models of growing compute. Each question has one tempting wrong option. Compare two curves: accuracy with its error bar, and the mean log-probability of the correct answer. Change the number of questions and see which curve leaves chance first. The same thing happens across the checkpoints of one run.
+  ru: |
+    При предобучении модель обычно видит каждый токен примерно один раз (одна *эпоха*). Тогда training loss на свежем батче — уже честная оценка loss на невиданном тексте из той же смеси. Поэтому held-out набор нужен не столько против переобучения. У него три другие задачи:
+
+    - **Сравнимость.** Каждый прогон видит разные батчи. Фиксированный held-out набор даёт числа, которые можно сравнивать между прогонами, смесями данных и checkpoint.
+    - **Домены.** Показывайте held-out loss по доменам: веб, код, математика, каждый язык, ваш целевой домен. Среднее может улучшаться, пока код становится хуже, потому что изменилась смесь. Paloma (Magnusson et al., 2023) — публичный набор, собранный именно так: perplexity на 546 доменах английского текста и кода.
+    - **Повторы в данных.** Если какой-то источник повторяется, его training loss уходит ниже held-out loss. Растущий разрыв для одного домена значит, что модель запоминает этот домен.
+
+    Чтобы сравнивать модели с разными токенизаторами, берите bits per byte, а не perplexity (см. [метрики](../metrics/#gen)).
+
+    **Маленькие быстрые наборы проверок на checkpoint.** Каждые несколько тысяч шагов гоняйте фиксированный набор бенчмарков: несколько тысяч вопросов с вариантами ответа, оценённых по log-likelihood, плюс несколько сотен коротких генераций. Они показывают, какие навыки растут.
+
+    **Подвох: многие бенчмарки рано ничего не показывают.** Маленькая или рано остановленная модель отвечает на тест с 4 вариантами примерно на уровне случая, 25%. На 1 000 вопросах чистое угадывание даёт 25% ± 2,7 пункта (95%-й диапазон: $1.96 \cdot \sqrt{0.25 \cdot 0.75 / 1000} \approx 0.027$). Настоящий прогресс прячется внутри этого шума.
+
+    Демо ниже — игрушечный бенчмарк с 4 вариантами, на который отвечают модели со всё большими вычислениями. В каждом вопросе есть один соблазнительный неверный вариант. Сравните две кривые: accuracy с её интервалом и среднюю log-probability правильного ответа. Меняйте число вопросов и смотрите, какая кривая первой отрывается от уровня случая. То же самое происходит между checkpoint одного прогона.
+
+pretrain.early:
+  en: |
+    Accuracy counts a question only when the correct option gets the highest score. The probability of the correct answer can grow from 0.25 to 0.35 to 0.45 while another option still wins: accuracy does not move. Then many questions cross the line within a short stretch, and accuracy seems to jump. Schaeffer et al. (2023, "Are Emergent Abilities of Large Language Models a Mirage?") argued that many "emergent" abilities look sudden because of metrics like exact match that jump from 0 to 1. With continuous metrics the same models improve smoothly.
+
+    **What gives an earlier signal:**
+
+    - **Cloze formulation instead of multiple-choice formulation.** In the *multiple-choice formulation* (MCF), the prompt lists the options with letters A–D, and the model must produce the right letter. In the *cloze formulation* (CF), the model scores each answer text directly, without seeing the other options, and you take the most likely one. Hugging Face's FineTasks study summed up the difference, citing the OLMES and DataComp-LM work: with MCF, scores stay at random for a long time and then rise suddenly; with CF, scores improve from the start but plateau early. So they used CF to compare data on small models, and MCF for large, fully trained models.
+    - **Continuous metrics:** the log-probability of the correct answer, or its probability normalised over the options. They move at every checkpoint. DataDecide (Magnusson et al., 2025) found that continuous likelihood metrics from small runs predicted which data would win at 1B parameters more than 80% of the time on benchmarks such as MMLU, ARC, HellaSwag, MBPP and HumanEval, with about 0.01% of the compute.
+    - **Length normalisation.** A longer answer text gets a lower total log-prob just because it has more tokens. Divide by the number of tokens or characters. FineTasks found length-normalised scores the most reliable overall.
+    - **Choose tasks that give a signal.** FineTasks kept a task only if it (1) improves with training steps (an average Spearman rank correlation of at least 0.5 between step and score), (2) has low noise across training seeds, (3) scores clearly above random, and (4) ranks models in a consistent order across checkpoints. Their test models had 1.5B parameters and were trained on 30B tokens.
+
+    Generation-based evals (maths with a written solution, code with tests) usually read close to zero at small scale. Run them at milestones and on larger models.
+  ru: |
+    Accuracy засчитывает вопрос, только когда правильный вариант получил наибольшую оценку. Вероятность правильного ответа может расти с 0,25 до 0,35 и до 0,45, пока другой вариант всё ещё выигрывает: accuracy не двигается. Потом много вопросов пересекают черту за короткий отрезок, и accuracy будто прыгает. Schaeffer et al. (2023, «Are Emergent Abilities of Large Language Models a Mirage?») показали: многие «эмерджентные» способности выглядят внезапными из-за метрик вроде точного совпадения (exact match), которые прыгают с 0 на 1. С непрерывными метриками те же модели улучшаются плавно.
+
+    **Что даёт сигнал раньше:**
+
+    - **Cloze-формулировка вместо формулировки с вариантами.** В *формулировке с вариантами* (multiple-choice formulation, MCF) промпт перечисляет варианты с буквами A–D, и модель должна выдать нужную букву. В *cloze-формулировке* (CF) модель оценивает текст каждого ответа напрямую, не видя других вариантов, и вы берёте самый вероятный. Исследование FineTasks от Hugging Face так подытожило разницу, ссылаясь на работы OLMES и DataComp-LM: с MCF оценки долго стоят на уровне случая, а потом резко растут; с CF оценки растут с самого начала, но рано выходят на плато. Поэтому они брали CF, чтобы сравнивать данные на маленьких моделях, и MCF — для больших, полностью обученных моделей.
+    - **Непрерывные метрики:** log-probability правильного ответа или его вероятность, нормированная по вариантам. Они меняются на каждом checkpoint. DataDecide (Magnusson et al., 2025) показал: непрерывные метрики правдоподобия на маленьких прогонах предсказывали, какие данные выиграют на 1B параметров, больше чем в 80% случаев на бенчмарках вроде MMLU, ARC, HellaSwag, MBPP и HumanEval, примерно за 0,01% вычислений.
+    - **Нормировка по длине.** Длинный текст ответа получает меньший суммарный log-prob просто потому, что в нём больше токенов. Делите на число токенов или символов. В FineTasks оценки с нормировкой по длине оказались самыми надёжными в целом.
+    - **Выбирайте задачи, которые дают сигнал.** FineTasks оставляли задачу, только если она (1) растёт с шагами обучения (средняя ранговая корреляция Спирмена между шагом и оценкой не меньше 0,5), (2) мало шумит между seed обучения, (3) заметно выше случая и (4) ранжирует модели в одном и том же порядке на разных checkpoint. Их тестовые модели — 1.5B параметров, обученные на 30B токенов.
+
+    Проверки через генерацию (математика с решением, код с тестами) на маленьком масштабе обычно показывают почти ноль. Гоняйте их на крупных вехах и на больших моделях.
+
+pretraindeep.teaser: { en: "Is the run on track? The scaling-law check, comparing checkpoints across the LR schedule, data ablations at small scale, loss spikes and contamination.", ru: "Идёт ли прогон по плану? Проверка по scaling law, сравнение checkpoint с учётом расписания LR, абляции данных на маленьком масштабе, всплески loss и загрязнение." }
+pretraindeep.body:
+  en: |
+    A pretraining run costs weeks of compute. You want to know in the first days whether it is on track.
+
+    **Check the loss against a prediction.** The final loss of an LLM follows a power law in training compute quite well. Fit
+
+    $$
+    L(C) = a\,C^{-b} + c
+    $$
+
+    on a few small runs with the same recipe. Here $C$ is the compute, $b > 0$, and $c$ is the loss you can never get below. Then plot the big run against the curve. The GPT-4 report predicted the final loss on an internal code set from runs with at most 10,000× less compute. It also predicted the pass rate on a subset of HumanEval from runs with at most 1,000× less compute, using a smooth transform of it ($-\log$ of the pass rate). If your run sits clearly above the predicted curve, something differs from the small runs: the data, the LR, a bug, the numerics.
+
+    **Compare checkpoints at the same point of the schedule.** The loss depends on the learning rate at that moment. Under cosine decay, a checkpoint from the middle of the run is not what the model will be at the end. Under a WSD schedule (warmup, stable, decay; see [optimizers](../optimizers/#sched)), the loss drops sharply during the short final decay. So a checkpoint from the stable phase understates the final model. To evaluate such a checkpoint fairly, branch off a short decay run ("cooldown") and evaluate that.
+
+    **Data-mixture ablations at small scale.** Change one thing (a filter, the share of one source), train small models (for example 150M–1.5B parameters on tens of billions of tokens), and compare held-out loss per domain and early-signal evals. Rules:
+
+    - **Know the seed noise first.** Train the same recipe with 2–4 seeds and measure the spread. A gap smaller than that spread is noise.
+    - **Prefer evals that rank models in a consistent order** across checkpoints.
+    - **Check that results transfer.** Small-scale winners do not always win at scale. In DataDecide, the ranking at 150M parameters picked the better data at 1B about 80% of the time. So about one decision in five was wrong. Confirm big decisions at a second, larger scale.
+
+    **Loss spikes.** The loss jumps within a few steps, usually right after a spike in the gradient norm. Sometimes it recovers, often to a slightly worse level; sometimes it diverges. The causes and fixes are on the [optimizers](../optimizers/#stability) page, and what to log is in its [monitoring](../optimizers/#monitor) section. For evaluation: after a recovery, check that held-out loss per domain and the eval suite return to the trend from before the spike.
+
+    **Contamination.** If benchmark questions are in the pretraining data, the score rises from memory, not skill. Remove eval items from the training data before the run (long n-gram matches), and keep some private evals that never appear on the web. More in [LLM evaluation](../../llm/llm-evaluation/#bench).
+  ru: |
+    Прогон предобучения стоит недель вычислений. Хочется в первые же дни понять, идёт ли он по плану.
+
+    **Сверяйте loss с прогнозом.** Итоговый loss LLM довольно хорошо следует степенному закону от вычислений на обучение. Подберите
+
+    $$
+    L(C) = a\,C^{-b} + c
+    $$
+
+    на нескольких маленьких прогонах с тем же рецептом. Здесь $C$ — вычисления, $b > 0$, а $c$ — loss, ниже которого не опуститься никогда. Потом нанесите большой прогон на эту кривую. В отчёте о GPT-4 итоговый loss на внутреннем наборе кода предсказали по прогонам, где вычислений было не больше чем в 10 000 раз меньше. Там же предсказали долю решённых задач на части HumanEval по прогонам с вычислениями не больше чем в 1 000 раз меньше, через гладкое преобразование ($-\log$ доли решённых). Если ваш прогон заметно выше предсказанной кривой, что-то отличается от маленьких прогонов: данные, LR, баг, численная точность.
+
+    **Сравнивайте checkpoint в одной и той же точке расписания.** Loss зависит от learning rate в этот момент. При cosine decay checkpoint из середины прогона — это не то, чем модель станет в конце. При расписании WSD (warmup, stable, decay; см. [оптимизаторы](../optimizers/#sched)) loss резко падает на коротком финальном спаде. Поэтому checkpoint из стабильной фазы занижает итоговую модель. Чтобы честно оценить такой checkpoint, ответвите от него короткий прогон со спадом LR («cooldown») и оценивайте его.
+
+    **Абляции смеси данных на маленьком масштабе.** Меняйте что-то одно (фильтр, долю одного источника), учите маленькие модели (например, 150M–1.5B параметров на десятках миллиардов токенов) и сравнивайте held-out loss по доменам и бенчмарки с ранним сигналом. Правила:
+
+    - **Сначала узнайте шум от seed.** Обучите один рецепт с 2–4 seed и измерьте разброс. Разница меньше этого разброса — шум.
+    - **Берите проверки, которые ранжируют модели в одном порядке** на разных checkpoint.
+    - **Проверяйте перенос.** Победители на маленьком масштабе не всегда побеждают на большом. В DataDecide ранжирование на 150M параметров выбирало лучшие данные для 1B примерно в 80% случаев. Значит, примерно каждое пятое решение было ошибочным. Важные решения подтверждайте на втором, большем масштабе.
+
+    **Всплески loss (loss spikes).** Loss прыгает за несколько шагов, обычно сразу после всплеска нормы градиента. Иногда он восстанавливается, часто до чуть худшего уровня; иногда расходится. Причины и исправления — на странице [оптимизаторов](../optimizers/#stability), а что логировать — в её разделе про [мониторинг](../optimizers/#monitor). Для оценки: после восстановления проверьте, что held-out loss по доменам и набор проверок вернулись к тренду, который был до всплеска.
+
+    **Загрязнение (contamination).** Если вопросы бенчмарка есть в данных предобучения, оценка растёт за счёт памяти, а не умения. Удалите примеры из проверок из обучающих данных до прогона (по длинным совпадениям n-грамм) и держите часть приватных проверок, которых никогда не было в вебе. Подробнее — в [оценке LLM](../../llm/llm-evaluation/#bench).
+
+# ---------- SFT ----------
+h.sft: { en: "SFT: when validation loss misleads", ru: "SFT: когда validation loss обманывает" }
+sft.body:
+  en: |
+    SFT (supervised fine-tuning) trains on pairs of a prompt and a good answer, with the same next-token loss, counted on the answer tokens only. The loss is easy to log. It is also easy to misread.
+
+    **Validation loss can mislead in both directions.**
+
+    - It measures how likely the model finds *the reference answer, word for word*. A model that answers well in its own words gets a high loss.
+    - InstructGPT (Ouyang et al., 2022) trained its SFT models for 16 epochs. The validation loss started to overfit after 1 epoch. But more epochs still improved the reward-model score and human preference ratings. The final SFT model was chosen by reward-model score on the validation set, not by loss.
+    - The opposite also happens. The loss keeps falling while the answers get worse: shorter, more template-like, repeating phrases from the training data.
+
+    So use the validation loss as a health check (it must not explode), and choose checkpoints by quality signals.
+
+    **What to watch instead,** every few hundred steps, on prompts that are not in the training data:
+
+    1. **Win rate against a baseline.** Generate answers to 200–500 held-out prompts. An LLM judge compares them pairwise with the base model or the previous best checkpoint, in both orders. Report the win rate with an interval. Judge biases (length, position) are covered in [LLM evaluation](../../llm/llm-evaluation/#judge).
+    2. **Format and instruction checks by code.** The share of valid JSON. Correct stopping: the model emits its end-of-turn token instead of running to the token limit. No chat-template tokens leaking into the text. Length within limits. These checks are cheap and exact, and they catch silent bugs such as a wrong chat template or wrong label masking (see [SFT mechanics](../../llm/fine-tuning/#sft)).
+    3. **Forgetting checks.** A small general suite that you do not train on: knowledge questions, maths, instruction following, other languages, safety refusals, and refusals of harmless requests. Run it on every candidate checkpoint and compare with the base model (see [catastrophic forgetting](../../llm/fine-tuning/#forgetting)).
+    4. **Read samples.** 20–30 fixed prompts with the same decoding settings at each checkpoint. Look for repetition, copied training phrases, the wrong language, odd refusals.
+
+    **Overfitting after a few epochs.** On small datasets the model starts to memorise answers. Signs: the training loss drops like a staircase at the start of each epoch; the validation loss rises; outputs repeat exact phrases from the training answers; answers to different prompts become more alike. A direct check: for generations on held-out prompts, measure the longest word sequence they share with any training answer. Fixes: fewer epochs, a lower LR, more varied data, an earlier checkpoint.
+  ru: |
+    SFT (supervised fine-tuning) учит на парах «промпт и хороший ответ» тем же next-token loss, который считают только по токенам ответа. Loss легко логировать. И так же легко неправильно прочитать.
+
+    **Validation loss может обманывать в обе стороны.**
+
+    - Он меряет, насколько вероятным модель считает *эталонный ответ слово в слово*. Модель, которая хорошо отвечает своими словами, получает высокий loss.
+    - В InstructGPT (Ouyang et al., 2022) SFT-модели учили 16 эпох. Validation loss начал переобучаться уже после 1 эпохи. Но дальнейшие эпохи всё равно улучшали оценку reward model и предпочтения людей. Итоговую SFT-модель выбрали по оценке reward model на validation, а не по loss.
+    - Бывает и наоборот. Loss продолжает падать, а ответы становятся хуже: короче, шаблоннее, с повторами фраз из обучающих данных.
+
+    Поэтому validation loss — это проверка здоровья (он не должен взрываться), а checkpoint выбирайте по сигналам качества.
+
+    **За чем следить вместо него** каждые несколько сотен шагов, на промптах, которых нет в обучении:
+
+    1. **Win rate против baseline.** Сгенерируйте ответы на 200–500 отложенных промптов. LLM-судья сравнивает их попарно с базовой моделью или прошлым лучшим checkpoint, в обоих порядках. Показывайте win rate с интервалом. Смещения судьи (длина, позиция) разобраны в [оценке LLM](../../llm/llm-evaluation/#judge).
+    2. **Проверки формата и инструкций кодом.** Доля валидного JSON. Правильная остановка: модель выдаёт свой токен конца реплики, а не упирается в лимит токенов. Служебные токены chat template не протекают в текст. Длина в пределах. Эти проверки дешёвые и точные и ловят тихие баги вроде неправильного chat template или неправильной маски меток (см. [как устроен SFT](../../llm/fine-tuning/#sft)).
+    3. **Проверки забывания.** Небольшой общий набор, на котором вы не учите: вопросы на знания, математика, следование инструкциям, другие языки, отказы на опасные запросы и отказы на безобидные. Гоняйте его на каждом кандидате и сравнивайте с базовой моделью (см. [катастрофическое забывание](../../llm/fine-tuning/#forgetting)).
+    4. **Читайте ответы.** 20–30 фиксированных промптов с одними настройками декодирования на каждом checkpoint. Ищите повторы, скопированные фразы из обучения, не тот язык, странные отказы.
+
+    **Переобучение через несколько эпох.** На маленьких датасетах модель начинает запоминать ответы. Признаки: training loss падает ступенькой в начале каждой эпохи; validation loss растёт; ответы повторяют точные фразы из обучающих ответов; ответы на разные промпты становятся похожими друг на друга. Прямая проверка: для генераций на отложенных промптах измерьте самую длинную последовательность слов, общую с каким-нибудь обучающим ответом. Что делать: меньше эпох, ниже LR, разнообразнее данные, более ранний checkpoint.
+
+sftdeep.teaser: { en: "LoRA vs full fine-tuning in the curves, step-0 checks, choosing the checkpoint with guardrails, and how SFT choices affect the next stage.", ru: "LoRA против полного fine-tuning на кривых, проверки на шаге 0, выбор checkpoint с ограничителями и как решения в SFT влияют на следующий этап." }
+sftdeep.body:
+  en: |
+    Choosing the SFT checkpoint decides the starting point for every later stage, so a wrong pick is expensive.
+
+    **Step-0 checks.** Before training, run the whole eval suite on the base model: that is the baseline row of every table. At step 0 the validation loss of your training code should match the base model's loss computed separately. A big jump in the first 10 steps, or a loss far from the base model's, usually means a chat-template or masking mismatch.
+
+    **LoRA vs full fine-tuning in the curves.** LoRA usually ends at a higher training loss than full fine-tuning on the same data, and it changes the model less. A 2024 study, "LoRA Learns Less and Forgets Less", found exactly this trade-off. So compare the two on the task eval *and* on the forgetting suite, not on the loss. If the LoRA loss does not move at all, check that the adapter is attached, that the LR suits LoRA (about 10× higher than for full fine-tuning, see [hyperparameters](../../llm/fine-tuning/#hparams)), and that not all labels are masked.
+
+    **Choosing the checkpoint.**
+
+    - Rank candidates by one primary quality metric, such as win rate against the base model, with guardrails: format validity above a threshold, the general suite within noise of the base model, the safety suite passing.
+    - The best of 10 checkpoints on one prompt set is partly lucky (the *winner's curse*). Confirm it on a second held-out prompt set before you report the number.
+
+    **Data size changes the picture.** With 1k–10k examples, memorisation shows within 2–3 epochs. With millions of examples you train about one epoch, and the validation loss behaves more like in pretraining.
+
+    **Think about the next stage.** The SFT checkpoint with the best win rate is not always the best start for DPO or RL. An overfitted SFT model is very confident: its samples for one prompt are nearly the same. Preference and RL methods learn from the differences between samples, so they have less to work with. If you can afford it, try 2–3 SFT candidates with a short RL or DPO run and compare the results.
+  ru: |
+    Выбор SFT checkpoint задаёт стартовую точку для всех следующих этапов, поэтому ошибка дорогая.
+
+    **Проверки на шаге 0.** До обучения прогоните весь набор проверок на базовой модели: это строка baseline в каждой таблице. На шаге 0 validation loss из вашего кода обучения должен совпасть с loss базовой модели, посчитанным отдельно. Большой скачок за первые 10 шагов или loss, далёкий от базовой модели, обычно означает несовпадение chat template или маски.
+
+    **LoRA против полного fine-tuning на кривых.** LoRA обычно заканчивает с более высоким training loss, чем полный fine-tuning на тех же данных, и меньше меняет модель. Исследование 2024 года «LoRA Learns Less and Forgets Less» нашло ровно этот компромисс. Поэтому сравнивайте их по метрике задачи *и* по набору на забывание, а не по loss. Если loss у LoRA вообще не двигается, проверьте, что адаптер подключён, что LR подходит для LoRA (примерно в 10 раз выше, чем для полного fine-tuning, см. [гиперпараметры](../../llm/fine-tuning/#hparams)) и что замаскированы не все метки.
+
+    **Выбор checkpoint.**
+
+    - Ранжируйте кандидатов по одной главной метрике качества, например win rate против базовой модели, с ограничителями (guardrails): валидность формата выше порога, общий набор в пределах шума от базовой модели, набор безопасности пройден.
+    - Лучший из 10 checkpoint на одном наборе промптов отчасти просто удачлив (*проклятие победителя*, winner's curse). Подтвердите его на втором отложенном наборе промптов, прежде чем показывать число.
+
+    **Размер данных меняет картину.** На 1–10 тыс. примеров запоминание видно уже через 2–3 эпохи. На миллионах примеров учат примерно одну эпоху, и validation loss ведёт себя скорее как при предобучении.
+
+    **Думайте о следующем этапе.** SFT checkpoint с лучшим win rate — не всегда лучший старт для DPO или RL. Переобученная SFT-модель очень уверена: её ответы на один промпт почти одинаковые. Методы на предпочтениях и RL учатся на различиях между ответами, поэтому им не на чем работать. Если можете себе позволить, попробуйте 2–3 SFT-кандидата с коротким прогоном RL или DPO и сравните результат.
+
+# ---------- preference tuning and RL ----------
+h.pref: { en: "Preference tuning and RL: a rising reward is not proof", ru: "Обучение на предпочтениях и RL: растущая награда ничего не доказывает" }
+pref.body:
+  en: |
+    After SFT come preference tuning and RL: DPO, RLHF with PPO, and GRPO-style RL with verifiable rewards. How they work is on the [fine-tuning](../../llm/fine-tuning/#pref) page. Here the training signal is a reward or a preference loss. **A rising reward does not prove that the model is getting better.**
+
+    **Reward hacking.** The policy learns to get high scores from the reward model without being better: longer answers, a flattering tone, a format the reward model likes, or, with code checkers, tricks such as special-casing the tests. Gao, Schulman and Hilton (2023, "Scaling Laws for Reward Model Overoptimization") measured this in a synthetic setup. A large "gold" reward model played the role of the humans, and a smaller proxy reward model, trained on the gold model's labels, was optimised. As the policy moved away from its starting point, the proxy reward kept rising. The gold reward rose, peaked and then fell. Larger proxy reward models moved the peak further out. Real human preference plays the part of the gold reward: it can fall while your logged reward goes up.
+
+    **KL to the reference as a budget.** $\mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref})$ measures how far the policy's token distribution has moved from the starting model (usually the SFT model). Log it every step, summed over the answer tokens and averaged over the batch. How to read it:
+
+    - KL near 0 for a long time: the policy is not changing (LR too low, KL penalty too strong, or a bug).
+    - KL growing slowly while held-out quality improves: healthy.
+    - KL shooting up: the policy is drifting. This is where reward hacking and forgetting happen.
+
+    Treat KL as a budget: decide in advance how far you allow the policy to go, and compare checkpoints at similar KL. Gao et al. wrote the gold reward as a function of KL, with $d = \sqrt{\mathrm{KL}}$: $R(d) = d(\alpha - \beta \log d)$ for RL and $R(d) = d(\alpha - \beta d)$ for best-of-n sampling. Both rise and then fall as $d$ grows. So real progress is more quality *at the same KL*, not more reward.
+
+    **The signals at a glance:**
+
+    <div class="table-wrap">
+
+    | Signal | Healthy | Warning |
+    |---|---|---|
+    | training reward | rises, then flattens | keeps rising while held-out quality falls |
+    | KL to the reference | grows slowly | shoots up, or stays at 0 |
+    | held-out win rate against the SFT model (judge) | rises | peaks and falls |
+    | mean answer length | stable, or growing for a reason | grows step after step (RLHF, DPO) |
+    | policy entropy | falls slowly | collapses to near 0 early |
+    | general benchmarks | flat | drop |
+    | sampled answers | get better | the same phrases, odd formats, gaming the checker |
+
+    </div>
+
+    Always read samples. A human often sees reward hacking in five minutes, while the curves still look fine.
+  ru: |
+    После SFT идут обучение на предпочтениях и RL: DPO, RLHF с PPO и RL с проверяемыми наградами в духе GRPO. Как они устроены — на странице [fine-tuning](../../llm/fine-tuning/#pref). Здесь сигнал обучения — награда (reward) или loss на предпочтениях. **Растущая награда не доказывает, что модель становится лучше.**
+
+    **Reward hacking (взлом награды).** Политика (policy) учится получать высокие оценки от reward model, не становясь лучше: длинные ответы, льстивый тон, формат, который нравится reward model, а с проверками кода — трюки вроде особых случаев под тесты. Gao, Schulman и Hilton (2023, «Scaling Laws for Reward Model Overoptimization») измерили это в синтетической постановке. Большая «золотая» (gold) reward model играла роль людей, а меньшую reward model-заменитель (proxy), обученную на метках золотой, оптимизировали. Чем дальше политика уходила от старта, тем выше росла награда заменителя. А золотая награда росла, достигала пика и падала. Большие модели-заменители отодвигали пик дальше. Настоящие предпочтения людей играют роль золотой награды: они могут падать, пока ваша залогированная награда растёт.
+
+    **KL к reference-модели как бюджет.** $\mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref})$ меряет, насколько распределение токенов политики ушло от стартовой модели (обычно SFT-модели). Логируйте её каждый шаг: сумма по токенам ответа, среднее по батчу. Как читать:
+
+    - KL около 0 долгое время: политика не меняется (LR слишком низкий, штраф KL слишком сильный или баг).
+    - KL медленно растёт, а качество на отложенных данных улучшается: всё здорово.
+    - KL резко взлетает: политика уплывает. Именно здесь случаются reward hacking и забывание.
+
+    Относитесь к KL как к бюджету: заранее решите, как далеко можно уйти, и сравнивайте checkpoint при похожем KL. Gao et al. записали золотую награду как функцию KL, где $d = \sqrt{\mathrm{KL}}$: $R(d) = d(\alpha - \beta \log d)$ для RL и $R(d) = d(\alpha - \beta d)$ для выбора лучшего из n (best-of-n). Обе сначала растут, потом падают с ростом $d$. Значит, настоящий прогресс — больше качества *при том же KL*, а не больше награды.
+
+    **Сигналы одним взглядом:**
+
+    <div class="table-wrap">
+
+    | Сигнал | Здоровый прогон | Тревога |
+    |---|---|---|
+    | награда на обучении | растёт, потом выходит на плато | продолжает расти, пока качество на отложенных данных падает |
+    | KL к reference | медленно растёт | резко взлетает или стоит на 0 |
+    | win rate против SFT-модели на отложенных промптах (судья) | растёт | достигает пика и падает |
+    | средняя длина ответа | стабильна или растёт по понятной причине | растёт шаг за шагом (RLHF, DPO) |
+    | энтропия политики | медленно падает | рано обваливается почти до 0 |
+    | общие бенчмарки | на месте | падают |
+    | ответы из выборки | становятся лучше | одни и те же фразы, странный формат, обман проверки |
+
+    </div>
+
+    Всегда читайте ответы. Человек часто видит reward hacking за пять минут, пока кривые ещё выглядят нормально.
+
+dpo.teaser: { en: "DPO: the loss at ln 2, reward accuracy and margin on held-out pairs, chosen and rejected log-probs, length.", ru: "DPO: loss на уровне ln 2, точность и отрыв неявной награды на отложенных парах, log-probs выбранных и отвергнутых ответов, длина." }
+dpo.body:
+  en: |
+    The DPO loss is small and smooth, so it looks healthy even when the model gets worse. Log these as well:
+
+    - **The loss at step 0 is $\ln 2 \approx 0.693$.** The policy equals the reference, so both implicit rewards are 0. Any other value at step 0 means a bug, such as a wrong reference model or wrong masking.
+    - **Implicit rewards and the margin.** Each answer gets $r = \beta \big(\log \pi_\theta(y \mid x) - \log \pi_\text{ref}(y \mid x)\big)$: how much more likely the policy makes it than the start did. The *margin* is $r_\text{chosen} - r_\text{rejected}$. **Reward accuracy** is the share of pairs with a margin above 0.
+    - **Training pairs vs held-out pairs.** On training pairs, accuracy often climbs to near 100% quickly, because the model can memorise pairs. Measure it on held-out pairs too. If training accuracy nears 100% and held-out accuracy stays flat, the model is overfitting. That is one reason DPO is often trained for a single epoch.
+    - **Chosen and rejected log-probs, separately.** The loss rewards only the gap between them. In practice both often fall, the rejected ones faster. A small fall of the chosen log-probs is common. A large fall means the policy moves probability to answers that are in neither set, and quality can drop (see [what to watch in a DPO run](../../llm/fine-tuning/#pref)).
+    - **Length.** DPO is known to favour longer answers. Plot the mean length of generations on held-out prompts per checkpoint, and control for length when a judge compares checkpoints.
+
+    **Worked example** (the numbers come from the code below, $\beta = 0.1$; log-probs are sums over the answer tokens, written reference → policy):
+
+    - Pair 1: chosen −48 → −50, rejected −52 → −60. Margin $= 0.1 \cdot \big((-2) - (-8)\big) = 0.6$.
+    - Pair 2: chosen −41 → −40, rejected −42 → −45. Margin $= 0.1 \cdot \big(1 - (-3)\big) = 0.4$.
+    - Accuracy is 100%. The loss is the mean of $\ln(1 + e^{-0.6}) \approx 0.437$ and $\ln(1 + e^{-0.4}) \approx 0.513$, so about 0.475, well below 0.693. It looks like learning.
+    - But in pair 1 the chosen answer became *less* likely. On average the rejected log-probs fell by 5.5 and the chosen by 0.5. Only the separate log-probs show this.
+  ru: |
+    Loss в DPO маленький и гладкий, поэтому выглядит здоровым, даже когда модель становится хуже. Логируйте ещё вот что:
+
+    - **Loss на шаге 0 равен $\ln 2 \approx 0.693$.** Политика совпадает с reference, поэтому обе неявные награды равны 0. Любое другое значение на шаге 0 — баг, например не та reference-модель или не та маска.
+    - **Неявные награды и отрыв (margin).** Каждый ответ получает $r = \beta \big(\log \pi_\theta(y \mid x) - \log \pi_\text{ref}(y \mid x)\big)$: насколько вероятнее его делает политика по сравнению со стартом. *Отрыв* — это $r_\text{chosen} - r_\text{rejected}$. **Точность награды (reward accuracy)** — доля пар, где отрыв больше 0.
+    - **Обучающие пары против отложенных.** На обучающих парах точность часто быстро доходит почти до 100%, потому что модель может запомнить пары. Мерьте её и на отложенных парах. Если на обучении почти 100%, а на отложенных стоит на месте, модель переобучается. Это одна из причин, почему DPO часто учат одну эпоху.
+    - **Log-probs выбранных (chosen) и отвергнутых (rejected) ответов, по отдельности.** Loss награждает только разрыв между ними. На практике часто падают оба, отвергнутые быстрее. Небольшое падение у выбранных — обычное дело. Большое падение значит, что политика переносит вероятность на ответы, которых нет ни в одном наборе, и качество может упасть (см. [за чем следить в DPO](../../llm/fine-tuning/#pref)).
+    - **Длина.** Известно, что DPO склонен к длинным ответам. Стройте график средней длины генераций на отложенных промптах по checkpoint и учитывайте длину, когда судья сравнивает checkpoint.
+
+    **Разбор на числах** (числа из кода ниже, $\beta = 0.1$; log-probs — суммы по токенам ответа, записаны как reference → политика):
+
+    - Пара 1: chosen −48 → −50, rejected −52 → −60. Отрыв $= 0.1 \cdot \big((-2) - (-8)\big) = 0.6$.
+    - Пара 2: chosen −41 → −40, rejected −42 → −45. Отрыв $= 0.1 \cdot \big(1 - (-3)\big) = 0.4$.
+    - Точность 100%. Loss — среднее из $\ln(1 + e^{-0.6}) \approx 0.437$ и $\ln(1 + e^{-0.4}) \approx 0.513$, то есть около 0,475, заметно ниже 0,693. Выглядит как обучение.
+    - Но в паре 1 выбранный ответ стал *менее* вероятным. В среднем log-probs отвергнутых упали на 5,5, а выбранных — на 0,5. Это видно только по отдельным log-probs.
+
+rl.teaser: { en: "PPO and GRPO: reward-model accuracy, two different KLs, held-out pass@1 vs pass@k, entropy collapse, length and truncation, groups with no signal.", ru: "PPO и GRPO: точность reward model, две разные KL, pass@1 и pass@k на отложенных задачах, обвал энтропии, длина и обрезка, группы без сигнала." }
+rl.body:
+  en: |
+    RL runs are the most expensive post-training stage and the easiest to fool yourself in, so they need the most signals.
+
+    **Check the reward model first (RLHF).** Before RL, measure its accuracy on held-out preference pairs, including prompts unlike the training ones. In InstructGPT, the 6B reward models predicted the preferences of the training labelers with 72.4% accuracy and of held-out labelers with 69.6%. The labelers themselves agreed with each other 72.6% of the time (training labelers) and 77.3% (held-out labelers). So about 70% can be close to the ceiling set by noisy human labels. But every error is a place the policy can exploit. Also plot reward-model score against answer length: if longer answers always score higher, the policy will learn to write longer.
+
+    **PPO's own health signals use a different KL.** PPO logs the approximate KL between the policy before and after each update, and the *clip fraction* (the share of tokens where the probability ratio was clipped). These say whether a single update was too big. KL to the reference says how far the whole run has drifted. The value loss and its explained variance say whether the critic is learning. Don't mix these up.
+
+    **RL with verifiable rewards (RLVR, for example GRPO).** The reward comes from a checker: the right final answer, the tests pass. This is harder to hack, but not impossible (see [GRPO](../../llm/fine-tuning/#grpo)).
+
+    - **Held-out pass rate.** The training reward rises on training problems the model sees again and again. Measure pass@1 on held-out problems of the same kind, never trained on, with fixed sampling settings and several samples per problem.
+    - **pass@k at large k.** Yue et al. (2025) found that RLVR-trained models beat their base models at small k (such as pass@1), but at large k the base models had the higher pass@k. Their reading: RL makes the model pick its good answers more reliably, but does not add new ones and can narrow what it finds. So log pass@k for a few values of k (for example 1, 8 and 64). pass@1 going up while pass@64 goes down means the model is narrowing.
+    - **Entropy.** Log the mean token entropy of the policy on its own samples. Cui et al. (2025) found that it often drops sharply early in RL training, and performance then levels off. They fitted $R = -a\,e^{H} + b$ (performance $R$, entropy $H$): when the entropy reaches about 0, the gains stop. DAPO (2025) added a "clip-higher" change to PPO-style clipping to keep the entropy from collapsing. Entropy near 0 within the first few hundred steps is an alarm.
+    - **Length and truncation.** In RLVR, longer answers are often expected: DeepSeek-R1-Zero's answers grew steadily during RL as it learned to reason at length. But track the share of answers cut off at the token limit. A cut answer has no final answer, so it gets reward 0 and adds noise. In RLHF with a learned reward model, a steady growth of length is more often hacking.
+    - **Groups with no signal.** In GRPO, a group where all answers get the same reward has zero advantage and teaches nothing. Log the share of such groups. Mostly all-correct means the data is too easy; mostly all-wrong means too hard. DAPO filters such groups out ("dynamic sampling").
+    - **Format reward and accuracy reward, separately.** A total reward that rises only because the format reward reached 100% says nothing about reasoning.
+    - **Judge win rate against the SFT model** every N steps, on general prompts. RL on maths can hurt general chat.
+  ru: |
+    RL — самый дорогой этап post-training, и на нём проще всего обмануть себя, поэтому сигналов нужно больше всего.
+
+    **Сначала проверьте reward model (RLHF).** До RL измерьте её точность на отложенных парах предпочтений, в том числе на промптах, непохожих на обучающие. В InstructGPT reward model на 6B предсказывали предпочтения обучающих разметчиков с точностью 72,4%, а отложенных разметчиков — 69,6%. Сами разметчики совпадали друг с другом в 72,6% случаев (обучающие) и в 77,3% (отложенные). Значит, около 70% может быть почти потолком, который задают шумные метки людей. Но каждая ошибка — место, которое политика может использовать. Ещё постройте график оценки reward model от длины ответа: если длинные ответы всегда получают больше, политика научится писать длиннее.
+
+    **У PPO свои сигналы здоровья, и там другая KL.** PPO логирует приближённую KL между политикой до и после каждого обновления и *долю обрезки* (clip fraction) — долю токенов, где отношение вероятностей было обрезано. Они говорят, не слишком ли большим было одно обновление. KL к reference говорит, насколько далеко ушёл весь прогон. Loss value-функции и её объяснённая дисперсия (explained variance) говорят, учится ли critic. Не путайте их.
+
+    **RL с проверяемыми наградами (RLVR, например GRPO).** Награду даёт проверка: правильный итоговый ответ, тесты проходят. Её труднее взломать, но можно (см. [GRPO](../../llm/fine-tuning/#grpo)).
+
+    - **Доля решённых задач на отложенных данных.** Награда на обучении растёт на обучающих задачах, которые модель видит снова и снова. Мерьте pass@1 на отложенных задачах того же типа, на которых никогда не учили, с фиксированными настройками сэмплирования и несколькими ответами на задачу.
+    - **pass@k при большом k.** Yue et al. (2025) показали: модели после RLVR обгоняют свои базовые модели при малом k (например, pass@1), но при большом k pass@k выше у базовых моделей. Их вывод: RL учит модель надёжнее выбирать свои хорошие ответы, но не добавляет новых и может сужать то, что она находит. Поэтому логируйте pass@k для нескольких k (например, 1, 8 и 64). pass@1 растёт, а pass@64 падает — модель сужается.
+    - **Энтропия.** Логируйте среднюю энтропию токенов политики на её собственных ответах. Cui et al. (2025) показали, что она часто резко падает в начале RL, а потом качество выходит на плато. Они подобрали зависимость $R = -a\,e^{H} + b$ (качество $R$, энтропия $H$): когда энтропия доходит примерно до 0, рост прекращается. В DAPO (2025) добавили изменение обрезки в духе PPO под названием «clip-higher», чтобы энтропия не обваливалась. Энтропия около 0 в первые несколько сотен шагов — тревога.
+    - **Длина и обрезка.** В RLVR рост длины ответов часто ожидаем: у DeepSeek-R1-Zero ответы стабильно удлинялись во время RL, пока модель училась долго рассуждать. Но следите за долей ответов, обрезанных на лимите токенов. В обрезанном ответе нет итогового ответа, поэтому он получает награду 0 и добавляет шум. В RLHF с обученной reward model стабильный рост длины чаще означает взлом.
+    - **Группы без сигнала.** В GRPO группа, где все ответы получили одинаковую награду, имеет нулевой advantage и ничему не учит. Логируйте долю таких групп. В основном все верные — данные слишком лёгкие; в основном все неверные — слишком трудные. DAPO отбрасывает такие группы («dynamic sampling»).
+    - **Награда за формат и награда за правильность — по отдельности.** Общая награда, которая растёт только потому, что награда за формат дошла до 100%, ничего не говорит о рассуждениях.
+    - **Win rate против SFT-модели по мнению судьи** каждые N шагов, на общих промптах. RL на математике может испортить обычный чат.
+
+# ---------- diffusion ----------
+h.diff: { en: "Diffusion and image generation: the loss is nearly flat", ru: "Диффузия и генерация картинок: loss почти плоский" }
+diff.body:
+  en: |
+    For diffusion models the training loss is the least useful signal of all. (How the loss is built: [diffusion training](../../gen/diffusion/#train).)
+
+    **Why the loss says little.**
+
+    - Each step draws a random noise level $t$ for each image. The loss at high and low noise differs a lot, so the batch loss jumps around mostly because of which $t$ were drawn.
+    - After a short early phase the average loss falls very slowly and looks almost flat. Sample quality can keep improving for much longer.
+    - A lower loss does not guarantee better images. Two runs with similar loss can give clearly different samples.
+
+    Two tricks make the loss a bit more useful. Log it per bucket of noise levels. And compute a validation loss on a fixed held-out set with *fixed* noise and fixed $t$ for each image, so the number is comparable between checkpoints. This held-out loss is also a cheap memorisation alarm on small datasets: if the training loss keeps falling while the held-out loss rises, the model is starting to copy its training images.
+
+    **The main tool: fixed-seed sample grids.** Choose 16–64 prompts (or class labels) and fix the seeds, the sampler, the number of steps and the guidance scale. At each checkpoint, generate the same grid. Only the weights change, so any difference in the grid comes from training. Put grids from several checkpoints side by side. Early on you see the layout improve, then shapes, then textures and fine detail. You also see failures at once: burnt colours, broken anatomy, copies of training images. LoRA trainers such as FluxGym generate such samples every N steps.
+
+    **Metrics on a small sample set, from time to time.**
+
+    - **FID** compares Inception-network feature statistics of real and generated images; lower is better (see [metrics](../metrics/#gen)). Compute it on, say, 5k–10k images every few thousand steps. FID is biased upward when the sample is small, and the size of the bias depends on the model (Chong & Forsyth, 2020). So compare only FIDs with the same number of images, the same reference set and the same code. A small-sample FID shows the trend; don't report it as "the" FID.
+    - **CLIP score** (how well the image matches the prompt, via CLIP embeddings) for text-to-image models. It shows whether prompt following improves. It is weak at counting and spatial relations.
+    - For fine-tunes of a subject or style: subject fidelity (DINO, CLIP-I) against prompt fidelity (CLIP-T), see [generative fine-tuning](../../gen/gen-fine-tuning/#eval).
+
+    **Evaluate the EMA weights.** Diffusion training usually keeps an exponential moving average (EMA) of the weights, and EMA weights usually give better samples. Sample and compute FID from the EMA weights, not the raw ones. (The DDPM paper used an EMA decay of 0.9999.) The details are in the block below.
+  ru: |
+    У диффузионных моделей training loss — самый бесполезный сигнал из всех. (Как устроен loss: [обучение диффузии](../../gen/diffusion/#train).)
+
+    **Почему loss мало что говорит.**
+
+    - На каждом шаге для каждой картинки берётся случайный уровень шума $t$. Loss при сильном и слабом шуме сильно различается, поэтому loss батча скачет в основном из-за того, какие $t$ выпали.
+    - После короткой начальной фазы средний loss падает очень медленно и выглядит почти плоским. А качество картинок может расти ещё долго.
+    - Меньший loss не гарантирует лучших картинок. Два прогона с похожим loss могут давать заметно разные картинки.
+
+    Два приёма делают loss чуть полезнее. Логируйте его по корзинам уровней шума. И считайте validation loss на фиксированном отложенном наборе с *фиксированным* шумом и фиксированным $t$ для каждой картинки — тогда число сравнимо между checkpoint. Такой held-out loss — ещё и дешёвый сигнал запоминания на маленьких датасетах: если training loss продолжает падать, а held-out loss растёт, модель начинает копировать обучающие картинки.
+
+    **Главный инструмент: сетки картинок с фиксированными seed.** Выберите 16–64 промпта (или метки классов) и зафиксируйте seed, сэмплер, число шагов и силу guidance. На каждом checkpoint генерируйте одну и ту же сетку. Меняются только веса, поэтому любое отличие в сетке — от обучения. Ставьте сетки нескольких checkpoint рядом. Сначала видно, как улучшается композиция, потом формы, потом текстуры и мелкие детали. И сразу видны поломки: выжженные цвета, сломанная анатомия, копии обучающих картинок. Тренеры LoRA вроде FluxGym генерируют такие картинки каждые N шагов.
+
+    **Метрики на небольшой выборке, время от времени.**
+
+    - **FID** сравнивает статистики признаков сети Inception у реальных и сгенерированных картинок; меньше — лучше (см. [метрики](../metrics/#gen)). Считайте его, скажем, на 5–10 тыс. картинок каждые несколько тысяч шагов. На маленькой выборке FID завышен, и величина этого смещения зависит от модели (Chong & Forsyth, 2020). Поэтому сравнивайте только FID с одним числом картинок, одним эталонным набором и одним кодом. FID на маленькой выборке показывает тренд; не выдавайте его за «тот самый» FID.
+    - **CLIP score** (насколько картинка подходит к промпту, через эмбеддинги CLIP) для моделей text-to-image. Показывает, улучшается ли следование промпту. Слаб в подсчёте объектов и пространственных отношениях.
+    - Для fine-tuning под объект или стиль: похожесть на объект (DINO, CLIP-I) против следования промпту (CLIP-T), см. [fine-tuning генеративных моделей](../../gen/gen-fine-tuning/#eval).
+
+    **Оценивайте EMA-веса.** При обучении диффузии обычно хранят экспоненциальное скользящее среднее (EMA) весов, и EMA-веса обычно дают картинки лучше. Генерируйте картинки и считайте FID по EMA-весам, а не по сырым. (В статье DDPM коэффициент EMA был 0,9999.) Подробности — в блоке ниже.
+
+diffdeep.teaser: { en: "EMA in numbers, why small-sample FID misleads, memorisation checks, and the signals for DreamBooth and LoRA fine-tunes.", ru: "EMA в числах, почему FID на маленькой выборке обманывает, проверки на запоминание и сигналы для fine-tuning через DreamBooth и LoRA." }
+diffdeep.body:
+  en: |
+    Most "the model got worse" alarms in image generation come from comparing the wrong weights or the wrong FID.
+
+    **EMA in numbers.** After every step:
+
+    $$
+    \theta_\text{EMA} \leftarrow \beta\,\theta_\text{EMA} + (1 - \beta)\,\theta
+    $$
+
+    In words: the EMA weights move a small step toward the current weights. The average covers roughly the last $1/(1-\beta)$ steps: 10,000 steps for $\beta = 0.9999$. The weights from 10,000 steps ago still count with $0.9999^{10000} \approx e^{-1} \approx 0.37$ of their starting share. Consequences:
+
+    - Early in training the EMA still holds a lot of the random initial weights, so EMA samples look *worse* than raw ones. Many implementations warm up the decay: they start with a smaller $\beta$ and grow it to the target. Don't conclude that "EMA is broken" at step 2,000.
+    - Raw weights jump around from checkpoint to checkpoint. If you compare a raw checkpoint with an EMA checkpoint, part of the difference is just this noise.
+    - A fine-tune of a few thousand steps is shorter than a 10,000-step average. Use a smaller $\beta$, or evaluate the raw weights.
+    - EDM2 (Karras et al., 2024) found that the best EMA length depends in surprising ways on the architecture, the training length and the guidance. So they introduced *post-hoc EMA*: save snapshots during training, then reconstruct the EMA with any length afterwards.
+
+    **Why small-sample FID misleads.** FID fits a mean and a $2048 \times 2048$ covariance matrix to Inception features. With $N$ images, the sample covariance has rank at most $N - 1$. So with fewer than about 2,000 images it cannot even be full rank. The estimate is biased upward at small $N$, and by an amount that depends on the generator: a model can look better only because its bias is smaller. Chong & Forsyth (2020) proposed extrapolating to an infinite sample (FID∞). Practical rules: a fixed $N$, fixed reference statistics and fixed resize code; trust trends, not small gaps; confirm the final choice with a large $N$ (50,000 is common) and with human review.
+
+    **Memorisation checks.** Diffusion models can reproduce training images. Carlini et al. (2023) extracted over a thousand training images from models such as Stable Diffusion and Imagen. During training, especially on small or duplicated data:
+
+    - For each image in the eval grid, find its nearest training images using features built for copy detection (or DINO or CLIP features), and flag near-duplicates above a similarity threshold.
+    - Watch images that appear many times in the data most closely, and deduplicate the data.
+    - Similarity to the training set that rises from checkpoint to checkpoint means the model is starting to memorise.
+
+    **DreamBooth and LoRA fine-tunes.** Small data and a few hundred to a few thousand steps, so overfitting comes fast. Save a checkpoint every 100–250 steps (see [training details](../../gen/gen-fine-tuning/#train)). For each checkpoint, generate the fixed prompt set: the subject in new places, in other styles, with accessories, and the plain class prompt. Plot subject fidelity (DINO or CLIP-I) against prompt fidelity (CLIP-T). As training goes on, fidelity rises and prompt following falls; pick the checkpoint at the knee. Also check **language drift**: the plain class prompt ("a dog") starts drawing *your* dog. DreamBooth's prior-preservation loss fights this; check it at every checkpoint.
+  ru: |
+    Большинство тревог «модель стала хуже» в генерации картинок — от сравнения не тех весов или не того FID.
+
+    **EMA в числах.** После каждого шага:
+
+    $$
+    \theta_\text{EMA} \leftarrow \beta\,\theta_\text{EMA} + (1 - \beta)\,\theta
+    $$
+
+    Словами: EMA-веса делают маленький шаг к текущим весам. Среднее охватывает примерно последние $1/(1-\beta)$ шагов: 10 000 шагов при $\beta = 0.9999$. Веса 10 000 шагов назад ещё входят с долей $0.9999^{10000} \approx e^{-1} \approx 0.37$ от исходной. Что из этого следует:
+
+    - В начале обучения в EMA ещё много случайных начальных весов, поэтому картинки из EMA выглядят *хуже*, чем из сырых весов. Во многих реализациях коэффициент разогревают: начинают с меньшего $\beta$ и растят до целевого. Не делайте вывод «EMA сломана» на шаге 2 000.
+    - Сырые веса скачут от checkpoint к checkpoint. Если сравнить сырой checkpoint с EMA-checkpoint, часть разницы — просто этот шум.
+    - Fine-tuning на несколько тысяч шагов короче, чем среднее по 10 000 шагов. Берите меньший $\beta$ или оценивайте сырые веса.
+    - EDM2 (Karras et al., 2024) показали, что лучшая длина EMA неожиданно зависит от архитектуры, длины обучения и guidance. Поэтому они предложили *post-hoc EMA*: сохранять снимки весов во время обучения, а потом восстанавливать EMA с любой длиной.
+
+    **Почему FID на маленькой выборке обманывает.** FID подбирает среднее и ковариационную матрицу $2048 \times 2048$ по признакам Inception. При $N$ картинках выборочная ковариация имеет ранг не больше $N - 1$. Значит, меньше чем примерно на 2 000 картинках она даже не может быть полного ранга. На малых $N$ оценка завышена, и на величину, которая зависит от генератора: модель может выглядеть лучше только потому, что у неё смещение меньше. Chong & Forsyth (2020) предложили экстраполировать к бесконечной выборке (FID∞). Практические правила: фиксированное $N$, фиксированные эталонные статистики и фиксированный код ресайза; верьте трендам, а не маленьким разницам; итоговый выбор подтверждайте на большом $N$ (часто 50 000) и проверкой людьми.
+
+    **Проверки на запоминание.** Диффузионные модели могут воспроизводить обучающие картинки. Carlini et al. (2023) извлекли больше тысячи обучающих картинок из моделей вроде Stable Diffusion и Imagen. Во время обучения, особенно на маленьких данных или данных с дублями:
+
+    - Для каждой картинки из сетки для оценки найдите ближайшие обучающие картинки по признакам, сделанным для поиска копий (или по признакам DINO или CLIP), и помечайте почти-дубли выше порога похожести.
+    - Внимательнее всего следите за картинками, которые встречаются в данных много раз, и удаляйте дубли.
+    - Похожесть на обучающий набор, которая растёт от checkpoint к checkpoint, значит, что модель начинает запоминать.
+
+    **Fine-tuning через DreamBooth и LoRA.** Мало данных и от нескольких сотен до нескольких тысяч шагов, поэтому переобучение приходит быстро. Сохраняйте checkpoint каждые 100–250 шагов (см. [детали обучения](../../gen/gen-fine-tuning/#train)). Для каждого checkpoint генерируйте фиксированный набор промптов: объект в новых местах, в других стилях, с аксессуарами и простой промпт класса. Стройте график похожести на объект (DINO или CLIP-I) против следования промпту (CLIP-T). С обучением похожесть растёт, а следование промпту падает; берите checkpoint на изломе. Ещё проверяйте **дрейф языка (language drift)**: простой промпт класса («a dog») начинает рисовать *вашу* собаку. С этим борется loss сохранения априорного класса (prior preservation) из DreamBooth; проверяйте это на каждом checkpoint.
+
+# ---------- code ----------
+h.code: { en: "Code: KL from log-probs, DPO signals, EMA, early stopping", ru: "Код: KL по log-probs, сигналы DPO, EMA, ранняя остановка" }
+code.body:
+  en: |
+    Four small helpers for an eval loop, in numpy.
+
+    **KL to the reference from log-probs.** The tokens were sampled from the policy. For each token, let $r = p_\text{ref} / p_\text{policy}$. Two estimators of $\mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref})$ from John Schulman's note "Approximating KL Divergence":
+
+    $$
+    k_1 = -\log r, \qquad k_3 = (r - 1) - \log r
+    $$
+
+    Both are unbiased: averaged over many samples, they give the true KL. But $k_1$ can be negative for a single token or even a whole sequence, which makes it noisy. $k_3$ adds $r - 1$, which averages to 0 because the samples come from the policy. It is always $\ge 0$, because $\log r \le r - 1$, and it is usually much less noisy.
+
+    ```python
+    import numpy as np
+
+    def kl_to_ref(logp_pol, logp_ref, mask):
+        """Per-sequence KL(policy || ref) from log-probs of the SAMPLED tokens.
+        Shapes [batch, tokens]; mask = 1 on answer tokens."""
+        log_r = logp_ref - logp_pol                # log(p_ref / p_policy), one per token
+        k1 = -log_r                                # unbiased, but can be < 0
+        k3 = np.expm1(log_r) - log_r               # (r - 1) - log r: unbiased and >= 0
+        return (k1 * mask).sum(-1), (k3 * mask).sum(-1)   # sum over tokens
+
+    def dpo_stats(pol_c, pol_r, ref_c, ref_r, beta=0.1):
+        """Inputs: sequence log-probs (sums over answer tokens), one per pair."""
+        r_c = beta * (pol_c - ref_c)               # implicit reward, chosen
+        r_r = beta * (pol_r - ref_r)               # implicit reward, rejected
+        margin = r_c - r_r
+        return {
+            "loss": np.logaddexp(0.0, -margin).mean(),   # -log sigmoid(margin), stable
+            "accuracy": (margin > 0).mean(),             # pairs ordered correctly
+            "margin": margin.mean(),
+            "chosen_shift": (pol_c - ref_c).mean(),      # < 0: chosen got LESS likely
+            "rejected_shift": (pol_r - ref_r).mean(),
+        }
+
+    def ema_update(ema, params, decay=0.9999):
+        """In place, for each array: ema <- decay * ema + (1 - decay) * param."""
+        for e, p in zip(ema, params):
+            e *= decay
+            e += (1.0 - decay) * p
+
+    class EarlyStopping:
+        """Stop when the metric has not improved by min_delta for `patience` evals."""
+        def __init__(self, patience=5, min_delta=0.0, mode="min"):
+            self.patience, self.min_delta = patience, min_delta
+            self.sign = 1 if mode == "min" else -1     # "max" metrics: flip the sign
+            self.best, self.best_step, self.bad = np.inf, None, 0
+
+        def step(self, value, step):
+            v = self.sign * value
+            if v < self.best - self.min_delta:
+                self.best, self.best_step, self.bad = v, step, 0   # new best checkpoint
+            else:
+                self.bad += 1
+            return self.bad >= self.patience       # True = stop; keep best_step
+    ```
+
+    **Checks with numbers:**
+
+    - `kl_to_ref` on one sequence of 3 tokens, with policy probabilities (0.5, 0.2, 0.9) and reference probabilities (0.4, 0.3, 0.9): $k_1$ gives about −0.18, a negative "distance". $k_3$ gives about 0.12. On a toy 3-outcome distribution with 200,000 samples, both averaged to the true KL of 0.088, but the standard deviation of $k_3$ was about 5× smaller (0.07 vs 0.40).
+    - `dpo_stats` on the two pairs from the [worked example](#pref) above returns loss ≈ 0.475, accuracy 1.0, margin 0.5, `chosen_shift` −0.5, `rejected_shift` −5.5. With the policy equal to the reference it returns a loss of 0.693.
+    - `EarlyStopping(patience=2)` on validation losses 1.00, 0.90, 0.85, 0.86, 0.87 at steps 0, 500, …, 2000 stops at step 2000 and keeps the checkpoint from step 1000.
+
+    In a real RL loop, `logp_pol` and `logp_ref` come from two forward passes (the policy and the frozen reference) over the same sampled answers.
+  ru: |
+    Четыре маленьких помощника для цикла оценки, на numpy.
+
+    **KL к reference по log-probs.** Токены сэмплированы из политики. Для каждого токена пусть $r = p_\text{ref} / p_\text{policy}$. Две оценки $\mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref})$ из заметки Джона Шульмана «Approximating KL Divergence»:
+
+    $$
+    k_1 = -\log r, \qquad k_3 = (r - 1) - \log r
+    $$
+
+    Обе несмещённые: в среднем по многим сэмплам они дают настоящую KL. Но $k_1$ может быть отрицательной для одного токена и даже для целой последовательности, поэтому она шумная. $k_3$ добавляет $r - 1$, а это в среднем 0, потому что сэмплы взяты из политики. Она всегда $\ge 0$, потому что $\log r \le r - 1$, и обычно гораздо менее шумная.
+
+    ```python
+    import numpy as np
+
+    def kl_to_ref(logp_pol, logp_ref, mask):
+        """KL(policy || ref) на последовательность по log-probs СЭМПЛИРОВАННЫХ токенов.
+        Формы [batch, tokens]; mask = 1 на токенах ответа."""
+        log_r = logp_ref - logp_pol                # log(p_ref / p_policy), по токену
+        k1 = -log_r                                # несмещённая, но бывает < 0
+        k3 = np.expm1(log_r) - log_r               # (r - 1) - log r: несмещённая и >= 0
+        return (k1 * mask).sum(-1), (k3 * mask).sum(-1)   # сумма по токенам
+
+    def dpo_stats(pol_c, pol_r, ref_c, ref_r, beta=0.1):
+        """Вход: log-probs последовательностей (суммы по токенам ответа), по одному на пару."""
+        r_c = beta * (pol_c - ref_c)               # неявная награда, chosen
+        r_r = beta * (pol_r - ref_r)               # неявная награда, rejected
+        margin = r_c - r_r
+        return {
+            "loss": np.logaddexp(0.0, -margin).mean(),   # -log sigmoid(margin), устойчиво
+            "accuracy": (margin > 0).mean(),             # пары в правильном порядке
+            "margin": margin.mean(),
+            "chosen_shift": (pol_c - ref_c).mean(),      # < 0: chosen стал МЕНЕЕ вероятным
+            "rejected_shift": (pol_r - ref_r).mean(),
+        }
+
+    def ema_update(ema, params, decay=0.9999):
+        """На месте, для каждого массива: ema <- decay * ema + (1 - decay) * param."""
+        for e, p in zip(ema, params):
+            e *= decay
+            e += (1.0 - decay) * p
+
+    class EarlyStopping:
+        """Стоп, если метрика не улучшилась на min_delta за `patience` оценок."""
+        def __init__(self, patience=5, min_delta=0.0, mode="min"):
+            self.patience, self.min_delta = patience, min_delta
+            self.sign = 1 if mode == "min" else -1     # метрики "max": меняем знак
+            self.best, self.best_step, self.bad = np.inf, None, 0
+
+        def step(self, value, step):
+            v = self.sign * value
+            if v < self.best - self.min_delta:
+                self.best, self.best_step, self.bad = v, step, 0   # новый лучший checkpoint
+            else:
+                self.bad += 1
+            return self.bad >= self.patience       # True = стоп; оставить best_step
+    ```
+
+    **Проверки на числах:**
+
+    - `kl_to_ref` на одной последовательности из 3 токенов, где вероятности у политики (0.5, 0.2, 0.9), а у reference (0.4, 0.3, 0.9): $k_1$ даёт около −0,18 — отрицательное «расстояние». $k_3$ даёт около 0,12. На игрушечном распределении из 3 исходов и 200 000 сэмплах обе в среднем дали настоящую KL 0,088, но стандартное отклонение $k_3$ было примерно в 5 раз меньше (0,07 против 0,40).
+    - `dpo_stats` на двух парах из [разбора](#pref) выше возвращает loss ≈ 0,475, точность 1,0, отрыв 0,5, `chosen_shift` −0,5, `rejected_shift` −5,5. Если политика равна reference, loss равен 0,693.
+    - `EarlyStopping(patience=2)` на validation loss 1,00, 0,90, 0,85, 0,86, 0,87 на шагах 0, 500, …, 2000 останавливается на шаге 2000 и оставляет checkpoint с шага 1000.
+
+    В настоящем цикле RL `logp_pol` и `logp_ref` получают двумя прямыми проходами (политика и замороженная reference-модель) по одним и тем же сэмплированным ответам.
+
+# ---------- senior: designing the setup ----------
+h.setup: { en: "Designing evals during training", ru: "Как построить оценку во время обучения" }
+setup.teaser: { en: "Tiers by cadence, the cost in FLOPs, noise and seeds, fair checkpoint comparisons, dashboards and alerts, keeping eval data out of training.", ru: "Уровни по частоте, стоимость во FLOPs, шум и seed, честное сравнение checkpoint, дашборды и алерты, как не пустить данные для оценки в обучение." }
+setup.body:
+  en: |
+    A Senior is expected to design the whole loop, not only to name metrics.
+
+    **Tiers by cadence:**
+
+    <div class="table-wrap">
+
+    | Tier | When | What | Cost |
+    |---|---|---|---|
+    | per step | every step or every few steps | loss, gradient norm, LR, KL, reward, length, entropy | almost free: already computed |
+    | fast suite | every few hundred to few thousand steps | held-out loss per domain; a few thousand log-likelihood questions; 100–300 generations with code checks; the fixed sample grid | minutes |
+    | milestone suite | every 5–10% of the run and at the end of each stage | full benchmark suite, judge win rate on 500+ prompts, safety suite, FID on more images, people reading samples | hours, money |
+    | release | the finished model | the full evaluation from [LLM evaluation](../../llm/llm-evaluation/) | days |
+
+    </div>
+
+    **The cost in numbers.** Log-likelihood evals are cheap: one forward pass per answer option. Example for a 7B model: 5,000 questions × 4 options × 200 tokens = 4M tokens. A forward pass costs about $2N$ FLOPs per token, so $2 \cdot 7 \cdot 10^9 \cdot 4 \cdot 10^6 \approx 5.6 \cdot 10^{16}$ FLOPs. One training step on a 4M-token batch costs about $6ND = 6 \cdot 7 \cdot 10^9 \cdot 4 \cdot 10^6 \approx 1.7 \cdot 10^{17}$ FLOPs. So the whole suite costs about a third of one training step. Run it every 1,000 steps and the overhead is about 0.03%. Generative evals cost far more wall time (token-by-token decoding, long answers, several samples per prompt), and judge calls cost money. Run them less often, or asynchronously: a separate eval job picks up each saved checkpoint, so training never waits.
+
+    **Noise and seeds.** Each eval number has noise from the finite set. The 95% half-width is about $1.96\sqrt{p(1-p)/N}$: ±3.1 points at $p = 0.5$ and $N = 1{,}000$. Add noise from sampling at temperature above 0, and noise across training seeds. What to do:
+
+    - Compare checkpoints on **the same items** (a paired comparison). The difference is much less noisy than each score alone (see [statistics](../../llm/llm-evaluation/#stats)).
+    - Look at the **trend over several checkpoints**, not one point. A single dip is usually noise.
+    - **Measure the noise once.** Evaluate the same checkpoint twice with different sampling seeds. Train the same small config with 2–4 seeds. FineTasks did this with 4 extra seeds to measure the noise of each task.
+
+    **Fair checkpoint comparisons.** The same prompts and template, the same decoding settings (temperature, top-p, token limit, stop tokens), the same number of samples per prompt, the same harness and judge version, and EMA or raw weights chosen the same way for every checkpoint. Report intervals.
+
+    **Dashboards and alerts.** Group the panels by question:
+
+    - *Is the optimiser healthy?* Loss, gradient norm, clip rate, LR (see [monitoring](../optimizers/#monitor)).
+    - *Is it learning the target?* Held-out task metrics, win rate, pass@1.
+    - *Is it drifting?* KL, general suite, safety suite, length, entropy, format validity.
+    - *What does it look like?* A table of fixed-prompt samples per checkpoint.
+
+    Set alerts on hard rules: NaN, a gradient-norm spike, KL over budget, format validity under a threshold, entropy near 0, a rising share of truncated answers, a guardrail eval that drops by more than the noise. An alert means a person looks. Roll back automatically only on clear numeric failures.
+
+    **Keep eval data out of training.**
+
+    - Before each run, and after adding any new data source, remove items that match your eval sets from the training data (n-gram or embedding near-duplicate search).
+    - Synthetic data: the generator model may have seen the benchmark. Check its outputs too.
+    - Keep eval sets in a separate store with access control, and put canary strings in private evals.
+    - Never tune on the final test set. Keep a confirmation set that nobody looks at during development.
+  ru: |
+    От Senior ждут, что он спроектирует весь цикл, а не только назовёт метрики.
+
+    **Уровни по частоте:**
+
+    <div class="table-wrap">
+
+    | Уровень | Когда | Что | Цена |
+    |---|---|---|---|
+    | каждый шаг | каждый шаг или раз в несколько шагов | loss, норма градиента, LR, KL, награда, длина, энтропия | почти бесплатно: уже посчитано |
+    | быстрый набор | раз в несколько сотен или тысяч шагов | held-out loss по доменам; несколько тысяч вопросов по log-likelihood; 100–300 генераций с проверками кодом; фиксированная сетка картинок | минуты |
+    | набор на вехах | каждые 5–10% прогона и в конце каждого этапа | полный набор бенчмарков, win rate по мнению судьи на 500+ промптах, набор безопасности, FID на большем числе картинок, люди читают ответы | часы, деньги |
+    | релиз | готовая модель | полная оценка со страницы [оценки LLM](../../llm/llm-evaluation/) | дни |
+
+    </div>
+
+    **Цена в числах.** Проверки по log-likelihood дешёвые: один прямой проход на вариант ответа. Пример для модели 7B: 5 000 вопросов × 4 варианта × 200 токенов = 4 млн токенов. Прямой проход стоит примерно $2N$ FLOPs на токен, значит, $2 \cdot 7 \cdot 10^9 \cdot 4 \cdot 10^6 \approx 5.6 \cdot 10^{16}$ FLOPs. Один шаг обучения на батче из 4 млн токенов стоит примерно $6ND = 6 \cdot 7 \cdot 10^9 \cdot 4 \cdot 10^6 \approx 1.7 \cdot 10^{17}$ FLOPs. То есть весь набор стоит примерно треть одного шага обучения. Гоняйте его раз в 1 000 шагов — накладные расходы около 0,03%. Проверки через генерацию стоят гораздо больше времени (декодирование по токену, длинные ответы, несколько ответов на промпт), а вызовы судьи стоят денег. Гоняйте их реже или асинхронно: отдельная задача оценки забирает каждый сохранённый checkpoint, и обучение никогда не ждёт.
+
+    **Шум и seed.** У каждого числа есть шум от конечного набора. Половина ширины 95%-го интервала примерно $1.96\sqrt{p(1-p)/N}$: ±3,1 пункта при $p = 0.5$ и $N = 1{,}000$. Добавьте шум от сэмплирования при temperature больше 0 и шум между seed обучения. Что делать:
+
+    - Сравнивайте checkpoint на **одних и тех же примерах** (парное сравнение). Разница гораздо менее шумная, чем каждая оценка по отдельности (см. [статистику](../../llm/llm-evaluation/#stats)).
+    - Смотрите на **тренд по нескольким checkpoint**, а не на одну точку. Одиночный провал обычно шум.
+    - **Один раз измерьте шум.** Оцените один и тот же checkpoint дважды с разными seed сэмплирования. Обучите один маленький конфиг с 2–4 seed. FineTasks так и сделали — с 4 дополнительными seed, — чтобы измерить шум каждой задачи.
+
+    **Честное сравнение checkpoint.** Одни и те же промпты и шаблон, одни настройки декодирования (temperature, top-p, лимит токенов, стоп-токены), одно число ответов на промпт, одна версия harness и судьи, и EMA или сырые веса — одинаково для всех checkpoint. Показывайте интервалы.
+
+    **Дашборды и алерты.** Группируйте панели по вопросам:
+
+    - *Здоров ли оптимизатор?* Loss, норма градиента, доля обрезки, LR (см. [мониторинг](../optimizers/#monitor)).
+    - *Учится ли он цели?* Метрики задачи на отложенных данных, win rate, pass@1.
+    - *Не уплывает ли?* KL, общий набор, набор безопасности, длина, энтропия, валидность формата.
+    - *Как это выглядит?* Таблица ответов на фиксированные промпты по checkpoint.
+
+    Ставьте алерты на жёсткие правила: NaN, всплеск нормы градиента, KL выше бюджета, валидность формата ниже порога, энтропия около 0, растущая доля обрезанных ответов, проверка-ограничитель упала больше шума. Алерт значит, что смотрит человек. Автоматически откатывайтесь только при явных численных сбоях.
+
+    **Не пускайте данные для оценки в обучение.**
+
+    - Перед каждым прогоном и после каждого нового источника данных удаляйте из обучающих данных примеры, совпадающие с вашими наборами для оценки (поиск почти-дублей по n-граммам или эмбеддингам).
+    - Синтетические данные: модель-генератор могла видеть бенчмарк. Проверяйте и её выход.
+    - Храните наборы для оценки отдельно, с контролем доступа, и вставляйте строки-канарейки (canary strings) в приватные наборы.
+    - Никогда не подбирайте ничего на финальном тесте. Держите подтверждающий набор, на который никто не смотрит во время разработки.
+
+# ---------- lead: policy ----------
+h.policy: { en: "Checkpoint selection and go/no-go", ru: "Выбор checkpoint и решение go/no-go" }
+policy.teaser: { en: "Gates between stages, a checkpoint-selection policy written in advance, and what to do when the signals disagree.", ru: "Ворота между этапами, правило выбора checkpoint, записанное заранее, и что делать, когда сигналы расходятся." }
+policy.body:
+  en: |
+    At Lead level the question is who decides which checkpoint goes on to the next stage, and by what rule, written down before the results come in.
+
+    **A gate between stages.** Each stage (pretraining → SFT → preference tuning → RL → release) has exit criteria. For example:
+
+    - *Pretraining:* held-out loss on the predicted curve; early-signal evals on trend; no domain worse than in the previous model.
+    - *SFT:* win rate against the base model above an agreed level, with the interval clear of 50%; format validity of at least, say, 99%; the general suite within noise of the base model; the safety suite passes.
+    - *Preference tuning and RL:* held-out win rate against the SFT model up; KL within budget; length within an agreed band; pass@1 up without a large drop in pass@k; no safety regression.
+
+    If the team moves on despite a failed gate, the decision is explicit, written down and has an owner.
+
+    **The checkpoint-selection policy.**
+
+    - Use one primary metric plus guardrails. A single blended score lets a gain in one place hide a regression in another.
+    - The best of 20 checkpoints on one eval set looks better than it is (the winner's curse). Select on one set and confirm on a second held-out set before you announce the number.
+    - Prefer a checkpoint on a plateau over a single peak. A peak between two lower neighbours is likely noise.
+    - Average the weights of several late checkpoints (or use the EMA) and evaluate the result as one more candidate. It is often as good as the best single checkpoint and less noisy.
+
+    **When the signals disagree:**
+
+    <div class="table-wrap">
+
+    | Picture | Likely reason | Decision |
+    |---|---|---|
+    | training loss down, win rate flat | the loss is a poor proxy here | trust held-out quality; stop or change the data |
+    | reward up, win rate down | reward hacking | roll back to the peak; fix the reward model, tighten the KL budget |
+    | task metric up, general score down | forgetting | decide with product owners if the trade is worth it; mix in general data, use LoRA |
+    | judge says better, people say no | the judge is miscalibrated or biased | recalibrate the judge against people (see [LLM evaluation](../../llm/llm-evaluation/#judge)) |
+    | pass@1 up, pass@k at large k down | RL is narrowing the model | fine if you ship pass@1; watch entropy; consider stopping earlier |
+
+    </div>
+  ru: |
+    На уровне Lead вопрос в том, кто решает, какой checkpoint идёт на следующий этап, и по какому правилу, записанному до того, как пришли результаты.
+
+    **Ворота между этапами.** У каждого этапа (предобучение → SFT → обучение на предпочтениях → RL → релиз) есть критерии выхода. Например:
+
+    - *Предобучение:* held-out loss на предсказанной кривой; бенчмарки с ранним сигналом идут по тренду; ни один домен не хуже, чем у прошлой модели.
+    - *SFT:* win rate против базовой модели выше согласованного уровня, и интервал не задевает 50%; валидность формата не ниже, скажем, 99%; общий набор в пределах шума от базовой модели; набор безопасности пройден.
+    - *Обучение на предпочтениях и RL:* win rate против SFT-модели на отложенных промптах вырос; KL в пределах бюджета; длина в согласованных рамках; pass@1 вырос без большого падения pass@k; безопасность не ухудшилась.
+
+    Если команда идёт дальше, несмотря на проваленные ворота, это решение явное, записанное и у него есть владелец.
+
+    **Правило выбора checkpoint.**
+
+    - Одна главная метрика плюс ограничители. Одна смешанная оценка позволяет росту в одном месте спрятать падение в другом.
+    - Лучший из 20 checkpoint на одном наборе выглядит лучше, чем он есть (проклятие победителя). Выбирайте на одном наборе и подтверждайте на втором отложенном, прежде чем объявлять число.
+    - Предпочитайте checkpoint на плато одиночному пику. Пик между двумя более низкими соседями скорее всего шум.
+    - Усредните веса нескольких поздних checkpoint (или возьмите EMA) и оцените результат как ещё одного кандидата. Часто он не хуже лучшего одиночного checkpoint и менее шумный.
+
+    **Когда сигналы расходятся:**
+
+    <div class="table-wrap">
+
+    | Картина | Вероятная причина | Решение |
+    |---|---|---|
+    | training loss падает, win rate стоит | loss здесь плохой заменитель цели | верить качеству на отложенных данных; остановить или поменять данные |
+    | награда растёт, win rate падает | reward hacking | откатиться к пику; чинить reward model, ужать бюджет KL |
+    | метрика задачи растёт, общая оценка падает | забывание | решить с владельцами продукта, стоит ли размен; подмешать общие данные, взять LoRA |
+    | судья говорит «лучше», люди — «нет» | судья плохо откалиброван или смещён | заново откалибровать судью по людям (см. [оценку LLM](../../llm/llm-evaluation/#judge)) |
+    | pass@1 растёт, pass@k при большом k падает | RL сужает модель | нормально, если в продукте важен pass@1; следить за энтропией; подумать о более ранней остановке |
+
+    </div>
+
+# ---------- lead: budget, ablations, reporting ----------
+h.budget: { en: "Stopping runs, ablations and reporting", ru: "Остановка прогонов, абляции и отчёты" }
+budget.teaser: { en: "When to kill a run to save compute, ablation discipline from small to large scale, and what stakeholders need to hear.", ru: "Когда убивать прогон ради экономии вычислений, дисциплина абляций от маленького масштаба к большому и что нужно услышать заинтересованным людям." }
+budget.body:
+  en: |
+    A Lead owns the compute budget, so "should we keep this run going?" is their question.
+
+    **Stopping a run early.** Write kill criteria before the run, together with the expected curves:
+
+    - *Pretraining:* after warmup, the loss sits above the predicted scaling curve by more than the seed noise for several evaluations in a row; or spikes keep coming back and the loss does not return to trend.
+    - *Fine-tuning and RL:* held-out quality flat or falling for K evaluations while the cost keeps running; KL over budget; entropy collapse.
+
+    Weigh the two mistakes. Killing a good run is rare if the criteria use held-out metrics with a noise band. Burning compute on a bad run is common. Example: 256 GPUs at \$2 per GPU-hour cost \$512 per hour, about \$12,300 per day. A run that is clearly off trend after day 2 of a planned 20 days saves about 18 × \$12,300 ≈ \$220,000 if you stop it.
+
+    **Ablation discipline.**
+
+    - One change at a time against a fixed baseline, with the same seeds and the same token budget.
+    - Know the noise first: run the baseline with 2–3 seeds. A difference smaller than the seed spread is not a result.
+    - Test at two scales at least. A decision that flips between 150M and 1B parameters is not safe to take to 70B. In DataDecide, a ranking at one small scale was right at 1B about 80% of the time.
+    - Use evals that give a signal at small scale (cloze formulation, continuous metrics). Multiple-choice accuracy at small scale is mostly noise.
+    - Some hyperparameters don't transfer across scale, the LR above all (unless you use μP, see [optimizers](../optimizers/#plan)). Re-tune them at the target scale.
+    - Keep an ablation log: the hypothesis, the config, the results with intervals, the decision.
+
+    **What to report to stakeholders.** People outside the team want to know: is the run on track, what will the model be good at, what are the risks, and what will it cost.
+
+    - 3–5 headline metrics, each with an interval and a comparison with the previous model and the plan. Not 200 benchmark rows.
+    - The trend: the predicted curve against the real one.
+    - Known regressions and risks in plain words: "maths +6 points, Japanese −2, more refusals of harmless requests".
+    - The decision you need from them, and by when.
+    - A clear line between training-time evals (cheap, for steering the run) and release evals (complete, on the finished model).
+  ru: |
+    Lead отвечает за бюджет вычислений, поэтому вопрос «продолжать ли этот прогон?» — его вопрос.
+
+    **Ранняя остановка прогона.** Запишите критерии остановки до прогона, вместе с ожидаемыми кривыми:
+
+    - *Предобучение:* после warmup loss выше предсказанной кривой scaling law больше, чем на шум от seed, несколько оценок подряд; или всплески повторяются, и loss не возвращается к тренду.
+    - *Fine-tuning и RL:* качество на отложенных данных стоит или падает K оценок подряд, а деньги продолжают идти; KL выше бюджета; обвал энтропии.
+
+    Взвесьте две ошибки. Убить хороший прогон — редкость, если критерии стоят на метриках на отложенных данных с полосой шума. Сжечь вычисления на плохом прогоне — частое дело. Пример: 256 GPU по \$2 за GPU-час стоят \$512 в час, около \$12 300 в день. Прогон, который явно ушёл от тренда на 2-й день из запланированных 20, сэкономит около 18 × \$12 300 ≈ \$220 000, если его остановить.
+
+    **Дисциплина абляций.**
+
+    - Одно изменение за раз против фиксированного baseline, с теми же seed и тем же бюджетом токенов.
+    - Сначала узнайте шум: прогоните baseline с 2–3 seed. Разница меньше разброса между seed — не результат.
+    - Проверяйте хотя бы на двух масштабах. Решение, которое переворачивается между 150M и 1B параметров, небезопасно нести на 70B. В DataDecide ранжирование на одном маленьком масштабе было верным для 1B примерно в 80% случаев.
+    - Берите проверки, которые дают сигнал на маленьком масштабе (cloze-формулировка, непрерывные метрики). Accuracy на тестах с вариантами на маленьком масштабе — в основном шум.
+    - Некоторые гиперпараметры не переносятся между масштабами, прежде всего LR (если вы не используете μP, см. [оптимизаторы](../optimizers/#plan)). Подбирайте их заново на целевом масштабе.
+    - Ведите журнал абляций: гипотеза, конфиг, результаты с интервалами, решение.
+
+    **Что показывать заинтересованным людям (stakeholders).** Людям вне команды нужно знать: идёт ли прогон по плану, в чём модель будет хороша, какие риски и сколько это стоит.
+
+    - 3–5 главных метрик, у каждой интервал и сравнение с прошлой моделью и с планом. Не 200 строк бенчмарков.
+    - Тренд: предсказанная кривая против реальной.
+    - Известные ухудшения и риски простыми словами: «математика +6 пунктов, японский −2, больше отказов на безобидные запросы».
+    - Решение, которое вам от них нужно, и срок.
+    - Чёткая граница между проверками во время обучения (дешёвые, чтобы управлять прогоном) и проверками перед релизом (полные, на готовой модели).
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "The loss is going down, so the model is getting better." The loss shows that the optimiser works on the training data. For generative models it is a weak proxy: track held-out quality signals (win rate, pass rate, FID) and choose checkpoints by them.
+    - Choosing the SFT checkpoint by validation loss alone. Validation loss can rise while quality improves (InstructGPT's SFT overfit on loss after 1 epoch, yet 16 epochs scored better), and fall while answers get worse. Use judge win rate, format checks and a forgetting suite.
+    - "The reward keeps rising in RL, so it works." The policy can be hacking the reward model: in Gao et al. (2023) the true reward peaked and fell while the proxy reward kept rising. Watch KL to the reference, length, held-out win rate or pass rate, and read samples.
+    - Comparing FID values computed on different numbers of images. FID is biased upward at small sample sizes, and the bias depends on the model. Compare only at the same N, reference set and code, and confirm the final pick with a large N.
+    - Evaluating raw weights when the model will ship with EMA weights (or the other way round). EMA weights usually give better samples, and raw weights are noisier between checkpoints. Evaluate the weights you will ship, the same way for every checkpoint.
+    - "Benchmark accuracy is flat at 25%, so the model learned nothing." On 4-option multiple choice, small models sit at chance for a long time while the probability of the correct answer grows. Use cloze formulation and continuous metrics such as the log-probability of the correct answer for early signal.
+    - Letting eval prompts leak into training data. Then the score rises from memory, not skill. Decontaminate training and synthetic data against every eval set, keep private sets with canaries, and confirm results on a set nobody tuned on.
+  ru: |
+    - «Loss падает, значит, модель становится лучше». Loss показывает, что оптимизатор работает на обучающих данных. Для генеративных моделей это слабый заменитель цели: следите за сигналами качества на отложенных данных (win rate, доля решённых задач, FID) и выбирайте checkpoint по ним.
+    - Выбирать SFT checkpoint только по validation loss. Validation loss может расти, пока качество улучшается (в InstructGPT SFT переобучался по loss после 1 эпохи, но 16 эпох давали лучшие оценки), и падать, пока ответы становятся хуже. Берите win rate по мнению судьи, проверки формата и набор на забывание.
+    - «Награда в RL растёт, значит, работает». Политика может взламывать reward model: у Gao et al. (2023) настоящая награда достигала пика и падала, пока награда заменителя продолжала расти. Следите за KL к reference, длиной, win rate или долей решённых задач на отложенных данных и читайте ответы.
+    - Сравнивать FID, посчитанные на разном числе картинок. На маленьких выборках FID завышен, и смещение зависит от модели. Сравнивайте только при одном N, одном эталонном наборе и одном коде, а итоговый выбор подтверждайте на большом N.
+    - Оценивать сырые веса, когда в продукт пойдут EMA-веса (или наоборот). EMA-веса обычно дают картинки лучше, а сырые веса шумнее между checkpoint. Оценивайте те веса, которые выкатите, одинаково для всех checkpoint.
+    - «Accuracy на бенчмарке стоит на 25%, значит, модель ничему не научилась». На тестах с 4 вариантами маленькие модели долго сидят на уровне случая, пока вероятность правильного ответа растёт. Для раннего сигнала берите cloze-формулировку и непрерывные метрики, например log-probability правильного ответа.
+    - Пускать промпты из проверок в обучающие данные. Тогда оценка растёт за счёт памяти, а не умения. Чистите обучающие и синтетические данные от всех наборов для оценки, держите приватные наборы с канарейками и подтверждайте результаты на наборе, под который никто не подгонял.
