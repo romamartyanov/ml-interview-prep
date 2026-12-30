@@ -158,7 +158,7 @@ gates.body:
 
     **Precision.** The HF routers cast the logits to fp32 before the softmax or sigmoid. Switch did the same on purpose ("selective precision"): the router input goes to fp32, and the dispatch tensors go back to bf16 before the all-to-all, so nothing large is sent in fp32. DeepSeek-V3's FP8 recipe also keeps the MoE gating modules in higher precision (see [new optimizers and FP8](../../core/new-optimizers-fp8/#keep)).
 
-    **Noise in training.** Some routers add noise or jitter only in training. Shazeer et al. (2017) added learned Gaussian noise to the logits before top-k. The HF Mixtral code has an optional `router_jitter_noise` that multiplies the input by a random factor near 1. Both are off at inference.
+    **Noise in training.** Some routers add noise or jitter as a training aid. Shazeer et al. (2017) added Gaussian noise with a learned scale to the logits before top-k; the noise also helps balance the load. The HF Mixtral code has an optional `router_jitter_noise` (0 by default) that multiplies the input by a random factor near 1, and only in training mode.
   ru: |
     Почему это важно: «какой гейтинг у модели X?» решает, загрузите ли вы её веса правильно и будет ли ваш роутер вести себя как оригинальный.
 
@@ -168,7 +168,7 @@ gates.body:
 
     **Точность.** Роутеры в HF переводят логиты в fp32 перед softmax или sigmoid. Switch делал так намеренно («избирательная точность», selective precision): вход роутера переводится в fp32, а тензоры рассылки возвращаются в bf16 до all-to-all, поэтому в fp32 ничего большого не пересылается. Рецепт FP8 в DeepSeek-V3 тоже держит модули гейтинга MoE в повышенной точности (см. [новые оптимизаторы и FP8](../../core/new-optimizers-fp8/#keep)).
 
-    **Шум на обучении.** Некоторые роутеры добавляют шум только на обучении. Shazeer et al. (2017) добавляли к логитам обучаемый гауссов шум перед top-k. В коде Mixtral в HF есть необязательный `router_jitter_noise`: он умножает вход на случайный множитель около 1. На инференсе и то и другое выключено.
+    **Шум на обучении.** Некоторые роутеры добавляют шум как помощь при обучении. Shazeer et al. (2017) добавляли к логитам перед top-k гауссов шум с обучаемым масштабом; этот шум ещё и помогает балансировать нагрузку. В коде Mixtral в HF есть необязательный `router_jitter_noise` (по умолчанию 0): он умножает вход на случайный множитель около 1, и только в режиме обучения.
 
 # ---------- counting ----------
 h.count: { en: "Counting parameters: why 8x7B is 46.7B", ru: "Считаем параметры: почему 8x7B — это 46,7B" }
@@ -261,7 +261,7 @@ code.body:
     - The gates $w$ multiply the expert outputs. This is the only path for the router's gradient from the main loss.
     - `f` is built from `topk` indices, so it has no gradient. The aux loss trains the router only through `P`.
     - Experts that get no tokens get no gradient in this step. With plain DDP that can raise an error, see the [unused-parameter note](../distributed-training/#dp) on the distributed training page.
-    - **In Hugging Face** `MixtralForCausalLM` adds `router_aux_loss_coef × aux` (0.02 in Mixtral's config) **only if you pass `output_router_logits=True`**. The config sets it to `false`, so a fine-tuning script that forgets it trains with no balancing at all. HF's version divides the counts by the number of tokens, not by tokens × $k$, so its value at uniform routing is $k$, not 1.
+    - **In Hugging Face** `MixtralForCausalLM` adds `router_aux_loss_coef × aux` (0.02 in Mixtral's config) to the loss **only if `output_router_logits` is true** (passed to the call or set in the config). The released config sets it to `false`, so a fine-tuning script that forgets it trains with no balancing at all. HF's version divides the counts by the number of tokens, not by tokens × $k$, so its value at uniform routing is $k$, not 1.
   ru: |
     Слой MoE с top-k и экспертами со SwiGLU на PyTorch, плюс вспомогательный лосс Switch. Настоящие ядра группируют токены по экспертам и делают одно пакетное умножение матриц (*grouped GEMM*) вместо цикла на Python, но математика та же.
 
@@ -307,7 +307,7 @@ code.body:
     - Гейты $w$ умножают выходы экспертов. Это единственный путь градиента от основного loss к роутеру.
     - `f` собран из индексов `topk`, поэтому градиента у него нет. Aux loss учит роутер только через `P`.
     - Эксперты без токенов на этом шаге не получают градиента. С обычным DDP это может вызвать ошибку, см. [заметку про неиспользуемые параметры](../distributed-training/#dp) на странице про распределённое обучение.
-    - **В Hugging Face** `MixtralForCausalLM` добавляет `router_aux_loss_coef × aux` (0,02 в конфиге Mixtral) **только если передать `output_router_logits=True`**. В конфиге стоит `false`, поэтому скрипт fine-tuning, который про это забыл, обучает вообще без балансировки. Версия HF делит счётчики на число токенов, а не на токены × $k$, поэтому при равномерной маршрутизации её значение равно $k$, а не 1.
+    - **В Hugging Face** `MixtralForCausalLM` добавляет к loss `router_aux_loss_coef × aux` (0,02 в конфиге Mixtral) **только если `output_router_logits` равен true** (передан в вызов или задан в конфиге). В выложенном конфиге стоит `false`, поэтому скрипт fine-tuning, который про это забыл, обучает вообще без балансировки. Версия HF делит счётчики на число токенов, а не на токены × $k$, поэтому при равномерной маршрутизации её значение равно $k$, а не 1.
 
 # ---------- variants ----------
 h.variants: { en: "Routing variants, from 2017 to DeepSeek-V3", ru: "Варианты маршрутизации: от 2017 года до DeepSeek-V3" }
@@ -393,7 +393,7 @@ balance.body:
     - Tokens beyond the capacity are **dropped**: that expert skips them, and they pass to the next layer only through the residual connection.
     - **CF = 1.0 is exactly enough only if routing is perfectly even.** Any imbalance drops tokens. Example: 8 tokens, 4 experts, top-1, CF = 1 → capacity 2. Loads of 3, 1, 1, 3 drop 2 tokens.
     - A larger CF drops fewer tokens but reserves more slots. Empty slots are padding: wasted compute, memory and communication. Switch reported that it did best, compared with other MoEs, at low CFs (1.0–1.25), where memory is tight; ST-MoE recommends top-2 with CF 1.25 for training and allows a larger CF at evaluation.
-    - Drops are decided in token order, so tokens late in the batch are the ones dropped. ST-MoE notes the order matters: dropping in another order could leak information about later tokens.
+    - In Switch and ST-MoE, drops are decided in token order (left to right), so the later tokens are the ones dropped. ST-MoE notes the order matters: dropping in another order could leak information about later tokens. Frameworks differ: Megatron-Core by default drops the assignments with the lowest router probability (`moe_token_drop_policy="probs"`; `"position"` drops by order).
 
     **Dropless MoE.** MegaBlocks (Gale et al., 2022) writes the expert computation as block-sparse matrix products, so each expert takes however many tokens it gets. No drops, no padding. The paper reports up to 40% faster training than MoEs in the Tutel library and 2.4× over dense models in Megatron-LM, in its setups. Many modern stacks are dropless; DeepSeek-V3 drops nothing.
   ru: |
@@ -425,7 +425,7 @@ balance.body:
     - Токены сверх ёмкости **выбрасываются (dropped)**: этот эксперт их пропускает, и они идут в следующий слой только через residual-соединение.
     - **CF = 1,0 хватает ровно только при идеально ровной маршрутизации.** Любой перекос выбрасывает токены. Пример: 8 токенов, 4 эксперта, top-1, CF = 1 → ёмкость 2. Нагрузка 3, 1, 1, 3 выбрасывает 2 токена.
     - Больший CF выбрасывает меньше токенов, но резервирует больше слотов. Пустые слоты — это заполнение (padding): зря потраченные вычисления, память и коммуникация. Switch сообщает, что по сравнению с другими MoE лучше всего показывал себя при низких CF (1,0–1,25), когда памяти мало; ST-MoE рекомендует top-2 с CF 1,25 на обучении и допускает больший CF на оценке.
-    - Какие токены выбросить, решается по порядку токенов, поэтому выбрасываются поздние в batch. ST-MoE отмечает, что порядок важен: выбрасывание в другом порядке могло бы выдать информацию о более поздних токенах.
+    - В Switch и ST-MoE какие токены выбросить, решается по порядку токенов (слева направо), поэтому выбрасываются более поздние. ST-MoE отмечает, что порядок важен: выбрасывание в другом порядке могло бы выдать информацию о более поздних токенах. Фреймворки делают по-разному: Megatron-Core по умолчанию выбрасывает назначения с наименьшей вероятностью роутера (`moe_token_drop_policy="probs"`; `"position"` выбрасывает по порядку).
 
     **MoE без выбрасывания (dropless).** MegaBlocks (Gale et al., 2022) записывает вычисления экспертов как блочно-разреженные (block-sparse) умножения матриц, поэтому каждый эксперт берёт столько токенов, сколько получил. Ни выбрасывания, ни заполнения. Статья сообщает до 40% ускорения обучения относительно MoE в библиотеке Tutel и 2,4× относительно плотных моделей в Megatron-LM, в своих постановках. Многие современные стеки — dropless; DeepSeek-V3 ничего не выбрасывает.
 
@@ -508,7 +508,7 @@ stable.body:
     **Fine-tuning an MoE (ST-MoE findings).**
 
     - **Sparse models overfit more on small tasks.** On SuperGLUE's CB task (250 training examples) the sparse model reached 100% train accuracy faster but did worse on validation than the dense one. On ReCoRD (over 100,000 examples) it did several points better.
-    - **What to update.** Updating only the non-MoE parameters worked about as well as updating everything. Updating only the MoE parameters (about 80% of all weights in their model) hurt a lot. Freezing the experts saves memory and is a reasonable default.
+    - **What to update.** Updating only the non-MoE parameters worked about as well as updating everything. Updating only the MoE parameters (about 80% of all weights in their model) hurt a lot. The paper notes that updating only the non-MoE parameters (experts frozen) is an effective way to speed up fine-tuning and save memory.
     - **Hyperparameters differ.** Sparse models did better with smaller batches and a higher learning rate; dense models were nearly the opposite. Reusing the dense model's settings can hide the MoE's advantage.
     - **Dropped tokens hurt little.** Fine-tuning quality barely changed with 10–15% of tokens dropped.
     - **Expert dropout.** Switch got better fine-tuning with dropout 0.1 in the other layers and 0.4 inside the experts. ST-MoE saw only modest gains from it at its scale.
@@ -532,7 +532,7 @@ stable.body:
     **Fine-tuning MoE (выводы ST-MoE).**
 
     - **Разреженные модели сильнее переобучаются на маленьких задачах.** На задаче CB из SuperGLUE (250 обучающих примеров) разреженная модель быстрее дошла до 100% точности на train, но на валидации была хуже плотной. На ReCoRD (больше 100 000 примеров) — на несколько пунктов лучше.
-    - **Что обновлять.** Обновлять только параметры вне MoE — примерно так же хорошо, как обновлять всё. Обновлять только параметры MoE (около 80% всех весов их модели) — сильно хуже. Заморозить экспертов экономит память и разумно по умолчанию.
+    - **Что обновлять.** Обновлять только параметры вне MoE — примерно так же хорошо, как обновлять всё. Обновлять только параметры MoE (около 80% всех весов их модели) — сильно хуже. Статья отмечает, что обновлять только параметры вне MoE (эксперты заморожены) — хороший способ ускорить fine-tuning и сэкономить память.
     - **Гиперпараметры отличаются.** Разреженным моделям лучше подходили маленькие batch и больший learning rate; плотным — почти наоборот. Если взять настройки плотной модели, преимущество MoE может пропасть.
     - **Выброшенные токены почти не вредят.** Качество fine-tuning почти не менялось при 10–15% выброшенных токенов.
     - **Dropout внутри экспертов.** Switch получил лучший fine-tuning с dropout 0,1 в остальных слоях и 0,4 внутри экспертов. ST-MoE на своём масштабе увидел от этого лишь умеренную пользу.
@@ -622,7 +622,7 @@ compare.body:
     **Two fair comparisons.**
 
     - **Same active parameters (same FLOPs per token):** MoE is usually **better quality**, because it has more total parameters to store knowledge. It costs more memory and more communication.
-    - **Same total parameters (same memory):** a dense model is usually **better**, because every token uses all its weights. Mixtral's paper compares it (46.7B total, 12.9B active) with Llama 2 70B and reports that it matches or beats it: the win is per FLOP, not per byte of memory.
+    - **Same total parameters (same memory):** a dense model is usually **better**, because every token uses all its weights, but it costs far more FLOPs per token. This is a tendency, not a law: Mixtral's paper (46.7B total, 12.9B active) reports that it matches or beats Llama 2 70B on almost all the benchmarks it shows, with about 5× fewer active parameters. Training data and recipe differ too, so cross-model comparisons like this are not controlled experiments.
 
     **What the Switch speed-ups measured.** All in pre-training on C4, with T5 encoder-decoder baselines:
 
@@ -646,7 +646,7 @@ compare.body:
     **Два честных сравнения.**
 
     - **Одинаковые активные параметры (одинаковые FLOPs на токен):** MoE обычно **лучше по качеству**, потому что у неё больше всех параметров для хранения знаний. Цена — больше памяти и больше коммуникации.
-    - **Одинаковое общее число параметров (одинаковая память):** плотная модель обычно **лучше**, потому что каждый токен использует все её веса. Статья про Mixtral сравнивает его (46,7B всего, 12,9B активных) с Llama 2 70B и сообщает, что он не хуже или лучше: выигрыш — на FLOP, а не на байт памяти.
+    - **Одинаковое общее число параметров (одинаковая память):** плотная модель обычно **лучше**, потому что каждый токен использует все её веса, но FLOPs на токен у неё намного больше. Это тенденция, а не закон: статья про Mixtral (46,7B всего, 12,9B активных) сообщает, что он не хуже или лучше Llama 2 70B почти на всех приведённых бенчмарках, при примерно в 5 раз меньшем числе активных параметров. Данные и рецепт обучения тоже разные, так что такие сравнения разных моделей — не контролируемые эксперименты.
 
     **Что измеряли ускорения Switch.** Всё на претрейне на C4, с базовыми моделями T5 (энкодер-декодер):
 
@@ -691,7 +691,7 @@ choose.body:
     **Load imbalance in serving.** Training balances over big batches; serving traffic is smaller and skewed (one customer sends only code, another only one language). Plan for:
 
     - **Measure expert load per layer in production**, and keep the history.
-    - **Replicate hot experts** and re-place experts periodically from recent load. DeepSeek's **EPLB** packs expert groups to nodes, then replicates and packs experts to GPUs (hierarchical policy, for prefill); a global policy handles larger decode deployments.
+    - **Replicate hot experts** and re-place experts periodically from recent load. DeepSeek's **EPLB** has two policies. The hierarchical one packs expert groups to nodes, then replicates experts and packs them to GPUs; it applies when the node count divides the number of groups and is suggested for prefill with a smaller EP size. The global one replicates experts ignoring groups and is suggested for decode with a larger EP size.
     - **Separate prefill and decode**, with different EP sizes: DeepSeek-V3 used a 32-GPU unit (EP32) for prefill and a 320-GPU unit (EP320) for decode.
 
     **Sparse upcycling** (Komatsuzaki et al., 2022). Start an MoE from a dense checkpoint: copy each dense MLP into every expert of that layer, add a randomly initialised router, keep attention, norms and embeddings, and continue training. In the paper, upcycled T5 and ViT models beat their dense versions on SuperGLUE and ImageNet using about 50% of the original dense pre-training cost. They also beat sparse models trained from scratch on 100% of the original dense budget; the from-scratch MoE needed about 120% to catch up, and the paper suggests that with a much larger budget training from scratch may be preferable. Use it when you already own a good dense model and have a limited extra budget.
@@ -717,7 +717,7 @@ choose.body:
     **Дисбаланс нагрузки на сервинге.** Обучение балансирует по большим batch; трафик на сервинге меньше и перекошен (один клиент шлёт только код, другой — только один язык). Заложите:
 
     - **Измеряйте нагрузку экспертов по слоям в продакшене** и храните историю.
-    - **Копируйте горячих экспертов** и периодически переразмещайте экспертов по свежей нагрузке. **EPLB** от DeepSeek раскладывает группы экспертов по узлам, затем копирует и раскладывает экспертов по GPU (иерархическая политика, для prefill); глобальная политика — для больших развёртываний decode.
+    - **Копируйте горячих экспертов** и периодически переразмещайте экспертов по свежей нагрузке. У **EPLB** от DeepSeek две политики. Иерархическая раскладывает группы экспертов по узлам, затем копирует экспертов и раскладывает их по GPU; она применяется, когда число узлов делит число групп, и предлагается для prefill с меньшим размером EP. Глобальная копирует экспертов без учёта групп и предлагается для decode с большим размером EP.
     - **Разделите prefill и decode** с разными размерами EP: у DeepSeek-V3 блок на 32 GPU (EP32) для prefill и на 320 GPU (EP320) для decode.
 
     **Sparse upcycling** (Komatsuzaki et al., 2022). MoE стартует с плотного checkpoint: каждый плотный MLP копируется во всех экспертов этого слоя, добавляется роутер со случайной инициализацией, attention, нормализации и эмбеддинги сохраняются, и обучение продолжается. В статье «переделанные» (upcycled) модели T5 и ViT обошли свои плотные версии на SuperGLUE и ImageNet, потратив около 50% исходной стоимости плотного претрейна. Они также обошли разреженные модели, обученные с нуля на 100% исходного плотного бюджета; MoE с нуля понадобилось около 120%, чтобы догнать, и статья предполагает, что при намного большем бюджете обучать с нуля может быть выгоднее. Это вариант, когда у вас уже есть хорошая плотная модель и ограниченный дополнительный бюджет.
