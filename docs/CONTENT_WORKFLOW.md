@@ -68,8 +68,8 @@ This is the required process for every new topic (concept page, system-design ca
 | 4a | training-eval | core/46 | senior | teval- | training-signals-numpy | done (fact-checked and published 2026-12-30) |
 | 5 | debugging-training | core/45 | senior | dbg- | train-debug-numpy | done (fact-checked and published 2026-12-30) |
 | 6 | distributed-training | llm/70 | senior | dist- | parallelism-numpy | done (fact-checked and published 2026-12-30) |
-| 7 | agents | llm/90 | senior | agent- | (optional) | queued |
-| 8 | moe | llm/55 | senior | moe- | moe-router-numpy | queued |
+| 7 | agents | llm/90 | senior | agent- | (optional) | writing in the other session (2026-12-30) |
+| 8 | moe | llm/55 | senior | moe- | moe-router-numpy | writing (started 2026-12-30, this machine) |
 | 9 | vector-search | llm/80 | mid | vs- | ann-numpy | queued |
 | 10 | cnn-architectures | cv/15 | mid | cnn- | (optional) | queued |
 | 11 | segmentation | cv/35 | mid | seg- | (optional) | queued |
