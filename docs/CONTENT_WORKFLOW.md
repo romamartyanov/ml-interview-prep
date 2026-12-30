@@ -47,6 +47,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 2026-12-30 | loss-functions | done: 0 errors + 2 imprecisions (½ factor on the MSE gradient, "no longer calibrated" too absolute) fixed; paper claims checked from memory, numbers recomputed |
 | 2026-12-30 | sourced re-check: loss-functions + tokenization | done: 1 error (BERT keeps "playing" whole; example now tokenization → token ##ization) + 16 imprecisions/incomplete answers fixed (focal α_t and prior init, InfoNCE denominator, SentencePiece NFKC + UNK in BERT/T5, strawberry split, glitch-token detection, calibration notes), all with source URLs |
 | 2026-12-30 | contrastive-clip | done (sourced): 1 error (all-gather must carry gradients when each GPU computes only its rows) + 15 imprecisions/incomplete answers fixed (released models sit at the 1/τ=100 cap, SigLIP wins below ~16k batch, cosine ranges qualified, WiSE-FT, false-negative mitigations) |
+| 2026-12-30 | object-detection | done (sourced): 3 errors (playground step 5 contradicted its own logic; RF-DETR licence split; ru ≠ en in det-task) + 8 imprecisions (AGPL network clause, ONNX vs TensorRT NMS outputs, RT-DETR exports deformable attention via grid_sample, SimOTA candidate region, mosaic origin, tiling overlap condition, INT8 and open-vocabulary practice claims softened) |
 
 ## Resume here
 
@@ -54,7 +55,7 @@ This is the required process for every new topic (concept page, system-design ca
 
 | # | slug | track/order | level | q prefix | drill | status |
 |---|---|---|---|---|---|---|
-| 1 | object-detection | cv/25 | mid | det- | anchors-numpy | merged locally; sourced fact-check running (`review/factcheck-object-detection`); not published |
+| 1 | object-detection | cv/25 | mid | det- | anchors-numpy | done (fact-checked and published 2026-12-30) |
 | 2 | classic-ml | core/5 | mid | cml- | linreg-logreg-numpy | writing (`concept/classic-ml`) |
 | 3 | gradient-boosting | core/6 | mid | gb- | gbdt-numpy | queued |
 | 4 | llm-evaluation | llm/85 | senior | eval- | eval-metrics-numpy | queued (includes RAG evaluation) |
