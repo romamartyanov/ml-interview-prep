@@ -77,7 +77,7 @@ see.body:
     1. Start with **healthy**. Note where the loss starts, and how fast it flattens.
     2. **Labels shuffled:** the loss falls a little and then hovers around the class-frequency line. The model learned "class 0 is common" and nothing about the input.
     3. **Softmax before CE:** the loss at step 0 looks perfect, but the curve gets stuck well above the healthy one. A check at step 0 alone would miss this bug.
-    4. **No zero_grad() and LR too high:** both blow up, but differently. Without `zero_grad()` the step size grows every step; with a high LR it is large from the start.
+    4. **No zero_grad() and LR too high:** both go wrong, but differently. Without `zero_grad()` the step size grows every step and the loss explodes; with a high LR the steps are large from the start and the loss jumps up and down.
     5. **log(0) → NaN:** the run is identical to the healthy one until a single corrupted record arrives.
     6. Switch to **Quiz** and diagnose curves without the label.
   ru: |
@@ -88,7 +88,7 @@ see.body:
     1. Начните со **здорового** прогона. Посмотрите, откуда начинается loss и как быстро выходит на плато.
     2. **Метки перемешаны:** loss немного падает и потом держится около линии частот классов. Модель выучила «класс 0 частый» и ничего о входе.
     3. **Softmax перед CE:** loss на шаге 0 выглядит идеально, но кривая застревает заметно выше здоровой. Одна проверка на шаге 0 этот баг пропустит.
-    4. **Нет zero_grad() и слишком большой LR:** оба взрываются, но по-разному. Без `zero_grad()` шаг растёт с каждой итерацией; с большим LR он большой с самого начала.
+    4. **Нет zero_grad() и слишком большой LR:** оба ломаются, но по-разному. Без `zero_grad()` шаг растёт с каждой итерацией, и loss взрывается; с большим LR шаги большие с самого начала, и loss скачет вверх-вниз.
     5. **log(0) → NaN:** прогон совпадает со здоровым, пока не приходит одна испорченная запись.
     6. Переключитесь в **Квиз** и ставьте диагноз кривым без подписи.
 
@@ -119,7 +119,7 @@ method.body:
     H = -\sum_k p_k \ln p_k
     $$
 
-    Example: a binary task with 1% positives. $H = -(0.01 \ln 0.01 + 0.99 \ln 0.99) \approx 0.046 + 0.010 = 0.056$. A model with loss 0.06 has learned almost nothing, although 0.06 "looks small". You can also start the model at that level: set the output bias to the log of the class frequencies. RetinaNet does this for rare objects: bias $= -\ln\big((1 - \pi)/\pi\big)$ with $\pi = 0.01$, so $-\ln 99 \approx -4.6$.
+    Example: a binary task with 1% positives. $H = -(0.01 \ln 0.01 + 0.99 \ln 0.99) \approx 0.046 + 0.010 = 0.056$. A model with loss 0.06 has learned almost nothing, although 0.06 "looks small". You can also start the model at that level: for a softmax output, set the output bias to the log of the class frequencies, $b_k = \ln p_k$; for a sigmoid output, set it to the log-odds of the positive rate. RetinaNet does this for rare objects: bias $= -\ln\big((1 - \pi)/\pi\big)$ with $\pi = 0.01$, so $-\ln 99 \approx -4.6$.
 
     **2. Look at the data after the pipeline.** Not the files on disk: the tensors that go into the model. Take one batch right before `model(x)` and decode it back: draw the images with their boxes, masks and labels; turn the token ids back into text. Common findings:
 
@@ -136,7 +136,7 @@ method.body:
 
     **4. Start simple and change one thing at a time.** Begin from a known-good config: a published recipe, a reference repo, or your last working run. Fix the seeds (Python, numpy, torch, the DataLoader generator). Add one change, compare with the baseline curve, keep or revert. When you reimplement a model, compare its outputs layer by layer with a reference implementation on the same weights (see [transformer bugs](../../llm/transformer/#bugs)).
 
-    **5. Find the learning rate with a range test.** Train for a few hundred steps while the LR grows exponentially, say from $10^{-7}$ to 10, and plot the loss against the LR. Pick a value somewhat below the point where the loss is lowest and starts to blow up. Leslie Smith described this test in his paper on cyclical learning rates (2015); fastai calls it `lr_find`. Details are in [optimizers](../optimizers/#tuning).
+    **5. Find the learning rate with a range test.** Train for a short run while the LR grows from very small to very large, and plot the loss against the LR. Pick a value well below the point where the loss is lowest and starts to blow up (fastai's "minimum" suggestion is 10× below it). Leslie Smith described this test in his paper on cyclical learning rates (2015), with the LR growing linearly over several epochs. fastai's `lr_find` grows it exponentially, by default from $10^{-7}$ to 10 over 100 steps. Details are in [optimizers](../optimizers/#tuning).
   ru: |
     Эту часть ждут от любого уровня. Большая часть — из статьи Андрея Карпатого «A Recipe for Training Neural Networks» (2019); это до сих пор лучший короткий гайд.
 
@@ -161,7 +161,7 @@ method.body:
     H = -\sum_k p_k \ln p_k
     $$
 
-    Пример: бинарная задача с 1% позитивов. $H = -(0.01 \ln 0.01 + 0.99 \ln 0.99) \approx 0.046 + 0.010 = 0.056$. Модель с loss 0,06 почти ничему не научилась, хотя 0,06 «выглядит маленьким». Модель можно и сразу начать с этого уровня: поставьте bias выходного слоя равным логарифму частот классов. RetinaNet так делает для редких объектов: bias $= -\ln\big((1 - \pi)/\pi\big)$ при $\pi = 0.01$, то есть $-\ln 99 \approx -4.6$.
+    Пример: бинарная задача с 1% позитивов. $H = -(0.01 \ln 0.01 + 0.99 \ln 0.99) \approx 0.046 + 0.010 = 0.056$. Модель с loss 0,06 почти ничему не научилась, хотя 0,06 «выглядит маленьким». Модель можно и сразу начать с этого уровня: для выхода softmax поставьте bias выходного слоя равным логарифму частот классов, $b_k = \ln p_k$; для выхода sigmoid — логарифму шансов (log-odds) доли позитивов. RetinaNet так делает для редких объектов: bias $= -\ln\big((1 - \pi)/\pi\big)$ при $\pi = 0.01$, то есть $-\ln 99 \approx -4.6$.
 
     **2. Посмотрите на данные после пайплайна.** Не на файлы на диске, а на тензоры, которые идут в модель. Возьмите один батч прямо перед `model(x)` и декодируйте обратно: нарисуйте картинки с рамками, масками и метками; превратите id токенов обратно в текст. Что обычно находится:
 
@@ -178,7 +178,7 @@ method.body:
 
     **4. Начинайте с простого и меняйте что-то одно за раз.** Стартуйте с заведомо рабочего конфига: опубликованный рецепт, эталонный репозиторий или ваш последний рабочий прогон. Зафиксируйте seed (Python, numpy, torch, генератор DataLoader). Добавьте одно изменение, сравните с кривой baseline, оставьте или откатите. Когда вы заново реализуете модель, сравнивайте её выходы слой за слоем с эталонной реализацией на тех же весах (см. [баги трансформера](../../llm/transformer/#bugs)).
 
-    **5. Найдите learning rate тестом диапазона (LR range test).** Учите несколько сотен шагов, пока LR растёт экспоненциально, скажем от $10^{-7}$ до 10, и постройте loss против LR. Берите значение заметно ниже точки, где loss минимален и начинает взрываться. Лесли Смит описал этот тест в статье о циклических learning rate (2015); в fastai он называется `lr_find`. Подробности — на странице [оптимизаторов](../optimizers/#tuning).
+    **5. Найдите learning rate тестом диапазона (LR range test).** Сделайте короткий прогон, в котором LR растёт от очень маленького до очень большого, и постройте loss против LR. Берите значение заметно ниже точки, где loss минимален и начинает взрываться (подсказка «minimum» в fastai — в 10 раз ниже неё). Лесли Смит описал этот тест в статье о циклических learning rate (2015), и LR у него рос линейно в течение нескольких эпох. `lr_find` в fastai увеличивает его экспоненциально, по умолчанию от $10^{-7}$ до 10 за 100 шагов. Подробности — на странице [оптимизаторов](../optimizers/#tuning).
 
 # ---------- reading the curves ----------
 h.curves: { en: "Reading loss curves", ru: "Как читать кривые loss" }
@@ -296,7 +296,7 @@ accum.body:
     **Divide by K.** With `reduction="mean"`, each micro-batch loss is already an average. If you call `loss.backward()` K times without dividing, the summed gradient is K times the mean gradient.
 
     - With **SGD** that is the same as a K× larger learning rate.
-    - With **Adam** the update hardly changes, because Adam divides by the gradient's own scale. But gradient clipping at a fixed norm now cuts K× more, and the balance with weight decay shifts. So the bug can hide for a long time.
+    - With **Adam** the update hardly changes, because Adam divides by the gradient's own scale. But gradient clipping at a fixed norm now cuts K× more, and an L2 penalty added to the gradient (`weight_decay` in `torch.optim.Adam`, unlike AdamW's decoupled decay) becomes K× weaker relative to it. So the bug can hide for a long time.
 
     **Per-token means over micro-batches.** For LLMs the loss is a mean over the tokens that are not ignored. Micro-batches have different numbers of such tokens. Then "the mean of the micro-batch means" is not "the mean over all tokens".
 
@@ -316,7 +316,7 @@ accum.body:
     **Делите на K.** При `reduction="mean"` loss каждого micro-batch уже среднее. Если K раз вызвать `loss.backward()` без деления, суммарный градиент будет в K раз больше среднего.
 
     - Для **SGD** это то же самое, что LR в K раз больше.
-    - Для **Adam** обновление почти не меняется, потому что Adam делит на собственный масштаб градиента. Но клиппинг градиента по фиксированной норме теперь режет в K раз сильнее, и сдвигается баланс с weight decay. Поэтому баг может долго прятаться.
+    - Для **Adam** обновление почти не меняется, потому что Adam делит на собственный масштаб градиента. Но клиппинг градиента по фиксированной норме теперь режет в K раз сильнее, а L2-штраф, добавляемый к градиенту (`weight_decay` в `torch.optim.Adam`, в отличие от отделённого decay в AdamW), становится относительно него в K раз слабее. Поэтому баг может долго прятаться.
 
     **Среднее по токенам между micro-batch.** У LLM loss — среднее по токенам, которые не игнорируются. В разных micro-batch таких токенов разное число. Тогда «среднее из средних по micro-batch» не равно «среднему по всем токенам».
 
@@ -427,7 +427,7 @@ health.body:
     - **Gradient norm per layer.** In a healthy network, layers are within a few orders of magnitude of each other. Near-zero norms in the first layers mean vanishing gradients or a cut graph. A norm that jumps by 10× or more often comes just before a loss spike.
     - **Update-to-weight ratio** per layer, $\lVert \Delta w \rVert / \lVert w \rVert$ after a step. A rule of thumb from Stanford's CS231n notes is about $10^{-3}$. Much lower means the layer is barely learning (LR too low for it, or frozen); much higher means it is being thrown around. Watch layers that are far from the rest more than the exact value.
     - **Activation std per layer.** It should stay roughly flat with depth. Shrinking toward 0 means the signal fades; growing by orders of magnitude means it explodes (and in fp16 overflows at 65,504).
-    - **Dead ReLUs.** A unit whose input is $\le 0$ for every sample in the batch outputs 0 and gets zero gradient. If it stays that way over many batches, it never learns again. Log the share of such units per layer. A large LR step that pushes biases very negative is a common cause.
+    - **Dead ReLUs.** A unit whose input is $\le 0$ for every sample in the batch outputs 0 and gets zero gradient. If it stays that way over many batches, it never learns again. Log the share of such units per layer. A common cause is an LR that is too high: one large update can move the weights and bias so that the unit never activates again.
     - **Saturated tanh or sigmoid.** Outputs near ±1 (or 0 and 1 for sigmoid) sit where the slope is about 0, so gradients through them vanish.
 
     The demo below runs one real forward and backward pass through a deep MLP at initialisation. Change the init, the activation, the depth, residual connections and LayerNorm, and see which numbers a dashboard would flag.
@@ -437,7 +437,7 @@ health.body:
     - **Норма градиента по слоям.** В здоровой сети слои отличаются друг от друга не больше чем на несколько порядков. Почти нулевые нормы в первых слоях — затухание градиентов или разорванный граф. Норма, которая прыгает в 10 раз и больше, часто идёт прямо перед всплеском loss.
     - **Отношение обновления к весам** по слоям, $\lVert \Delta w \rVert / \lVert w \rVert$ после шага. Эмпирическое правило из конспектов стэнфордского курса CS231n — около $10^{-3}$. Гораздо меньше — слой почти не учится (LR для него слишком мал или он заморожен); гораздо больше — его швыряет. Смотрите на слои, далёкие от остальных, больше, чем на точное значение.
     - **Std активаций по слоям.** С глубиной она должна оставаться примерно ровной. Уменьшение к 0 — сигнал затухает; рост на порядки — взрывается (а в fp16 переполняется на 65 504).
-    - **Мёртвые ReLU.** Нейрон, у которого вход $\le 0$ на каждом примере батча, выдаёт 0 и получает нулевой градиент. Если так остаётся много батчей подряд, он больше никогда не учится. Логируйте долю таких нейронов в каждом слое. Частая причина — большой шаг LR, который уводит bias сильно в минус.
+    - **Мёртвые ReLU.** Нейрон, у которого вход $\le 0$ на каждом примере батча, выдаёт 0 и получает нулевой градиент. Если так остаётся много батчей подряд, он больше никогда не учится. Логируйте долю таких нейронов в каждом слое. Частая причина — слишком большой LR: одно большое обновление может так сдвинуть веса и bias, что нейрон больше никогда не активируется.
     - **Насыщенный tanh или sigmoid.** Выходы около ±1 (или около 0 и 1 у sigmoid) лежат там, где наклон почти 0, поэтому градиенты через них затухают.
 
     Демо ниже делает один настоящий прямой и обратный проход через глубокий MLP при инициализации. Меняйте инициализацию, активацию, глубину, residual-связи и LayerNorm и смотрите, какие числа подсветил бы дашборд.
@@ -533,10 +533,10 @@ code.body:
     **Checks with numbers** (PyTorch 2.16, CPU):
 
     - `expected_init_loss([5] * 10)` returns 2.3026 ($\ln 10$); `[1, 99]` returns 0.0560; `[55, 25, 12, 8]` returns 1.1319, the class-frequency line in the demo above.
-    - A 20 → 64 → 10 MLP with its last layer scaled by 0.01 starts at a loss of 2.3036 on a random batch of 32. That is $\ln 10$ to three decimals.
+    - A 20 → 64 → 10 MLP with its last layer scaled by 0.01 starts at a loss of 2.302–2.304 on a random batch of 32 (10 seeds): $\ln 10$ to within 0.001.
     - `overfit_one_batch` on the same batch with **random** labels reaches a loss of 0.03 in 300 steps. Overfitting one batch proves the loop can learn; it does not prove the labels are right.
     - `add_nan_hooks` on an input full of Inf raises `non-finite output in 0 (Linear)`: the first layer.
-    - `layer_report` after one AdamW step at LR $10^{-3}$: update ratios of about $4 \cdot 10^{-3}$ to $1.4 \cdot 10^{-2}$. They are above the $10^{-3}$ rule of thumb because this is the first step of a fresh optimiser: Adam's first step moves every weight by about the LR, whatever the size of its gradient.
+    - `layer_report` after one AdamW step at LR $10^{-3}$: update ratios of about $7 \cdot 10^{-3}$ to $2 \cdot 10^{-2}$. They are above the $10^{-3}$ rule of thumb because this is the first step of a fresh optimiser: Adam's first step moves every weight by about the LR, whatever the size of its gradient.
     - `accumulate_step` over three micro-batches with different numbers of valid tokens gives exactly the gradient of one big batch. Dividing each micro-batch mean by 3 instead does not.
   ru: |
     Пять помощников на PyTorch. Каждый запущен на маленькой модели; проверки ниже — их настоящий вывод.
@@ -602,10 +602,10 @@ code.body:
     **Проверки на числах** (PyTorch 2.16, CPU):
 
     - `expected_init_loss([5] * 10)` возвращает 2,3026 ($\ln 10$); `[1, 99]` — 0,0560; `[55, 25, 12, 8]` — 1,1319, линию частот классов из демо выше.
-    - MLP 20 → 64 → 10 с последним слоем, умноженным на 0,01, начинает с loss 2,3036 на случайном батче из 32 примеров. Это $\ln 10$ с точностью до трёх знаков.
+    - MLP 20 → 64 → 10 с последним слоем, умноженным на 0,01, начинает с loss 2,302–2,304 на случайном батче из 32 примеров (10 seed): $\ln 10$ с точностью до 0,001.
     - `overfit_one_batch` на том же батче со **случайными** метками доходит до loss 0,03 за 300 шагов. Переобучение на одном батче доказывает, что цикл умеет учиться; оно не доказывает, что метки правильные.
     - `add_nan_hooks` на входе, полном Inf, падает с `non-finite output in 0 (Linear)`: первый слой.
-    - `layer_report` после одного шага AdamW с LR $10^{-3}$: отношения обновления к весам примерно от $4 \cdot 10^{-3}$ до $1.4 \cdot 10^{-2}$. Они выше эмпирического $10^{-3}$, потому что это первый шаг свежего оптимизатора: первый шаг Adam сдвигает каждый вес примерно на LR, какой бы ни была величина его градиента.
+    - `layer_report` после одного шага AdamW с LR $10^{-3}$: отношения обновления к весам примерно от $7 \cdot 10^{-3}$ до $2 \cdot 10^{-2}$. Они выше эмпирического $10^{-3}$, потому что это первый шаг свежего оптимизатора: первый шаг Adam сдвигает каждый вес примерно на LR, какой бы ни была величина его градиента.
     - `accumulate_step` по трём micro-batch с разным числом валидных токенов даёт ровно градиент одного большого батча. Деление среднего каждого micro-batch на 3 — нет.
 
 # ---------- senior: fine-tuning ----------
@@ -615,7 +615,7 @@ finetune.body:
   en: |
     A fine-tuning run starts from weights that already work. So most fine-tuning bugs show up as "it got worse than the model we started from".
 
-    **The LR destroys the pretrained features.** A learning rate that suits training from scratch is far too high for a pretrained model. The first few hundred steps rewrite the features the model came with, and it ends up worse than a linear probe on frozen features. The signs: the loss jumps up in the first steps instead of falling; general skills drop (see [catastrophic forgetting](../../llm/fine-tuning/#forgetting)). Fixes: a much lower LR with warmup, lower LRs for lower layers ([layer-wise LR decay](../optimizers/#tuning)), or train the new head first and then unfreeze. That last recipe is called LP-FT (Kumar et al., 2022). A random head sends large, noisy gradients into the backbone at the start, and training the head first avoids that.
+    **The LR destroys the pretrained features.** A learning rate that suits training from scratch is far too high for a pretrained model. The first few hundred steps rewrite the features the model came with, and it ends up worse than a linear probe on frozen features. The signs: the loss jumps up in the first steps instead of falling; general skills drop (see [catastrophic forgetting](../../llm/fine-tuning/#forgetting)). Fixes: a much lower LR with warmup, lower LRs for lower layers ([layer-wise LR decay](../optimizers/#tuning)), or train the new head first and then unfreeze. That last recipe is called LP-FT (Kumar et al., 2022). Their explanation: with a random head, the backbone changes while the head is still being learned, and that distorts the pretrained features (in their experiments it hurt out-of-distribution accuracy most). Training the head first avoids that.
 
     **BatchNorm in fine-tuning.** With small batches (detection and segmentation often run 2–8 images per GPU), the batch statistics are noisy. And setting `requires_grad=False` does not freeze BatchNorm: in train mode its running statistics still update. Either keep BatchNorm in eval mode (torchvision's `FrozenBatchNorm2d` is common for detection backbones) or use SyncBatchNorm or GroupNorm. The details are in [BatchNorm bugs](../normalization/#bugs).
 
@@ -635,7 +635,7 @@ finetune.body:
   ru: |
     Fine-tuning стартует с весов, которые уже работают. Поэтому большинство его багов выглядит как «стало хуже модели, с которой начинали».
 
-    **LR разрушает признаки предобученной модели.** Learning rate, который подходит для обучения с нуля, для предобученной модели слишком велик. Первые несколько сотен шагов переписывают признаки, с которыми пришла модель, и в итоге она хуже линейного классификатора на замороженных признаках (linear probe). Признаки: loss в первые шаги прыгает вверх, а не падает; общие навыки падают (см. [катастрофическое забывание](../../llm/fine-tuning/#forgetting)). Что делать: LR намного меньше и с warmup, меньший LR для нижних слоёв ([layer-wise LR decay](../optimizers/#tuning)) или сначала обучить новую голову, а потом разморозить остальное. Последний рецепт называется LP-FT (Kumar et al., 2022). Случайная голова в начале посылает в backbone большие шумные градиенты, а обучение головы сначала этого избегает.
+    **LR разрушает признаки предобученной модели.** Learning rate, который подходит для обучения с нуля, для предобученной модели слишком велик. Первые несколько сотен шагов переписывают признаки, с которыми пришла модель, и в итоге она хуже линейного классификатора на замороженных признаках (linear probe). Признаки: loss в первые шаги прыгает вверх, а не падает; общие навыки падают (см. [катастрофическое забывание](../../llm/fine-tuning/#forgetting)). Что делать: LR намного меньше и с warmup, меньший LR для нижних слоёв ([layer-wise LR decay](../optimizers/#tuning)) или сначала обучить новую голову, а потом разморозить остальное. Последний рецепт называется LP-FT (Kumar et al., 2022). Их объяснение: со случайной головой backbone меняется, пока голова ещё учится, и это искажает признаки предобученной модели (в их экспериментах сильнее всего страдала точность вне распределения обучения, OOD). Обучение головы сначала этого избегает.
 
     **BatchNorm при fine-tuning.** С маленькими батчами (в детекции и сегментации часто 2–8 картинок на GPU) статистики батча шумные. И `requires_grad=False` не замораживает BatchNorm: в режиме train его running-статистики всё равно обновляются. Либо держите BatchNorm в режиме eval (для backbone в детекции часто берут `FrozenBatchNorm2d` из torchvision), либо используйте SyncBatchNorm или GroupNorm. Подробности — в [багах BatchNorm](../normalization/#bugs).
 
@@ -713,7 +713,7 @@ bisect.body:
 
     **Make the comparison cheap: a reference curve.** Store the loss of the first N steps (say 200) of a known-good run, with its seed. A new run is compared against it in minutes, not days:
 
-    - **Step 0** is a single forward pass on the same weights and the same batch. On the same hardware and software it should match to about 5–6 significant digits. If it does not, the model, the init, the data or the loss changed. That narrows it down a lot.
+    - **Step 0** is a single forward pass on the same weights and the same batch. On the same hardware and software it should match to about 5–6 significant digits or better (a rule of thumb; often it matches bit for bit). If it does not, the model, the init, the data or the loss changed. That narrows it down a lot.
     - **The first 100–200 steps** should match closely too, if you run with deterministic settings on the same machine type. On other GPU types or library versions, tiny rounding differences grow step by step. Then compare against a band from 3–5 seeds of the reference, not a single curve.
 
     **Bisect with short runs.** `git bisect` with a script that trains for those N steps and says "good" if the curve stays inside the band. Ten commits need about 4 short runs, a thousand commits about 10 ($\log_2 1000 \approx 10$). If the difference only shows after a long time, bisect on a smaller model or with a shorter LR schedule first, then confirm at full scale.
@@ -727,7 +727,7 @@ bisect.body:
 
     **Сделайте сравнение дешёвым: эталонная кривая.** Сохраните loss первых N шагов (скажем, 200) заведомо рабочего прогона вместе с его seed. Новый прогон сравнивается с ней за минуты, а не за дни:
 
-    - **Шаг 0** — это один прямой проход на тех же весах и том же батче. На том же железе и софте он должен совпадать примерно до 5–6 значащих цифр. Если нет, изменилась модель, инициализация, данные или loss. Это сильно сужает поиск.
+    - **Шаг 0** — это один прямой проход на тех же весах и том же батче. На том же железе и софте он должен совпадать примерно до 5–6 значащих цифр или точнее (эмпирическое правило; часто совпадает до бита). Если нет, изменилась модель, инициализация, данные или loss. Это сильно сужает поиск.
     - **Первые 100–200 шагов** тоже должны совпадать почти точно, если запускать с детерминированными настройками на машине того же типа. На других GPU или версиях библиотек крошечные различия округления растут шаг за шагом. Тогда сравнивайте с полосой по 3–5 seed эталона, а не с одной кривой.
 
     **Бисекция на коротких прогонах.** `git bisect` со скриптом, который учит эти N шагов и говорит «good», если кривая осталась внутри полосы. Десять коммитов требуют около 4 коротких прогонов, тысяча коммитов — около 10 ($\log_2 1000 \approx 10$). Если разница проявляется только через долгое время, сначала ищите на модели поменьше или с укороченным расписанием LR, а потом подтвердите на полном масштабе.
