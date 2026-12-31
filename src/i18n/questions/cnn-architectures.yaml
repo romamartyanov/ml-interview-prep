@@ -397,7 +397,7 @@ cnn-transfer.answer:
 
     **My default for this case (3,000 images):**
 
-    1. Train the head for a few epochs with the backbone frozen. A random head on an unfrozen backbone sends large, noisy gradients into it and damages the features. This two-step method is known as LP-FT (linear probe, then fine-tune).
+    1. Train the head for a few epochs with the backbone frozen. With a random head, the first updates change (distort) the pretrained features while the head is still wrong. Kumar et al. (2022) showed that this mostly hurts accuracy out of distribution, and that the two-step method, LP-FT (linear probe, then fine-tune), beats both steps alone.
     2. Unfreeze everything. Give the backbone an LR about 10× lower than the head, for example $10^{-4}$ vs $10^{-3}$ with AdamW. Use cosine decay, weight decay, augmentation and early stopping on validation.
     3. Compare with the linear probe. If full fine-tuning doesn't clearly beat it, the data is too small for it.
 
@@ -427,7 +427,7 @@ cnn-transfer.answer:
 
     **Мой вариант по умолчанию для этого случая (3000 картинок):**
 
-    1. Несколько эпох учить голову с замороженным backbone. Случайная голова на размороженном backbone шлёт в него большие шумные градиенты и портит признаки. Такой двухшаговый метод называют LP-FT (сначала linear probe, потом fine-tuning).
+    1. Несколько эпох учить голову с замороженным backbone. Со случайной головой первые обновления меняют (искажают) предобученные признаки, пока голова ещё ошибается. Kumar et al. (2022) показали, что это вредит прежде всего точности вне распределения обучения (out of distribution), а двухшаговый метод LP-FT (сначала linear probe, потом fine-tuning) лучше каждого шага по отдельности.
     2. Разморозить всё. Backbone получает LR примерно в 10 раз меньше, чем голова, например $10^{-4}$ против $10^{-3}$ с AdamW. Косинусное затухание LR, weight decay, аугментации и ранняя остановка по валидации.
     3. Сравнить с linear probe. Если полное дообучение не выигрывает заметно, данных для него мало.
 
@@ -477,7 +477,7 @@ cnn-inverted-residual.answer:
 
     At 56×56 the wide tensor has $144 \cdot 3{,}136 = 451{,}584$ values, 6× the narrow one ($75{,}264$). Training memory and memory traffic come mostly from these wide tensors. This is one reason such blocks are slower on GPUs than their FLOPs suggest (the convolution page covers that).
 
-    **Why the projection is linear.** The narrow output is a compressed code of the features. ReLU sets every negative coordinate to zero. In a wide space that is fine: the information is spread over many channels, and enough of it survives. In a narrow space a ReLU can wipe out whole directions, and the next block cannot get them back. The paper's argument is that information passes through the narrow layer intact only if that layer stays linear. Its ablation shows a clear accuracy drop with a non-linearity in the bottleneck.
+    **Why the projection is linear.** The narrow output is a compressed code of the features. ReLU sets every negative coordinate to zero. In a wide space that is fine: the information is spread over many channels, and enough of it survives. In a narrow space a ReLU can wipe out whole directions, and the next block cannot get them back. The paper argues that a non-linearity destroys information in a low-dimensional space, so the narrow layers should stay linear. Its ablation (ReLU6 vs linear in the bottleneck) shows lower accuracy with the non-linearity.
 
     **The bug.** Someone writes a generic `ConvBNAct` helper and uses it for all three convs, so the projection gets a ReLU6. Nothing crashes. The model trains and looks normal, just somewhat worse. The parameter count is the same, because ReLU has no weights. So only reading the code (look for an activation after the last BN of each block) or comparing accuracy with a reference implementation will show it.
 
@@ -503,7 +503,7 @@ cnn-inverted-residual.answer:
 
     При 56×56 в широком тензоре $144 \cdot 3{,}136 = 451{,}584$ значения, в 6 раз больше, чем в узком ($75{,}264$). Память на обучении и трафик памяти дают в основном эти широкие тензоры. Это одна из причин, почему такие блоки на GPU медленнее, чем обещают их FLOPs (это разобрано на странице про свёртку).
 
-    **Почему проекция линейная.** Узкий выход — это сжатый код признаков. ReLU обнуляет каждую отрицательную координату. В широком пространстве это не страшно: информация размазана по многим каналам, и достаточно её выживает. В узком пространстве ReLU может стереть целые направления, и следующий блок их уже не восстановит. Аргумент статьи: информация проходит через узкий слой без потерь, только если он остаётся линейным. Абляция в статье показывает заметное падение точности с нелинейностью в bottleneck.
+    **Почему проекция линейная.** Узкий выход — это сжатый код признаков. ReLU обнуляет каждую отрицательную координату. В широком пространстве это не страшно: информация размазана по многим каналам, и достаточно её выживает. В узком пространстве ReLU может стереть целые направления, и следующий блок их уже не восстановит. Статья утверждает, что нелинейность уничтожает информацию в пространстве малой размерности, поэтому узкие слои должны оставаться линейными. Абляция в статье (ReLU6 против линейного bottleneck) показывает более низкую точность с нелинейностью.
 
     **Баг.** Кто-то пишет общий помощник `ConvBNAct` и использует его для всех трёх свёрток, так что проекция получает ReLU6. Ничего не падает. Модель учится и выглядит нормально, просто несколько хуже. Число параметров то же самое: у ReLU нет весов. Поэтому заметить это можно только по коду (ищите активацию после последнего BN в каждом блоке) или по сравнению точности с эталонной реализацией.
 
@@ -518,13 +518,13 @@ cnn-compound-scaling.key_points:
     - "Rule: d = α^φ, w = β^φ, r = γ^φ; FLOPs grow with d · w² · r², so each step of φ multiplies FLOPs by α·β²·γ² = 1.2 · 1.21 · 1.3225 ≈ 1.92 ≈ 2"
     - "φ = 3: d = 1.728, w = 1.331, r ≈ 1.521; FLOPs × 1.92³ ≈ 7.08; parameters grow with d · w² ≈ 3.06× and do not depend on resolution"
     - "From B0 (224 px, 0.39B FLOPs, 5.3M params): ≈341 px, ≈2.8B FLOPs, ≈16M params by the formula"
-    - "Released models use rounded, hand-picked values (B3 runs at 300 px, not 341); φ ≈ 7 gives ≈596 px, close to B7's 600"
+    - "The released B1–B7 use their own rounded multipliers, not exactly φ = 1…7 (B3: depth ×1.4, width ×1.2, 300 px; the formula at φ = 3 gives 1.73, 1.33, 341 px); φ ≈ 7 gives ≈596 px, close to B7's 600"
     - "Why scale all three: one dimension alone saturates; bigger inputs need more depth and width. Caveats: FLOPs ≠ latency, activation memory grows with r²"
   ru:
     - "Правило: d = α^φ, w = β^φ, r = γ^φ; FLOPs растут как d · w² · r², поэтому каждый шаг φ умножает FLOPs на α·β²·γ² = 1.2 · 1.21 · 1.3225 ≈ 1.92 ≈ 2"
     - "φ = 3: d = 1.728, w = 1.331, r ≈ 1.521; FLOPs × 1.92³ ≈ 7.08; параметры растут как d · w² ≈ 3.06× и от разрешения не зависят"
     - "От B0 (224 px, 0.39 млрд FLOPs, 5.3 млн параметров): по формуле ≈341 px, ≈2.8 млрд FLOPs, ≈16 млн параметров"
-    - "Выпущенные модели используют округлённые, подобранные вручную значения (B3 работает на 300 px, а не 341); φ ≈ 7 даёт ≈596 px, близко к 600 у B7"
+    - "Выпущенные B1–B7 используют свои округлённые множители, а не ровно φ = 1…7 (B3: глубина ×1.4, ширина ×1.2, 300 px; формула при φ = 3 даёт 1.73, 1.33, 341 px); φ ≈ 7 даёт ≈596 px, близко к 600 у B7"
     - "Зачем масштабировать всё сразу: одно измерение быстро насыщается; большему входу нужны глубина и ширина. Оговорки: FLOPs ≠ latency, память под активации растёт как r²"
 cnn-compound-scaling.answer:
   en: |
@@ -552,7 +552,7 @@ cnn-compound-scaling.answer:
     - FLOPs: $1.920^3 \approx 7.08\times$. Check: $1.728 \cdot 1.331^2 \cdot 1.521^2 \approx 7.08$. From B0's 0.39B FLOPs, that is about 2.8B;
     - parameters: they grow with $d \cdot w^2 = 1.728 \cdot 1.772 \approx 3.06\times$, so about 16M. Resolution adds compute and memory, not weights.
 
-    **Sanity check.** $\varphi \approx 7$ gives $224 \cdot 1.15^7 \approx 596$ px, close to B7's 600 px. The formula then predicts $5.3 \cdot (1.2 \cdot 1.21)^7 \approx 72$M parameters; B7 actually has about 66M. The released B1–B7 use rounded, hand-picked multipliers (B3, for example, runs at 300 px, not 341). Treat the formula as a guide, not as an exact description of the released models.
+    **Sanity check.** $\varphi \approx 7$ gives $224 \cdot 1.15^7 \approx 596$ px, close to B7's 600 px. The formula then predicts $5.3 \cdot (1.2 \cdot 1.21)^7 \approx 72$M parameters; B7 actually has about 66M. The released B1–B7 use their own rounded multipliers, which do not map exactly to φ = 1…7. B7 uses depth ×3.1 and width ×2.0, and $5.3 \cdot 3.1 \cdot 2.0^2 \approx 66$M matches. B3 uses depth ×1.4, width ×1.2 and 300 px, where the formula at φ = 3 gives 1.73, 1.33 and 341 px. Treat the formula as a guide, not as an exact description of the released models.
 
     **Why scale all three.** Scaling one dimension alone saturates quickly. A very deep but thin net, or a huge input into a shallow net, gains little. A bigger input needs more layers to cover the larger image and more channels to capture the finer patterns. B7 reaches 84.3% top-1 on ImageNet against B0's 77.1%, at 66M vs 5.3M parameters.
 
@@ -560,7 +560,7 @@ cnn-compound-scaling.answer:
 
     - **FLOPs ≠ latency.** EfficientNets use depthwise convs, SE blocks and SiLU, which are limited by memory bandwidth on GPUs. They often run slower than their FLOPs suggest, sometimes slower than a ResNet-50 with far more FLOPs.
     - **Memory grows with $r^2$.** At 341 px every activation map is $1.521^2 \approx 2.3\times$ larger, so the batch per GPU drops.
-    - **EfficientNetV2 changed the recipe:** fused-MBConv in early stages, a lower maximum resolution, and progressive learning (small images with weak augmentation early in training, larger images with stronger augmentation later).
+    - **EfficientNetV2 changed the recipe:** fused-MBConv in early stages, a lower maximum resolution, and progressive learning (small images with weak regularisation, such as dropout and augmentation, early in training; larger images with stronger regularisation later).
   ru: |
     **Правило.** Берём одну ручку $\varphi$ и масштабируем все три измерения базовой сети B0:
 
@@ -586,7 +586,7 @@ cnn-compound-scaling.answer:
     - FLOPs: $1.920^3 \approx 7.08\times$. Проверка: $1.728 \cdot 1.331^2 \cdot 1.521^2 \approx 7.08$. От 0.39 млрд FLOPs у B0 это около 2.8 млрд;
     - параметры: растут как $d \cdot w^2 = 1.728 \cdot 1.772 \approx 3.06\times$, то есть около 16 млн. Разрешение добавляет вычисления и память, но не веса.
 
-    **Проверка на здравый смысл.** $\varphi \approx 7$ даёт $224 \cdot 1.15^7 \approx 596$ px — близко к 600 px у B7. Формула тогда предсказывает $5.3 \cdot (1.2 \cdot 1.21)^7 \approx 72$ млн параметров; у настоящей B7 около 66 млн. Выпущенные B1–B7 используют округлённые, подобранные вручную множители (B3, например, работает на 300 px, а не на 341). Считайте формулу ориентиром, а не точным описанием выпущенных моделей.
+    **Проверка на здравый смысл.** $\varphi \approx 7$ даёт $224 \cdot 1.15^7 \approx 596$ px — близко к 600 px у B7. Формула тогда предсказывает $5.3 \cdot (1.2 \cdot 1.21)^7 \approx 72$ млн параметров; у настоящей B7 около 66 млн. Выпущенные B1–B7 используют свои округлённые множители, и они не соответствуют ровно φ = 1…7. У B7 глубина ×3.1 и ширина ×2.0, и $5.3 \cdot 3.1 \cdot 2.0^2 \approx 66$ млн совпадает. У B3 глубина ×1.4, ширина ×1.2 и 300 px, а формула при φ = 3 даёт 1.73, 1.33 и 341 px. Считайте формулу ориентиром, а не точным описанием выпущенных моделей.
 
     **Зачем масштабировать все три.** Масштабирование одного измерения быстро насыщается. Очень глубокая, но узкая сеть или огромный вход в мелкую сеть дают мало. Большему входу нужно больше слоёв, чтобы охватить большую картинку, и больше каналов для более мелких деталей. B7 даёт 84.3% top-1 на ImageNet против 77.1% у B0, при 66 млн против 5.3 млн параметров.
 
@@ -594,7 +594,7 @@ cnn-compound-scaling.answer:
 
     - **FLOPs ≠ latency.** В EfficientNet есть depthwise-свёртки, SE-блоки и SiLU, а на GPU они упираются в пропускную способность памяти. Такие сети часто работают медленнее, чем обещают FLOPs, иногда медленнее ResNet-50 с гораздо большими FLOPs.
     - **Память растёт как $r^2$.** На 341 px каждая карта активаций в $1.521^2 \approx 2.3$ раза больше, и батч на GPU приходится уменьшать.
-    - **EfficientNetV2 поменял рецепт:** fused-MBConv на ранних стадиях, меньшее максимальное разрешение и progressive learning (в начале обучения маленькие картинки и слабые аугментации, позже — большие картинки и сильные аугментации).
+    - **EfficientNetV2 поменял рецепт:** fused-MBConv на ранних стадиях, меньшее максимальное разрешение и progressive learning (в начале обучения маленькие картинки и слабая регуляризация — dropout, аугментации; позже — большие картинки и более сильная регуляризация).
 cnn-compound-scaling.follow_ups:
   en: ["Your budget allows 4× the FLOPs of B0. Which φ do you pick, and what resolution do you get?", "On a server GPU, why might you scale resolution less than the rule says?"]
   ru: ["Бюджет позволяет 4× FLOPs от B0. Какое φ выберете и какое получится разрешение?", "Почему на серверной GPU разрешение иногда стоит масштабировать меньше, чем говорит правило?"]
@@ -625,7 +625,7 @@ cnn-reparam-bug.answer:
 
     *Near-random accuracy* means a structural bug:
 
-    - The 1×1 weight placed in a corner, not the centre. Every block then shifts part of its features by one pixel, and the errors add up through the network. Even in a single block the error is as large as the output itself.
+    - The 1×1 weight placed in a corner, not the centre. Every block then shifts part of its features by one pixel, and the errors add up through the network. Even in a single block the error is of the same order as the 1×1 branch's own output.
     - The identity branch forgotten, or its BN not folded.
     - A wrong identity index in a grouped conv. The kernel has shape $(C, C/g, 3, 3)$, so the 1 goes to input index $i \bmod (C/g)$.
     - The ReLU applied to each branch before the sum, instead of after it.
@@ -644,7 +644,7 @@ cnn-reparam-bug.answer:
     4. Then compare the whole network's logits, then accuracy on a few thousand validation images.
     5. Put this test in CI, so the merge is checked on every export.
 
-    **After it matches, test INT8.** Merged RepVGG weights are known to lose more accuracy under post-training quantisation than a normal CNN: summing the branches gives wide ranges of weights and activations. Quantisation-aware training or quantisation-friendly variants of the block address this. MobileOne uses the same reparameterisation trick for phones, so the same checks apply.
+    **After it matches, test INT8.** Merged RepVGG weights are known to lose more accuracy under post-training quantisation than a normal CNN: the QARepVGG paper reports RepVGG-A0 falling from 72.4% to 52.2% top-1 with standard INT8 PTQ. The multi-branch design gives wide ranges and outliers in weights and activations. Quantisation-aware training or quantisation-friendly variants of the block address this. MobileOne uses the same reparameterisation trick for phones, so the same checks apply.
   ru: |
     **Как должно работать слияние.** В режиме eval каждая ветка линейна: свёртка, а за ней BN с фиксированными статистиками. Поэтому три ветки можно превратить в одну свёртку.
 
@@ -656,7 +656,7 @@ cnn-reparam-bug.answer:
 
     *Почти случайная точность* — структурный баг:
 
-    - Вес 1×1 поставили в угол, а не в центр. Тогда каждый блок сдвигает часть признаков на пиксель, и ошибки копятся по всей сети. Даже в одном блоке ошибка сравнима с самим выходом.
+    - Вес 1×1 поставили в угол, а не в центр. Тогда каждый блок сдвигает часть признаков на пиксель, и ошибки копятся по всей сети. Даже в одном блоке ошибка того же порядка, что и выход самой ветки 1×1.
     - Забыли identity-ветку или не вклеили её BN.
     - Неверный индекс identity в групповой свёртке. У ядра форма $(C, C/g, 3, 3)$, поэтому единица идёт во входной индекс $i \bmod (C/g)$.
     - ReLU применили к каждой ветке до суммы, а не после неё.
@@ -675,7 +675,7 @@ cnn-reparam-bug.answer:
     4. Потом сравнить логиты всей сети, потом точность на нескольких тысячах валидационных картинок.
     5. Добавить эту проверку в CI, чтобы слияние проверялось при каждом экспорте.
 
-    **Когда совпало — проверить INT8.** Известно, что слитые веса RepVGG при квантовании после обучения (PTQ) теряют больше точности, чем обычная CNN: сумма веток даёт широкие диапазоны весов и активаций. Помогают обучение с учётом квантования (QAT) или варианты блока, дружелюбные к квантованию. MobileOne использует тот же трюк с репараметризацией для телефонов, так что к нему относятся те же проверки.
+    **Когда совпало — проверить INT8.** Известно, что слитые веса RepVGG при квантовании после обучения (PTQ) теряют больше точности, чем обычная CNN: в статье QARepVGG RepVGG-A0 со стандартным INT8 PTQ падает с 72.4% до 52.2% top-1. Многоветочная конструкция даёт широкие диапазоны и выбросы в весах и активациях. Помогают обучение с учётом квантования (QAT) или варианты блока, дружелюбные к квантованию. MobileOne использует тот же трюк с репараметризацией для телефонов, так что к нему относятся те же проверки.
 cnn-reparam-bug.follow_ups:
   en: ["Why train with several branches at all if inference uses one 3×3 conv?", "Why can't you merge the branches if there is a ReLU inside each branch?"]
   ru: ["Зачем вообще учить с несколькими ветками, если на инференсе одна свёртка 3×3?", "Почему ветки нельзя слить, если внутри каждой стоит ReLU?"]
@@ -847,7 +847,7 @@ cnn-backbone-family.answer:
 
     - **ResNet / RegNet:** plain dense convs. Fast on GPUs, supported by every runtime, quantise well. Not the best accuracy per FLOP.
     - **ConvNeXt:** a modern CNN with strong accuracy. Its 7×7 depthwise convs, LayerNorm and GELU may be slow or unsupported on some NPUs.
-    - **MobileNetV3 / EfficientNet-Lite / MobileOne:** built for phones and NPUs. Poor use of a GPU for their FLOPs. SE and h-swish need runtime support.
+    - **MobileNetV3 / EfficientNet-Lite / MobileOne:** built for phones and NPUs. Poor use of a GPU for their FLOPs. SE and h-swish need runtime support; EfficientNet-Lite dropped SE and replaced swish with ReLU6 for mobile accelerators and quantisation.
     - **ViT / Swin / hybrids (FastViT, EfficientViT):** the strongest pretrained features (CLIP, DINOv2) for servers. At the edge, attention, softmax and LayerNorm are the export risks.
 
     **3. Criteria, in this order:**
@@ -879,7 +879,7 @@ cnn-backbone-family.answer:
 
     - **ResNet / RegNet:** обычные плотные свёртки. Быстрые на GPU, поддерживаются любым рантаймом, хорошо квантуются. Не лучшая точность на FLOP.
     - **ConvNeXt:** современная CNN с высокой точностью. Её depthwise-свёртки 7×7, LayerNorm и GELU на некоторых NPU могут быть медленными или не поддерживаться.
-    - **MobileNetV3 / EfficientNet-Lite / MobileOne:** сделаны для телефонов и NPU. Для своих FLOPs плохо загружают GPU. SE и h-swish требуют поддержки в рантайме.
+    - **MobileNetV3 / EfficientNet-Lite / MobileOne:** сделаны для телефонов и NPU. Для своих FLOPs плохо загружают GPU. SE и h-swish требуют поддержки в рантайме; в EfficientNet-Lite SE убрали, а swish заменили на ReLU6 ради мобильных ускорителей и квантования.
     - **ViT / Swin / гибриды (FastViT, EfficientViT):** самые сильные предобученные признаки (CLIP, DINOv2) для серверов. На edge риски экспорта — attention, softmax и LayerNorm.
 
     **3. Критерии, по порядку:**
