@@ -111,10 +111,6 @@ export default function AnnExplorer({ t }: { t: Record<string, string> }) {
       const a1 = hnswAverages(h, 1, 1), a16 = hnswAverages(h, 1, 16);
       return fmt(t["cap.greedy"], { ...base, r1: r2(a1.recall), r16: r2(a16.recall), nd1: Math.round(a1.ndist), nd16: Math.round(a16.ndist) });
     }
-    if (key === "border" && ivf) {
-      const cell = nearest(ivf.C, X[exact[0]]);
-      return fmt(t["cap.border"], { ...base, cell: cell + 1, qcell: (ivfRes!.probed[0] ?? 0) + 1 });
-    }
     return fmt(t[`cap.${key}`], base);
   })();
 
@@ -273,7 +269,7 @@ export default function AnnExplorer({ t }: { t: Record<string, string> }) {
           )}
           {h && trace && (
             <g transform={`translate(${px(X[h.entry][0])},${py(X[h.entry][1])})`}>
-              <rect x={-6} y={-6} width={12} height={12} fill="var(--warn)" stroke="var(--surface)" strokeWidth={2} rx={2} />
+              <polygon points="0,-8 7,5 -7,5" fill="var(--warn)" stroke="var(--surface)" strokeWidth={2} strokeLinejoin="round" />
             </g>
           )}
           {/* lines from the query to the true neighbours */}

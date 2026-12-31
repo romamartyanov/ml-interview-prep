@@ -1244,3 +1244,102 @@ moe.a:
       У каждого эксперта есть смещение, которое прибавляется к оценке только при выборе top-$k$; гейт берёт оценку без смещения. После каждого шага смещения перегруженных экспертов уменьшаются на γ, недогруженных — растут (γ = 0,001). Конкурирующего градиента нет. Остаётся крошечный aux loss по последовательности (α = 0,0001) против крайнего дисбаланса внутри последовательности.
     - |-
       FLOPs на токен те же, но нужна память под всех экспертов, а decode ограничен памятью. При batch 1 читаются примерно активные веса; уже при небольших batch — большинство экспертов (Mixtral при batch 8: ≈ 7,2 из 8 в слое). Поэтому за шаг она медленнее плотной модели; на токен дешевле только при больших batch в большом развёртывании.
+
+# ---------------- vector-search ----------------
+vector-search.answer:
+  en: |
+    **Vector search returns the $k$ stored embeddings closest to a query vector.** Exact (flat) search is one matrix product plus top-k: $n \cdot d$ multiply-adds per query, recall 1, the ground truth for everything else. **ANN indexes** look at a small part of the data and trade a little **recall@k** (share of the exact top-$k$ returned) for speed, memory or both.
+
+    **Metrics:** L2 (smaller = closer), inner product and cosine (larger = closer). For unit vectors $\|a-b\|^2 = 2 - 2\cos$, so all three rank the same: normalise once. Unnormalised inner product (MIPS) prefers long vectors. Use the metric and prefixes from the model card (E5: `"query: "` / `"passage: "`).
+
+    **IVF:** k-means → nlist cells; scan the `nprobe` nearest cells. Cost ≈ nlist + nprobe/nlist · n. Misses at cell borders; nprobe = nlist is exact. **HNSW:** layered graph, greedy descent on upper layers, beam of size `efSearch` on layer 0; M links (2M on layer 0), efConstruction for build quality. Fast and high recall, but full vectors + links in RAM, slow build, deletes are tombstones. **PQ:** $m$ sub-vectors × 256 centroids → $m$ bytes; distances via a per-query $m \times 256$ table (ADC); approximate, so rescore a shortlist with full vectors. int8 = 4×, binary = 32× smaller, both with rescoring.
+
+    **Senior/Lead:** selective filters break post-filtering and HNSW (pre-filter, filter during search, partition by tenant); updates drift IVF and degrade graphs (fresh index + delete list, rebuilds); hybrid BM25 + vectors with RRF $\sum 1/(60 + \text{rank})$, then a cross-encoder reranker; ANN recall ≠ retrieval relevance; a new embedding model means re-embedding everything with versioned vectors and a dual index.
+  ru: |
+    **Векторный поиск возвращает $k$ сохранённых эмбеддингов, ближайших к вектору запроса.** Точный (flat) поиск — одно матричное умножение плюс top-k: $n \cdot d$ умножений-сложений на запрос, recall 1, эталон для всего остального. **ANN-индексы** смотрят на малую часть данных и меняют немного **recall@k** (доли точного top-$k$, которую вернул индекс) на скорость, память или и то и другое.
+
+    **Метрики:** L2 (меньше — ближе), скалярное произведение и косинус (больше — ближе). Для единичных векторов $\|a-b\|^2 = 2 - 2\cos$, поэтому порядок у всех трёх одинаковый: нормализуйте один раз. Ненормализованное скалярное произведение (MIPS) предпочитает длинные векторы. Берите метрику и префиксы из карточки модели (E5: `"query: "` / `"passage: "`).
+
+    **IVF:** k-means → nlist ячеек; просматриваются `nprobe` ближайших ячеек. Цена ≈ nlist + nprobe/nlist · n. Промахи у границ ячеек; nprobe = nlist — точный поиск. **HNSW:** граф из слоёв, жадный спуск по верхним слоям, пучок размера `efSearch` на слое 0; M связей (2M на слое 0), efConstruction — качество построения. Быстрый и с высоким recall, но полные векторы и связи в RAM, медленное построение, удаления — пометки. **PQ:** $m$ подвекторов × 256 центроидов → $m$ байт; расстояния через таблицу $m \times 256$ на запрос (ADC); приближённые, поэтому короткий список пересчитывают по полным векторам. int8 — в 4 раза меньше, binary — в 32, оба с rescoring.
+
+    **Senior/Lead:** строгие фильтры ломают post-filtering и HNSW (pre-filter, фильтр во время поиска, разделение по клиентам); обновления сдвигают IVF и портят графы (свежий индекс + список удалений, перестройки); гибрид BM25 + векторы через RRF $\sum 1/(60 + \text{место})$, потом cross-encoder-реранкер; ANN recall ≠ релевантность поиска; новая модель эмбеддингов — это перекодирование всего, версии векторов и два индекса.
+vector-search.faster:
+  en: |
+    - **Batch the queries:** exact search becomes a matrix multiply; the database is read once per batch instead of once per query.
+    - **Compress:** fp16 (2×), int8 (4×), PQ (32× at 96 bytes for 768 dims), binary (32×); rescore a shortlist with full vectors.
+    - **Tune online knobs:** smallest `nprobe` / `efSearch` that meets the recall target on real queries.
+    - **HNSW over IVF centroids** at large nlist (FAISS: IVF65536_HNSW32 for 1M–10M, IVF1048576_HNSW32 for 100M–1B).
+    - **Fewer dimensions:** Matryoshka embeddings (paper: up to 14× smaller for ImageNet-1K classification at the same accuracy) or PCA; re-normalise after cutting.
+    - **SSD tiers:** DiskANN keeps PQ codes in RAM and graph + full vectors on SSD (paper: 1B points on a 64 GB workstation).
+    - **GPU:** FAISS GPU / cuVS; CAGRA (paper: build 2.2–27× faster than CPU HNSW, large-batch throughput 33–77× higher at 90–95% recall).
+  ru: |
+    - **Batch запросов:** точный поиск становится матричным умножением; база читается один раз на batch, а не на каждый запрос.
+    - **Сжатие:** fp16 (в 2 раза), int8 (в 4), PQ (в 32 при 96 байтах для 768 измерений), binary (в 32); короткий список пересчитывается по полным векторам.
+    - **Настройка ручек в проде:** наименьшие `nprobe` / `efSearch`, дающие целевой recall на реальных запросах.
+    - **HNSW над центроидами IVF** при большом nlist (FAISS: IVF65536_HNSW32 для 1–10 млн, IVF1048576_HNSW32 для 100 млн – 1 млрд).
+    - **Меньше измерений:** Matryoshka-эмбеддинги (в статье: до 14 раз меньше для классификации ImageNet-1K при той же точности) или PCA; после обрезки снова нормализуйте.
+    - **Уровни на SSD:** DiskANN держит коды PQ в RAM, а граф и полные векторы на SSD (в статье: 1 млрд точек на рабочей станции с 64 GB).
+    - **GPU:** FAISS GPU / cuVS; CAGRA (в статье: построение в 2,2–27 раз быстрее HNSW на CPU, пропускная способность на больших batch в 33–77 раз выше при recall 90–95%).
+vector-search.numbers:
+  en: |
+    - **1M × 768 fp32:** 3.07 GB; $7.68 \times 10^8$ multiply-adds per query.
+    - **IVF example:** n = 1M, nlist 4,096, nprobe 16 → ≈ 8,000 distances (≈ 125× fewer). FAISS: K = 4√N–16√N below 1M; train on 30·K–256·K vectors.
+    - **HNSW:** M 12–48 typical (hnswlib); 2M links on layer 0; FAISS memory $d \cdot 4 + M \cdot 2 \cdot 4$ B → 3,328 B at d = 768, M = 32.
+    - **PQ:** 768 dims, m = 96 → 96 B (32×); + 8 B id in FAISS IVF-PQ; ADC table 256 × d = 196,608 multiply-adds.
+    - **100M × 768:** fp32 307.2 GB, fp16 153.6, int8 76.8, binary 9.6, IVF-PQ m = 96 10.4; HNSW M = 32 links + 25.6 GB.
+    - **1B × 768:** fp32 3.07 TB; IVF-PQ ≈ 104 GB.
+    - **RRF:** k = 60; 1st + 3rd = 1/61 + 1/63 ≈ 0.0323.
+    - **Post-filter:** filter passing s = 1% → ≈ k/s = 1,000 candidates for k = 10.
+    - **Tail latency:** 20 shards at 99% each → $0.99^{20} \approx 0.82$.
+  ru: |
+    - **1 млн × 768 fp32:** 3.07 GB; $7.68 \times 10^8$ умножений-сложений на запрос.
+    - **Пример IVF:** n = 1 млн, nlist 4 096, nprobe 16 → ≈ 8 000 расстояний (≈ в 125 раз меньше). FAISS: K = 4√N–16√N до 1 млн; обучение на 30·K–256·K векторах.
+    - **HNSW:** обычно M 12–48 (hnswlib); 2M связей на слое 0; память по FAISS $d \cdot 4 + M \cdot 2 \cdot 4$ B → 3 328 B при d = 768, M = 32.
+    - **PQ:** 768 измерений, m = 96 → 96 B (в 32 раза); + 8 B id в IVF-PQ FAISS; таблица ADC 256 × d = 196 608 умножений-сложений.
+    - **100 млн × 768:** fp32 307.2 GB, fp16 153.6, int8 76.8, binary 9.6, IVF-PQ m = 96 10.4; связи HNSW M = 32 + 25.6 GB.
+    - **1 млрд × 768:** fp32 3.07 TB; IVF-PQ ≈ 104 GB.
+    - **RRF:** k = 60; 1-е + 3-е = 1/61 + 1/63 ≈ 0.0323.
+    - **Post-filter:** фильтр с долей s = 1% → ≈ k/s = 1 000 кандидатов для k = 10.
+    - **Хвостовая задержка:** 20 шардов по 99% каждый → $0.99^{20} \approx 0.82$.
+vector-search.q:
+  en:
+    - "When do L2, inner product and cosine give the same ranking?"
+    - "How do nlist and nprobe affect an IVF index?"
+    - "What do M and efSearch control in HNSW?"
+    - "How many bytes does PQ with m = 96 use for a 768-dim float32 vector, and how is the distance computed?"
+    - "Why does post-filtering fail for a filter that passes 1% of documents?"
+    - "Index recall went from 0.90 to 0.99 but RAG quality did not move. Why?"
+  ru:
+    - "Когда L2, скалярное произведение и косинус дают одинаковый порядок?"
+    - "Как nlist и nprobe влияют на индекс IVF?"
+    - "За что отвечают M и efSearch в HNSW?"
+    - "Сколько байт занимает PQ с m = 96 для 768-мерного вектора float32 и как считается расстояние?"
+    - "Почему post-filtering не работает для фильтра, который проходит 1% документов?"
+    - "Recall индекса вырос с 0.90 до 0.99, а качество RAG не сдвинулось. Почему?"
+vector-search.a:
+  en:
+    - |-
+      For unit vectors: $\|a-b\|^2 = 2 - 2\cos(a,b)$ and the dot product equals the cosine, so the orders match. Without normalisation the dot product rewards length: for $q = (1,0)$, $(3,3)$ beats $(0.9,0)$ by dot product but loses by L2 and cosine.
+    - |-
+      nlist = number of k-means cells; nprobe = cells scanned per query. Cost ≈ nlist + nprobe/nlist · n. More nprobe → higher recall, slower; nprobe = nlist is exact. More nlist → smaller lists but more border misses, so a larger nprobe is needed for the same recall.
+    - |-
+      M = links per node (up to 2M on layer 0): more → better recall, more memory ($2M \times 4$ B per vector), slower build. efSearch = beam width on layer 0 at query time (≥ k): the online recall/latency dial. efConstruction is the same beam during insertion.
+    - |-
+      96 bytes (one centroid id per 8-number sub-vector) vs 3,072 → 32×. Per query build a 96 × 256 table of sub-distances (196,608 multiply-adds), then each distance is 96 look-ups and adds. It is the exact distance to the decoded vector, so rescore a shortlist.
+    - |-
+      Only about 1 in 100 ANN results passes, so the top 100 holds about 1 match; k = 10 needs about 1,000 candidates, more if the filter is unrelated to the query. Use pre-filtering (exact on the subset), filtering during the search, or partitions by tenant.
+    - |-
+      ANN recall compares the index with exact search on the same embeddings; it is not relevance. If the embedding model, chunking or prefixes are the bottleneck, a better index returns the same wrong chunks; missed neighbours may be near-ties. Measure recall@k against gold chunks, MRR, nDCG.
+  ru:
+    - |-
+      Для единичных векторов: $\|a-b\|^2 = 2 - 2\cos(a,b)$, а скалярное произведение равно косинусу, поэтому порядки совпадают. Без нормализации скалярное произведение поощряет длину: для $q = (1,0)$ точка $(3,3)$ побеждает $(0.9,0)$ по скалярному произведению, но проигрывает по L2 и косинусу.
+    - |-
+      nlist — число ячеек k-means; nprobe — сколько ячеек смотреть на запрос. Цена ≈ nlist + nprobe/nlist · n. Больше nprobe → выше recall, медленнее; nprobe = nlist — точный поиск. Больше nlist → списки мельче, но больше промахов у границ, и для того же recall нужен больший nprobe.
+    - |-
+      M — связей на узел (до 2M на слое 0): больше → лучше recall, больше памяти ($2M \times 4$ B на вектор), медленнее построение. efSearch — ширина пучка на слое 0 при запросе (≥ k): ручка recall/задержка в проде. efConstruction — такой же пучок при вставке.
+    - |-
+      96 байт (один id центроида на подвектор из 8 чисел) против 3 072 → в 32 раза. На запрос строится таблица 96 × 256 частичных расстояний (196 608 умножений-сложений), потом каждое расстояние — 96 обращений и сложений. Это точное расстояние до декодированного вектора, поэтому короткий список пересчитывают.
+    - |-
+      Фильтр проходит лишь около 1 из 100 результатов ANN, поэтому в top 100 примерно 1 совпадение; для k = 10 нужно около 1 000 кандидатов, больше, если фильтр не связан с запросом. Используйте pre-filtering (точный поиск по подмножеству), фильтр во время поиска или партиции по клиентам.
+    - |-
+      ANN recall сравнивает индекс с точным поиском на тех же эмбеддингах; это не релевантность. Если узкое место — модель эмбеддингов, чанки или префиксы, индекс получше вернёт те же неправильные чанки; пропущенные соседи могут быть почти так же близки. Измеряйте recall@k по золотым чанкам, MRR, nDCG.

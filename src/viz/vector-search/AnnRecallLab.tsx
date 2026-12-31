@@ -149,7 +149,7 @@ export default function AnnRecallLab({ t }: { t: Record<string, string> }) {
                       </g>
                     ))}
                     {/* direct label at the series' first point (left end), where the series are apart */}
-                    <text x={sx(pts[0].ops) + 8} y={sy(Math.max(yMin, pts[0].recall)) + (s.key === "pqRerank" ? -9 : 4)}
+                    <text x={sx(pts[0].ops) + 8} y={sy(Math.max(yMin, pts[0].recall)) + (s.key === "pqRerank" ? 16 : 4)}
                       fill="var(--text)" fontWeight={600} fontSize={11}>{t[`short.${s.key}`]}</text>
                   </g>
                 );
