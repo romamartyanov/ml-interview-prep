@@ -1,0 +1,1320 @@
+# Text of the "model serving" page. Page structure: src/content/concepts/core/model-serving.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Model serving: from a trained model to production traffic", ru: "Сервинг моделей: от обученной модели до боевого трафика" }
+summary:
+  en: "What serving adds beyond model.predict: batch, online, streaming and on-device modes; latency percentiles, latency budgets and the tail at scale; queueing (Little's law, M/M/1, Erlang C) and why you keep headroom; dynamic batching; a FastAPI service sketch with micro-batching, a deadline and a fallback; model formats and servers; autoscaling, cold starts and capacity planning; shadow, canary and blue-green rollouts and how much traffic a canary needs; registries and rollback; training-serving skew and feature stores; reliability patterns; cost per 1,000 predictions; monitoring; and platform, SLO and release decisions for leads."
+  ru: "Что сервинг добавляет к model.predict: пакетный, онлайн-, потоковый режимы и режим на устройстве; перцентили задержки, бюджет задержки и хвост при веерных запросах; очереди (закон Литтла, M/M/1, Erlang C) и зачем нужен запас мощности; динамический batching; набросок сервиса на FastAPI с micro-batching, дедлайном и запасным ответом; форматы моделей и серверы; autoscaling, холодный старт и планирование мощностей; shadow-, canary- и blue-green-выкатки и сколько трафика нужно canary; registry и откат; training-serving skew и feature store; приёмы надёжности; цена 1000 предсказаний; мониторинг; решения Lead-уровня о платформе, SLO и релизах."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper. Serving large language models has its own page: [inference optimization](../../llm/inference-optimization/).*
+
+    A trained model is a file of weights and a `predict()` function. **Serving** is everything else you need so that real users get its predictions. In an interview, name five things serving adds:
+
+    - **Latency.** Each answer must arrive within a time budget, for almost every user, not only on average.
+    - **Scale.** Traffic changes during the day and comes in spikes. Capacity must follow it.
+    - **Versioning.** You must know which model, trained on which data, answered each request. And you must be able to go back.
+    - **Safe change.** A new model can be worse in ways offline tests miss. So you release it in steps and watch.
+    - **Cost.** GPUs are expensive, and idle capacity is wasted money.
+
+    **Four ways to serve predictions:**
+
+    - **Batch (offline) inference.** A scheduled job computes predictions for all known entities (users, products) and stores them, for example in a key-value store. The app just looks them up. It is cheap and simple. But the predictions are stale, and there are none for entities the job has not seen (a new user, a new search query).
+    - **Online (real-time) inference.** A request/response API. The app sends inputs and waits for the answer within a latency budget. Answers are fresh and work for any input, but you must run and scale a service.
+    - **Streaming (near-real-time).** Events flow through a log such as Kafka. Features such as "clicks in the last 5 minutes" update all the time, and predictions follow within seconds.
+    - **On-device (edge).** The model runs on the phone, the camera or the car. Good for privacy and offline use, and there is no network delay. But compute and memory are limited, and an update means shipping a new file to many devices.
+
+    **Hybrid is common.** A recommender precomputes a few hundred candidates per user in a batch job. Then it ranks them online with fresh context: time, device, the last click.
+
+    <div class="table-wrap">
+
+    | Use case | Mode | Why |
+    |---|---|---|
+    | weekly churn scores for the marketing team | batch | nobody needs the answer in milliseconds; the customer list is known |
+    | "people you may know" for existing users | batch, refreshed daily | known users; a day old is fine |
+    | fraud check during a card payment | online, with streaming features | the decision blocks the payment; the last minutes of activity matter |
+    | search ranking | online | the query is new every time, so nothing can be precomputed |
+    | home-feed recommendations | hybrid: batch candidates, online ranking | cheap candidate generation, fresh final order |
+    | next-word suggestions on a phone keyboard | on-device | privacy, works offline, no round trip |
+    | alert on a sudden jump in sensor readings | streaming | events arrive all the time; seconds matter, milliseconds do not |
+
+    </div>
+
+    An everyday picture: a bakery. Batch inference is bread baked overnight. It is cheap and ready at opening, but you can only sell what you guessed people would want. Online inference is a sandwich made to order. The customer gets exactly what they asked for, but someone must stand at the counter, and the queue grows at lunchtime. Much of this page is about that queue.
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже. Сервингу больших языковых моделей посвящена отдельная страница: [оптимизация инференса](../../llm/inference-optimization/).*
+
+    Обученная модель — это файл с весами и функция `predict()`. **Сервинг (serving)** — всё остальное, что нужно, чтобы реальные пользователи получали её предсказания. На собеседовании назовите пять вещей, которые добавляет сервинг:
+
+    - **Задержка (latency).** Каждый ответ должен прийти в пределах бюджета времени, причём почти у каждого пользователя, а не только в среднем.
+    - **Масштаб.** Трафик меняется в течение дня и приходит всплесками. Мощности должны за ним успевать.
+    - **Версии.** Нужно знать, какая модель, обученная на каких данных, ответила на каждый запрос. И нужно уметь вернуться назад.
+    - **Безопасные изменения.** Новая модель может оказаться хуже так, что офлайн-тесты этого не заметят. Поэтому её выпускают по шагам и смотрят.
+    - **Стоимость.** GPU дорогие, а простаивающие мощности — выброшенные деньги.
+
+    **Четыре способа отдавать предсказания:**
+
+    - **Пакетный (офлайн) инференс, batch inference.** Задача по расписанию считает предсказания для всех известных объектов (пользователей, товаров) и сохраняет их, например в key-value хранилище. Приложение просто достаёт готовое. Это дёшево и просто. Но предсказания устаревают, и их нет для объектов, которых задача не видела (новый пользователь, новый поисковый запрос).
+    - **Онлайн-инференс (real-time).** API в стиле «запрос — ответ». Приложение отправляет входные данные и ждёт ответ в пределах бюджета задержки. Ответы свежие и работают для любого входа, но сервис нужно держать и масштабировать.
+    - **Потоковый режим (streaming, near-real-time).** События идут через лог вроде Kafka. Признаки вроде «клики за последние 5 минут» обновляются постоянно, и предсказания успевают за ними за секунды.
+    - **На устройстве (on-device, edge).** Модель работает на телефоне, камере или в машине. Хорошо для приватности и работы без сети, и нет сетевой задержки. Но вычисления и память ограничены, а обновление означает доставку нового файла на множество устройств.
+
+    **Часто режимы смешивают.** Рекомендательная система заранее, пакетной задачей, считает несколько сотен кандидатов на пользователя. А ранжирует их онлайн со свежим контекстом: время, устройство, последний клик.
+
+    <div class="table-wrap">
+
+    | Задача | Режим | Почему |
+    |---|---|---|
+    | еженедельные оценки оттока для маркетинга | batch | ответ не нужен за миллисекунды; список клиентов известен |
+    | «возможно, вы знакомы» для существующих пользователей | batch, обновление раз в день | пользователи известны; данные суточной давности подходят |
+    | проверка на фрод во время оплаты картой | онлайн, с потоковыми признаками | решение блокирует платёж; важна активность за последние минуты |
+    | ранжирование в поиске | онлайн | запрос каждый раз новый, заранее ничего не посчитать |
+    | рекомендации в ленте | гибрид: кандидаты batch, ранжирование онлайн | дешёвый отбор кандидатов, свежий итоговый порядок |
+    | подсказка следующего слова в клавиатуре телефона | на устройстве | приватность, работа без сети, нет похода на сервер |
+    | тревога при резком скачке показаний датчика | streaming | события идут постоянно; важны секунды, а не миллисекунды |
+
+    </div>
+
+    Бытовая картинка: пекарня. Пакетный инференс — хлеб, испечённый за ночь. Он дешёвый и готов к открытию, но продать можно только то, что вы угадали заранее. Онлайн-инференс — сэндвич на заказ. Клиент получает ровно то, что попросил, но за прилавком должен кто-то стоять, а в обед растёт очередь. Большая часть этой страницы — про эту очередь.
+
+# ---------- see it ----------
+h.see: { en: "See it: one replica pool under load", ru: "Посмотреть вживую: пул реплик под нагрузкой" }
+see.body:
+  en: |
+    Below is one pool of identical model replicas serving a stream of requests. You control how fast requests arrive, how many replicas run, and how the server groups requests into batches. Watch how latency percentiles, throughput, utilisation and cost move together, and above all what happens to the tail as the pool gets close to full.
+  ru: |
+    Ниже — один пул одинаковых реплик модели, который обслуживает поток запросов. Вы управляете тем, как часто приходят запросы, сколько реплик работает и как сервер собирает запросы в batch. Смотрите, как вместе меняются перцентили задержки, пропускная способность, загрузка и стоимость, и прежде всего — что происходит с хвостом, когда пул почти заполнен.
+
+# ---------- latency ----------
+h.latency: { en: "Latency: percentiles, budgets and the tail", ru: "Задержка: перцентили, бюджет и хвост" }
+latency.body:
+  en: |
+    **Report percentiles, not the mean.** The *p99 latency* is the time within which 99% of requests finish. Latency has a long right tail: most requests are fast, and a few are very slow (a garbage-collection pause, a cold cache, a long input, a busy neighbour on the same machine). The mean hides them.
+
+    Example: 98 requests take 20 ms and 2 take 1,000 ms. The mean is (98 × 20 + 2 × 1,000) / 100 = 39.6 ms, which looks fine. But p99 is 1,000 ms: 2 users in 100 waited a full second.
+
+    - **p50** (the median) is the typical request. **p95** and **p99** are what your unluckiest regular users feel. Heavy users make many requests, so they hit the tail often.
+    - **Measure where the user is**: at the client or the load balancer, not only inside the model server. Time spent waiting in front of the server counts too.
+    - **Percentiles do not average.** The mean of the p99s of ten servers is not the p99 of the fleet. Merge the raw data or the histograms instead.
+    - Look at latency **at peak traffic**. A daily p99 mixes quiet nights with busy hours.
+
+    **The latency budget.** Start from the end-to-end target and split it across the steps of the request. Example for a ranking call with a 200 ms p99 target (made-up numbers):
+
+    <div class="table-wrap">
+
+    | Step | p99 budget |
+    |---|---|
+    | network and gateway | 30 ms |
+    | feature fetch (online store, user history) | 40 ms |
+    | model, including queue and batch wait | 80 ms |
+    | post-processing and business rules | 20 ms |
+    | reserve for one retry and surprises | 30 ms |
+    | **total** | **200 ms** |
+
+    </div>
+
+    The budget gives each team its limit and shows where to look first when the target is missed. Percentiles do not add exactly: the slow cases of different steps rarely happen in the same request, so the p99 of the sum is usually below the sum of the p99s. Adding per-step p99s therefore gives a cautious plan. Calls made one after another add their latencies. Calls made in parallel take the time of the slowest one, which is the subject of the Senior block below.
+
+    **Inside the model step**, latency = queue wait + batch wait + compute. The next two sections explain the first two terms.
+  ru: |
+    **Показывайте перцентили, а не среднее.** *Задержка p99* — время, за которое укладываются 99% запросов. У задержки длинный правый хвост: большинство запросов быстрые, а несколько — очень медленные (пауза сборщика мусора, холодный кэш, длинный вход, загруженный сосед на той же машине). Среднее их прячет.
+
+    Пример: 98 запросов занимают 20 мс, а 2 — 1000 мс. Среднее равно (98 × 20 + 2 × 1000) / 100 = 39,6 мс, выглядит нормально. Но p99 равен 1000 мс: 2 пользователя из 100 ждали целую секунду.
+
+    - **p50** (медиана) — типичный запрос. **p95** и **p99** — то, что чувствуют самые невезучие из постоянных пользователей. Активные пользователи делают много запросов, поэтому часто попадают в хвост.
+    - **Меряйте там, где пользователь**: на клиенте или на балансировщике нагрузки, а не только внутри сервера модели. Время ожидания перед сервером тоже считается.
+    - **Перцентили нельзя усреднять.** Среднее из p99 десяти серверов — не p99 всего парка. Объединяйте сырые данные или гистограммы.
+    - Смотрите задержку **в пик трафика**. Суточный p99 смешивает тихие ночи с часами нагрузки.
+
+    **Бюджет задержки (latency budget).** Начните с целевой задержки всего запроса и разделите её между шагами. Пример для вызова ранжирования с целью p99 200 мс (цифры выдуманы):
+
+    <div class="table-wrap">
+
+    | Шаг | Бюджет p99 |
+    |---|---|
+    | сеть и шлюз | 30 мс |
+    | получение признаков (online store, история пользователя) | 40 мс |
+    | модель, включая ожидание в очереди и в batch | 80 мс |
+    | постобработка и бизнес-правила | 20 мс |
+    | запас на один повтор и сюрпризы | 30 мс |
+    | **итого** | **200 мс** |
+
+    </div>
+
+    Бюджет даёт каждой команде её лимит и показывает, куда смотреть первым делом, если цель не выполнена. Перцентили не складываются точно: медленные случаи разных шагов редко совпадают в одном запросе, поэтому p99 суммы обычно меньше суммы p99. Значит, сложение p99 по шагам даёт осторожный план. Вызовы один за другим складывают свои задержки. Параллельные вызовы занимают время самого медленного из них — об этом блок Senior ниже.
+
+    **Внутри шага модели** задержка = ожидание в очереди + ожидание набора batch + вычисление. Следующие два раздела объясняют первые два слагаемых.
+
+tail.teaser: { en: "The tail at scale: why fan-out turns rare slow responses into common slow requests, and the fixes from Dean and Barroso (hedged and tied requests, micro-partitions, good-enough answers).", ru: "Хвост при масштабе: почему веерные запросы превращают редкие медленные ответы в частые медленные запросы, и приёмы Dean и Barroso (hedged и tied requests, микро-разделы, «достаточно хорошие» ответы)." }
+tail.body:
+  en: |
+    When one user action calls many servers in parallel and waits for all of them (a *fan-out*), the slowest call sets the time. Then rare slow responses become common.
+
+    Dean and Barroso give the standard example in "The Tail at Scale" (Communications of the ACM, 2013). A server usually answers in 10 ms, but 1 request in 100 takes a second. If a user request must collect answers from 100 such servers in parallel, the chance that at least one of them is slow is
+
+    $$
+    1 - 0.99^{100} \approx 0.63
+    $$
+
+    In words: all 100 are fast with probability $0.99^{100} \approx 0.37$, and in every other case you wait for a slow one. So 63% of user requests take more than a second, although each server is fast 99% of the time. With 10 servers it is already $1 - 0.99^{10} \approx 9.6\%$.
+
+    In ML systems fan-out appears in a feature service that reads many stores, a search over a sharded index, an ensemble of models, and a recommender that scores candidates spread over shards.
+
+    **Fixes discussed in the paper:**
+
+    - **Hedged requests.** Send the request to one replica. If no answer comes within, say, the 95th-percentile latency, send a copy to a second replica and use whichever answers first. The paper notes that waiting until p95 limits the extra load to about 5%. Its BigTable example: reading 1,000 keys spread over 100 servers, a hedge after 10 ms cut the 99.9th-percentile latency from 1,800 ms to 74 ms, with only 2% more requests.
+    - **Tied requests.** Send the request to two servers at once, each told about the other. Whichever starts the work first tells the other to cancel. This avoids waiting for the hedge delay.
+    - **Micro-partitions and selective replication.** Cut the data into many more partitions than machines, so load can be moved in small pieces. Make extra copies of the partitions that are in high demand.
+    - **Latency-induced probation.** Stop sending real traffic for a while to a machine that is answering slowly, but keep probing it so it can come back when it recovers.
+    - **Good-enough answers.** For search-like tasks, answer when an acceptable share of shards has replied instead of waiting for the last one.
+    - **Canary requests** (not the deployment canary). Before fanning a request out to thousands of servers, send it to one or two first. Only if they answer in time does it go to the rest, so a request that hits an untested code path cannot crash or stall all servers at once.
+
+    The paper also separates request classes and keeps background work, such as maintenance jobs, away from serving traffic.
+
+    **For ML, a caution:** a hedge duplicates the work. That is cheap for a key-value read and expensive for a large model on a GPU. Hedge only idempotent calls (safe to repeat), and count the copies in your capacity plan.
+  ru: |
+    Когда одно действие пользователя параллельно вызывает много серверов и ждёт всех (*веерный запрос, fan-out*), время задаёт самый медленный вызов. Тогда редкие медленные ответы становятся частыми.
+
+    Стандартный пример дают Dean и Barroso в статье «The Tail at Scale» (Communications of the ACM, 2013). Сервер обычно отвечает за 10 мс, но 1 запрос из 100 занимает секунду. Если запрос пользователя должен собрать ответы от 100 таких серверов параллельно, вероятность, что хотя бы один из них медленный, равна
+
+    $$
+    1 - 0.99^{100} \approx 0.63
+    $$
+
+    Словами: все 100 быстрые с вероятностью $0.99^{100} \approx 0.37$, а во всех остальных случаях вы ждёте медленного. Значит, 63% запросов пользователей идут дольше секунды, хотя каждый сервер быстр в 99% случаев. Даже при 10 серверах это уже $1 - 0.99^{10} \approx 9.6\%$.
+
+    В ML-системах веерные запросы встречаются в сервисе признаков, который читает много хранилищ, в поиске по разбитому на шарды индексу, в ансамбле моделей и в рекомендательной системе, которая оценивает кандидатов, разложенных по шардам.
+
+    **Приёмы из статьи:**
+
+    - **Hedged requests (запросы со страховкой).** Отправьте запрос одной реплике. Если ответа нет за время, скажем, 95-го перцентиля, отправьте копию второй реплике и возьмите тот ответ, что придёт первым. В статье отмечено, что ожидание до p95 ограничивает лишнюю нагрузку примерно 5%. Её пример с BigTable: чтение 1000 ключей с 100 серверов; страховочный запрос через 10 мс снизил задержку 99,9-го перцентиля с 1800 мс до 74 мс, добавив всего 2% запросов.
+    - **Tied requests (связанные запросы).** Отправьте запрос сразу двум серверам, и каждому сообщите о другом. Тот, кто первым начнёт работу, просит другого отменить свою копию. Так не нужно ждать задержку перед страховкой.
+    - **Микро-разделы и выборочная репликация (micro-partitions, selective replication).** Разрежьте данные на гораздо большее число частей, чем машин, чтобы переносить нагрузку маленькими кусками. Сделайте лишние копии самых востребованных частей.
+    - **Испытательный срок из-за задержки (latency-induced probation).** На время перестаньте слать боевой трафик машине, которая отвечает медленно, но продолжайте её проверять, чтобы вернуть, когда она восстановится.
+    - **«Достаточно хорошие» ответы (good-enough).** Для задач вроде поиска отвечайте, когда ответила приемлемая доля шардов, а не ждите последний.
+    - **Canary requests** (не путать с canary-выкаткой). Прежде чем разослать запрос тысячам серверов, отправьте его одному-двум. Только если они ответили вовремя, запрос идёт остальным. Так запрос, который попал в непроверенную ветку кода, не уронит и не подвесит все серверы сразу.
+
+    Ещё статья разделяет классы запросов и держит фоновую работу, например обслуживающие задачи, подальше от боевого трафика.
+
+    **Предупреждение для ML:** страховочный запрос удваивает работу. Для чтения из key-value хранилища это дёшево, для большой модели на GPU — дорого. Страхуйте только идемпотентные вызовы (их безопасно повторить) и учитывайте копии в плане мощностей.
+
+# ---------- queues ----------
+h.queue: { en: "Queues: why latency explodes near full load", ru: "Очереди: почему задержка взрывается у полной загрузки" }
+queue.body:
+  en: |
+    Every server is a queue. Requests arrive, wait their turn and get served. Two results explain most capacity questions.
+
+    **Little's law:** $L = \lambda W$. The average number of requests in the system ($L$) equals the arrival rate ($\lambda$) times the average time each request spends in it ($W$). It holds for any stable system, whatever the distributions.
+
+    - 200 requests per second, 80 ms each on average: $200 \times 0.08 = 16$ requests in flight at any moment.
+    - The other way round: a server holds 64 requests in flight at 400 requests per second, so the average latency is $64 / 400 = 0.16$ s = 160 ms.
+
+    Use it to size concurrency limits and connection pools, and to check that dashboards agree with each other.
+
+    **The simplest queue: M/M/1.** Requests arrive at random times (a Poisson process) at rate $\lambda$. One server handles them one at a time. Service times are random (exponential) with mean $S = 1/\mu$, where $\mu$ is the service rate. The *utilisation* $\rho = \lambda/\mu$ is the share of time the server is busy. The mean time a request spends in the system is
+
+    $$
+    W = \frac{1}{\mu - \lambda} = \frac{S}{1 - \rho}
+    $$
+
+    In words: latency is the service time divided by the share of time the server is idle. In this model the time in system is also exponential, so its p99 is $\ln 100 \approx 4.6$ times the mean.
+
+    <div class="table-wrap">
+
+    | Utilisation ρ | Mean time in system | p99 time in system |
+    |---|---|---|
+    | 0.5 | 2 S | 9.2 S |
+    | 0.7 | 3.3 S | 15 S |
+    | 0.8 | 5 S | 23 S |
+    | 0.9 | 10 S | 46 S |
+    | 0.95 | 20 S | 92 S |
+    | 0.99 | 100 S | 460 S |
+
+    </div>
+
+    Example: the model takes 10 ms. At 50% load the average request takes 20 ms. At 90% load it takes 100 ms, and p99 is about 460 ms. Same model, same hardware; only the load changed.
+
+    **Why production keeps headroom.** The curve is flat at low load and turns up like a hockey stick near 100%. Near that bend, a small traffic spike or one slow replica pushes the system up the steep part. So many teams target well below 100% utilisation. Set the target from your own measured latency-vs-load curve, not from a rule of thumb. Headroom also covers losing a replica or a zone, and the minutes autoscaling needs to react.
+
+    Real servers are not M/M/1: service times vary less than exponential ones, and batching changes the picture. The numbers change, but the shape stays: flat, then a wall. Measure your curve with a load test.
+  ru: |
+    Любой сервер — это очередь. Запросы приходят, ждут своей очереди и обслуживаются. Два результата объясняют большую часть вопросов о мощностях.
+
+    **Закон Литтла (Little's law):** $L = \lambda W$. Среднее число запросов в системе ($L$) равно частоте их прихода ($\lambda$), умноженной на среднее время, которое запрос в ней проводит ($W$). Закон верен для любой устойчивой системы, при любых распределениях.
+
+    - 200 запросов в секунду, в среднем по 80 мс: $200 \times 0.08 = 16$ запросов в обработке в любой момент.
+    - В обратную сторону: сервер держит 64 запроса в обработке при 400 запросах в секунду, значит, средняя задержка $64 / 400 = 0.16$ с = 160 мс.
+
+    Так подбирают лимиты одновременных запросов и пулы соединений и проверяют, что дашборды не противоречат друг другу.
+
+    **Простейшая очередь: M/M/1.** Запросы приходят в случайные моменты (пуассоновский поток) с частотой $\lambda$. Один сервер обрабатывает их по одному. Время обслуживания случайное (экспоненциальное) со средним $S = 1/\mu$, где $\mu$ — скорость обслуживания. *Загрузка (utilisation)* $\rho = \lambda/\mu$ — доля времени, когда сервер занят. Среднее время запроса в системе:
+
+    $$
+    W = \frac{1}{\mu - \lambda} = \frac{S}{1 - \rho}
+    $$
+
+    Словами: задержка — это время обслуживания, делённое на долю времени, когда сервер свободен. В этой модели время в системе тоже экспоненциальное, поэтому его p99 в $\ln 100 \approx 4.6$ раза больше среднего.
+
+    <div class="table-wrap">
+
+    | Загрузка ρ | Среднее время в системе | p99 времени в системе |
+    |---|---|---|
+    | 0.5 | 2 S | 9.2 S |
+    | 0.7 | 3.3 S | 15 S |
+    | 0.8 | 5 S | 23 S |
+    | 0.9 | 10 S | 46 S |
+    | 0.95 | 20 S | 92 S |
+    | 0.99 | 100 S | 460 S |
+
+    </div>
+
+    Пример: модель работает 10 мс. При загрузке 50% средний запрос занимает 20 мс. При 90% — 100 мс, а p99 около 460 мс. Та же модель, то же железо; изменилась только нагрузка.
+
+    **Зачем в проде держат запас (headroom).** Кривая плоская при малой нагрузке и загибается вверх, как клюшка, около 100%. Рядом с изгибом небольшой всплеск трафика или одна медленная реплика выталкивают систему на крутой участок. Поэтому многие команды держат загрузку заметно ниже 100%. Цель берите из своей измеренной кривой «задержка от нагрузки», а не из эмпирического правила. Запас ещё покрывает потерю реплики или зоны и те минуты, которые нужны autoscaling, чтобы среагировать.
+
+    Настоящие серверы — не M/M/1: время обслуживания меняется меньше, чем экспоненциальное, а batching меняет картину. Цифры будут другими, но форма та же: плоско, а потом стена. Измерьте свою кривую нагрузочным тестом.
+
+queuedeep.teaser: { en: "Many servers: the Erlang C formula, why one shared queue beats one queue per replica, and how variable request sizes hurt (Kingman's approximation).", ru: "Много серверов: формула Erlang C, почему одна общая очередь лучше очереди на каждую реплику и как вредит разный размер запросов (приближение Кингмана)." }
+queuedeep.body:
+  en: |
+    **Many servers: M/M/c and Erlang C.** With $c$ replicas sharing one queue, the Erlang C formula gives the probability that an arriving request has to wait:
+
+    $$
+    C(c, a) = \frac{\dfrac{a^c}{c!}\,\dfrac{c}{c-a}}{\displaystyle\sum_{k=0}^{c-1}\frac{a^k}{k!} + \frac{a^c}{c!}\,\frac{c}{c-a}}
+    $$
+
+    Here $a = \lambda/\mu$ is the *offered load*: how many replicas' worth of work arrives. The formula needs $a < c$. Then the mean wait is $W_q = C/(c\mu - \lambda)$, and the chance of waiting longer than $t$ is $C e^{-(c\mu-\lambda)t}$. A worked capacity plan with these formulas is in the [scaling](#scaling) section.
+
+    **Pool your replicas.** Take 12 replicas, 50 ms per request ($\mu = 20$ per second), 200 requests per second in total, so utilisation is 83%:
+
+    - **12 separate queues**, requests assigned at random, 16.7 requests per second each. Each is an M/M/1: $W = 1/(20 - 16.7) = 0.3$ s, so 300 ms on average.
+    - **One shared queue** (M/M/12): about 61 ms on average.
+
+    Same hardware, same load, five times lower mean latency. With a shared queue, no replica sits idle while another one has a line. This is why load balancers that send each request to the least busy replica (fewest outstanding requests) beat blind assignment (random or round-robin) for slow and variable requests. A cheap version: pick two replicas at random and send to the less busy one.
+
+    **Variable service times hurt.** Kingman's approximation for one server with general arrivals and service times:
+
+    $$
+    W_q \approx \frac{\rho}{1-\rho}\cdot\frac{c_a^2 + c_s^2}{2}\cdot S
+    $$
+
+    Here $c_a$ and $c_s$ are the coefficients of variation (standard deviation divided by the mean) of the gaps between arrivals and of the service times. In words: waiting time = load factor × variability factor × service time. With exponential arrivals and service both coefficients are 1, and the formula gives the M/M/1 wait exactly.
+
+    So bursty traffic, or a mix of tiny and huge requests (short and long texts, small and large images), raises the wait at the same utilisation. With $c_a = 1$ and $c_s = 2$ the variability factor is $(1 + 4)/2 = 2.5$: two and a half times the wait. Fixes: cap the input size, batch requests of similar size together, and give very large requests their own pool so they don't block the small ones.
+  ru: |
+    **Много серверов: M/M/c и Erlang C.** Когда $c$ реплик делят одну очередь, формула Erlang C даёт вероятность, что пришедшему запросу придётся ждать:
+
+    $$
+    C(c, a) = \frac{\dfrac{a^c}{c!}\,\dfrac{c}{c-a}}{\displaystyle\sum_{k=0}^{c-1}\frac{a^k}{k!} + \frac{a^c}{c!}\,\frac{c}{c-a}}
+    $$
+
+    Здесь $a = \lambda/\mu$ — *предлагаемая нагрузка (offered load)*: сколько реплик работы приходит. Формула требует $a < c$. Тогда среднее ожидание $W_q = C/(c\mu - \lambda)$, а вероятность ждать дольше $t$ равна $C e^{-(c\mu-\lambda)t}$. Разобранный план мощностей по этим формулам — в разделе про [масштабирование](#scaling).
+
+    **Объединяйте реплики в пул.** Возьмём 12 реплик, 50 мс на запрос ($\mu = 20$ в секунду), всего 200 запросов в секунду, то есть загрузка 83%:
+
+    - **12 отдельных очередей**, запросы раздаются случайно, по 16,7 запроса в секунду на каждую. Каждая — это M/M/1: $W = 1/(20 - 16.7) = 0.3$ с, то есть в среднем 300 мс.
+    - **Одна общая очередь** (M/M/12): в среднем около 61 мс.
+
+    То же железо, та же нагрузка, средняя задержка в пять раз ниже. С общей очередью ни одна реплика не простаивает, пока у другой есть очередь. Поэтому балансировщики, которые отправляют запрос наименее занятой реплике (с наименьшим числом незавершённых запросов), выигрывают у слепой раздачи (случайной или по кругу, round-robin) для медленных и неровных запросов. Дешёвый вариант: выбрать две реплики наугад и отправить менее занятой.
+
+    **Разное время обслуживания вредит.** Приближение Кингмана (Kingman) для одного сервера с произвольными приходами и обслуживанием:
+
+    $$
+    W_q \approx \frac{\rho}{1-\rho}\cdot\frac{c_a^2 + c_s^2}{2}\cdot S
+    $$
+
+    Здесь $c_a$ и $c_s$ — коэффициенты вариации (стандартное отклонение, делённое на среднее) интервалов между приходами и времени обслуживания. Словами: ожидание = множитель загрузки × множитель разброса × время обслуживания. При экспоненциальных приходах и обслуживании оба коэффициента равны 1, и формула точно даёт ожидание M/M/1.
+
+    Значит, всплески трафика или смесь крошечных и огромных запросов (короткие и длинные тексты, маленькие и большие картинки) увеличивают ожидание при той же загрузке. При $c_a = 1$ и $c_s = 2$ множитель разброса равен $(1 + 4)/2 = 2.5$: ожидание в два с половиной раза дольше. Что делать: ограничить размер входа, собирать в batch запросы похожего размера, а очень большим запросам дать отдельный пул, чтобы они не задерживали маленькие.
+
+# ---------- batching ----------
+h.batching: { en: "Batching: a little latency for a lot of throughput", ru: "Batching: немного задержки в обмен на много пропускной способности" }
+batching.body:
+  en: |
+    A GPU often runs 16 inputs in little more time than one. The weights are read once per batch, and with one input most of the parallel units sit idle. So throughput grows with batch size, until the GPU becomes *compute-bound* (busy with maths). After that, a bigger batch only adds latency.
+
+    **Dynamic (server-side) batching.** Clients send single requests. The server holds the first request for a short time (the *batch timeout*), collects the others that arrive, and runs them together. For one request:
+
+    latency = queue wait + batch wait + compute time of the batch.
+
+    Model servers expose these knobs. NVIDIA Triton's dynamic batcher has a maximum queue delay and preferred batch sizes. TorchServe has `batch_size` and `max_batch_delay`.
+
+    **Worked example.** Assumptions (made up, but typical in shape): each batch costs a fixed 8 ms plus 1 ms per item; traffic is 400 requests per second; queueing between batches is ignored, so latencies are optimistic. A batch of $b$ fills in $(b-1)/\lambda$ seconds, so a request waits on average about half of that, $(b-1)/(2\lambda)$.
+
+    <div class="table-wrap">
+
+    | Batch size b | Compute (8 + b) ms | Max throughput b / (8 + b) | Average wait to fill at 400 rps | Rough latency |
+    |---|---|---|---|---|
+    | 1 | 9 ms | 111 rps | 0 | cannot keep up: 400 > 111, the queue grows without limit |
+    | 4 | 12 ms | 333 rps | 3.75 ms | cannot keep up: 400 > 333 |
+    | 8 | 16 ms | 500 rps | 8.75 ms | ≈ 25 ms, but at 80% utilisation |
+    | 16 | 24 ms | 667 rps | 18.75 ms | ≈ 43 ms, 60% utilisation |
+    | 32 | 40 ms | 800 rps | 38.75 ms | ≈ 79 ms, throughput you don't need |
+
+    </div>
+
+    How to read it: without batching this GPU cannot serve the traffic at all. A batch of 8 is the smallest that keeps up, but at 80% utilisation queueing will add a lot (see the previous section). A batch of 16 leaves headroom at a still small latency. A batch of 32 buys throughput you don't need with latency you do. Rule: take the smallest batch that meets peak traffic with headroom.
+
+    The timeout matters at low traffic. At night batches never fill, so every request waits the full timeout. Keep it a small slice of the latency budget, usually a few milliseconds.
+
+    **CPU or GPU?**
+
+    - **Small models** (linear models, gradient-boosted trees, small MLPs) compute in well under a millisecond. A CPU is usually cheaper and simpler, and network and feature fetch dominate the latency anyway.
+    - **Large neural networks** (vision models, transformers) need a GPU, with batching to keep it busy. A GPU at batch size 1 and low traffic is mostly idle and very expensive per request.
+    - **In between**, try a CPU with an optimised runtime (ONNX Runtime, OpenVINO) and int8 weights (see [quantization](../../llm/quantization/)). Benchmark both options at your latency target and compare the cost per 1,000 predictions (see [cost](#cost)).
+
+    **LLMs batch differently.** One answer takes hundreds of steps, and requests finish at different times. So LLM servers use *continuous (in-flight) batching*: they add and remove requests at every token step instead of waiting for a whole batch to finish, and they store the [KV cache](../../llm/kv-cache/) in pages. The [inference optimization](../../llm/inference-optimization/#batching) page covers this, along with time-to-first-token metrics and cost per token.
+  ru: |
+    GPU часто обрабатывает 16 входов почти за то же время, что и один. Веса читаются один раз на batch, а с одним входом большая часть параллельных блоков простаивает. Поэтому пропускная способность (throughput) растёт с размером batch, пока GPU не упрётся в вычисления (станет *compute-bound*). Дальше больший batch только добавляет задержку.
+
+    **Динамический (серверный) batching.** Клиенты шлют одиночные запросы. Сервер придерживает первый запрос на короткое время (*таймаут batch*), собирает пришедшие следом и запускает их вместе. Для одного запроса:
+
+    задержка = ожидание в очереди + ожидание набора batch + время вычисления batch.
+
+    Серверы моделей дают эти настройки. У динамического batcher в NVIDIA Triton есть максимальная задержка в очереди и предпочтительные размеры batch. У TorchServe — `batch_size` и `max_batch_delay`.
+
+    **Разобранный пример.** Допущения (выдуманные, но типичные по форме): каждый batch стоит фиксированные 8 мс плюс 1 мс на элемент; трафик 400 запросов в секунду; очередь между batch не учитываем, поэтому задержки оптимистичны. Batch размера $b$ набирается за $(b-1)/\lambda$ секунд, значит, запрос ждёт в среднем примерно половину этого, $(b-1)/(2\lambda)$.
+
+    <div class="table-wrap">
+
+    | Размер batch b | Вычисление (8 + b) мс | Макс. throughput b / (8 + b) | Среднее ожидание набора при 400 rps | Примерная задержка |
+    |---|---|---|---|---|
+    | 1 | 9 мс | 111 rps | 0 | не справляется: 400 > 111, очередь растёт без предела |
+    | 4 | 12 мс | 333 rps | 3,75 мс | не справляется: 400 > 333 |
+    | 8 | 16 мс | 500 rps | 8,75 мс | ≈ 25 мс, но при загрузке 80% |
+    | 16 | 24 мс | 667 rps | 18,75 мс | ≈ 43 мс, загрузка 60% |
+    | 32 | 40 мс | 800 rps | 38,75 мс | ≈ 79 мс, ненужный запас throughput |
+
+    </div>
+
+    Как читать: без batching эта GPU вообще не справится с трафиком. Batch 8 — наименьший, который успевает, но при загрузке 80% очередь добавит много (см. предыдущий раздел). Batch 16 оставляет запас при всё ещё небольшой задержке. Batch 32 покупает ненужную пропускную способность ценой нужной задержки. Правило: берите наименьший batch, который выдерживает пиковый трафик с запасом.
+
+    Таймаут важен при малом трафике. Ночью batch не набираются, и каждый запрос ждёт весь таймаут. Держите его малой долей бюджета задержки, обычно несколько миллисекунд.
+
+    **CPU или GPU?**
+
+    - **Маленькие модели** (линейные, градиентный бустинг, небольшие MLP) считаются намного быстрее миллисекунды. CPU обычно дешевле и проще, а задержку всё равно в основном дают сеть и получение признаков.
+    - **Большим нейросетям** (модели зрения, трансформеры) нужна GPU, и batching, чтобы её загрузить. GPU с batch 1 при малом трафике в основном простаивает, и каждый запрос стоит очень дорого.
+    - **В промежутке** попробуйте CPU с оптимизированным рантаймом (ONNX Runtime, OpenVINO) и весами int8 (см. [квантизацию](../../llm/quantization/)). Измерьте оба варианта при своей цели по задержке и сравните цену 1000 предсказаний (см. [стоимость](#cost)).
+
+    **LLM собирают batch иначе.** Один ответ занимает сотни шагов, а запросы заканчиваются в разное время. Поэтому серверы LLM используют *непрерывный batching (continuous, in-flight)*: добавляют и убирают запросы на каждом шаге генерации токена, а не ждут, пока закончится весь batch, и хранят [KV cache](../../llm/kv-cache/) страницами. Это разобрано на странице [оптимизации инференса](../../llm/inference-optimization/#batching), вместе с метриками времени до первого токена и ценой токена.
+
+# ---------- code ----------
+h.code: { en: "Code: a minimal online inference service", ru: "Код: минимальный сервис онлайн-инференса" }
+code.body:
+  en: |
+    A provider-neutral sketch in Python with FastAPI. It shows four things interviewers look for: input validation, a micro-batching queue, a deadline and a fallback. It is a sketch, not a production server. A real one adds model loading and warm-up, metrics, logs, authentication and graceful shutdown. Many teams would leave the batching to a model server (next section).
+
+    ```python
+    import asyncio
+    from contextlib import asynccontextmanager
+    from typing import Annotated
+
+    import numpy as np
+    from fastapi import FastAPI, HTTPException
+    from pydantic import BaseModel, Field
+
+    N_FEATURES = 4
+    MAX_BATCH = 16        # largest batch the model sees
+    MAX_WAIT_S = 0.005    # batch timeout: wait at most 5 ms for more requests
+    DEADLINE_S = 0.100    # this service's share of the latency budget
+    MAX_QUEUE = 256       # beyond this, shed load instead of queueing forever
+    MODEL_VERSION = "ctr-2026-12-01"
+
+    W = np.array([0.8, -0.5, 0.3, 0.1], dtype=np.float32)   # stand-in for a real model
+
+    def model_fn(xs: list[list[float]]) -> list[float]:
+        X = np.asarray(xs, dtype=np.float32)                  # (batch, N_FEATURES)
+        return (1.0 / (1.0 + np.exp(-(X @ W)))).tolist()     # one forward pass per batch
+
+    def fallback_score(x: list[float]) -> float:
+        return 0.05                                           # e.g. the average click rate
+
+    Feature = Annotated[float, Field(allow_inf_nan=False)]
+
+    class PredictRequest(BaseModel):
+        features: list[Feature] = Field(min_length=N_FEATURES, max_length=N_FEATURES)
+
+    class PredictResponse(BaseModel):
+        score: float
+        model_version: str
+        fallback: bool = False
+
+    class MicroBatcher:
+        def __init__(self, fn, max_batch, max_wait_s, max_queue):
+            self.fn, self.max_batch, self.max_wait_s = fn, max_batch, max_wait_s
+            self.queue = asyncio.Queue(maxsize=max_queue)
+
+        async def submit(self, x):
+            fut = asyncio.get_running_loop().create_future()
+            self.queue.put_nowait((x, fut))      # raises asyncio.QueueFull when overloaded
+            return await fut
+
+        async def run(self):
+            loop = asyncio.get_running_loop()
+            while True:
+                batch = [await self.queue.get()]          # block until the first request
+                close_at = loop.time() + self.max_wait_s
+                while len(batch) < self.max_batch:        # then collect more, up to the timeout
+                    try:
+                        batch.append(self.queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        left = close_at - loop.time()
+                        if left <= 0:
+                            break
+                        await asyncio.sleep(min(left, 0.001))
+                batch = [(x, f) for x, f in batch if not f.done()]   # drop callers that gave up
+                if not batch:
+                    continue
+                try:
+                    # run the model in a thread so the event loop keeps accepting requests
+                    ys = await asyncio.to_thread(self.fn, [x for x, _ in batch])
+                    for (_, f), y in zip(batch, ys):
+                        if not f.done():
+                            f.set_result(y)
+                except Exception as exc:
+                    for _, f in batch:
+                        if not f.done():
+                            f.set_exception(exc)
+
+    batcher = MicroBatcher(model_fn, MAX_BATCH, MAX_WAIT_S, MAX_QUEUE)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        task = asyncio.create_task(batcher.run())   # load and warm up the model here too
+        yield
+        task.cancel()
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.post("/v1/predict", response_model=PredictResponse)
+    async def predict(req: PredictRequest) -> PredictResponse:
+        # bad input never gets here: FastAPI answers 422 when validation fails
+        try:
+            score = await asyncio.wait_for(batcher.submit(req.features), DEADLINE_S)
+            return PredictResponse(score=score, model_version=MODEL_VERSION)
+        except asyncio.QueueFull:
+            raise HTTPException(503, "overloaded", headers={"Retry-After": "1"})
+        except Exception:                  # timeout or model error: degrade, don't fail
+            return PredictResponse(score=fallback_score(req.features),
+                                   model_version="fallback", fallback=True)
+    ```
+
+    What each part is for:
+
+    - **Validation first.** A wrong length, NaN or infinity never reaches the model; FastAPI answers 422. Many production incidents are bad inputs, not bad models.
+    - **Micro-batching.** The first request opens a batch. The loop collects more for up to `MAX_WAIT_S`, at most `MAX_BATCH`, and one forward pass serves them all.
+    - **Deadline.** `wait_for` gives up after `DEADLINE_S`, and the caller gets the fallback instead of hanging. A timeout does not stop work already running on the GPU. But the batcher skips callers that have already given up, which saves compute exactly when the server is overloaded.
+    - **Load shedding.** The queue is bounded. When it is full, the service answers 503 at once with `Retry-After`. A fast "no" beats a slow timeout, and it keeps latency low for the requests you accept.
+    - **Fallback.** On a timeout or a model error, return a safe default and mark it (`fallback: true`, its own `model_version`). Monitoring can then count fallbacks, and analysts can exclude them.
+    - **`model_version` in every response** links each prediction to the exact artifact, for debugging and rollback.
+    - `asyncio.to_thread` keeps the event loop free while the model runs. Run one process per GPU: with several worker processes, each has its own batcher.
+  ru: |
+    Набросок на Python с FastAPI, без привязки к облаку. Он показывает четыре вещи, которые ищут на собеседовании: проверку входа, очередь с micro-batching, дедлайн и запасной ответ (fallback). Это набросок, а не боевой сервер. В настоящем добавляют загрузку и прогрев модели, метрики, логи, аутентификацию и аккуратное завершение. Многие команды отдали бы batching серверу моделей (следующий раздел).
+
+    ```python
+    import asyncio
+    from contextlib import asynccontextmanager
+    from typing import Annotated
+
+    import numpy as np
+    from fastapi import FastAPI, HTTPException
+    from pydantic import BaseModel, Field
+
+    N_FEATURES = 4
+    MAX_BATCH = 16        # largest batch the model sees
+    MAX_WAIT_S = 0.005    # batch timeout: wait at most 5 ms for more requests
+    DEADLINE_S = 0.100    # this service's share of the latency budget
+    MAX_QUEUE = 256       # beyond this, shed load instead of queueing forever
+    MODEL_VERSION = "ctr-2026-12-01"
+
+    W = np.array([0.8, -0.5, 0.3, 0.1], dtype=np.float32)   # stand-in for a real model
+
+    def model_fn(xs: list[list[float]]) -> list[float]:
+        X = np.asarray(xs, dtype=np.float32)                  # (batch, N_FEATURES)
+        return (1.0 / (1.0 + np.exp(-(X @ W)))).tolist()     # one forward pass per batch
+
+    def fallback_score(x: list[float]) -> float:
+        return 0.05                                           # e.g. the average click rate
+
+    Feature = Annotated[float, Field(allow_inf_nan=False)]
+
+    class PredictRequest(BaseModel):
+        features: list[Feature] = Field(min_length=N_FEATURES, max_length=N_FEATURES)
+
+    class PredictResponse(BaseModel):
+        score: float
+        model_version: str
+        fallback: bool = False
+
+    class MicroBatcher:
+        def __init__(self, fn, max_batch, max_wait_s, max_queue):
+            self.fn, self.max_batch, self.max_wait_s = fn, max_batch, max_wait_s
+            self.queue = asyncio.Queue(maxsize=max_queue)
+
+        async def submit(self, x):
+            fut = asyncio.get_running_loop().create_future()
+            self.queue.put_nowait((x, fut))      # raises asyncio.QueueFull when overloaded
+            return await fut
+
+        async def run(self):
+            loop = asyncio.get_running_loop()
+            while True:
+                batch = [await self.queue.get()]          # block until the first request
+                close_at = loop.time() + self.max_wait_s
+                while len(batch) < self.max_batch:        # then collect more, up to the timeout
+                    try:
+                        batch.append(self.queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        left = close_at - loop.time()
+                        if left <= 0:
+                            break
+                        await asyncio.sleep(min(left, 0.001))
+                batch = [(x, f) for x, f in batch if not f.done()]   # drop callers that gave up
+                if not batch:
+                    continue
+                try:
+                    # run the model in a thread so the event loop keeps accepting requests
+                    ys = await asyncio.to_thread(self.fn, [x for x, _ in batch])
+                    for (_, f), y in zip(batch, ys):
+                        if not f.done():
+                            f.set_result(y)
+                except Exception as exc:
+                    for _, f in batch:
+                        if not f.done():
+                            f.set_exception(exc)
+
+    batcher = MicroBatcher(model_fn, MAX_BATCH, MAX_WAIT_S, MAX_QUEUE)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        task = asyncio.create_task(batcher.run())   # load and warm up the model here too
+        yield
+        task.cancel()
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.post("/v1/predict", response_model=PredictResponse)
+    async def predict(req: PredictRequest) -> PredictResponse:
+        # bad input never gets here: FastAPI answers 422 when validation fails
+        try:
+            score = await asyncio.wait_for(batcher.submit(req.features), DEADLINE_S)
+            return PredictResponse(score=score, model_version=MODEL_VERSION)
+        except asyncio.QueueFull:
+            raise HTTPException(503, "overloaded", headers={"Retry-After": "1"})
+        except Exception:                  # timeout or model error: degrade, don't fail
+            return PredictResponse(score=fallback_score(req.features),
+                                   model_version="fallback", fallback=True)
+    ```
+
+    Зачем нужна каждая часть:
+
+    - **Сначала проверка входа.** Неправильная длина, NaN или бесконечность не доходят до модели; FastAPI отвечает 422. Многие инциденты в проде — это плохие входные данные, а не плохие модели.
+    - **Micro-batching.** Первый запрос открывает batch. Цикл добирает ещё запросы в течение `MAX_WAIT_S`, но не больше `MAX_BATCH`, и один прямой проход обслуживает всех.
+    - **Дедлайн.** `wait_for` сдаётся через `DEADLINE_S`, и вызывающий получает запасной ответ, а не зависает. Таймаут не останавливает работу, которая уже идёт на GPU. Но batcher пропускает тех, кто уже перестал ждать, и это экономит вычисления как раз тогда, когда сервер перегружен.
+    - **Сброс нагрузки (load shedding).** Очередь ограничена. Когда она полна, сервис сразу отвечает 503 с `Retry-After`. Быстрое «нет» лучше медленного таймаута, и задержка принятых запросов остаётся низкой.
+    - **Запасной ответ (fallback).** При таймауте или ошибке модели верните безопасное значение по умолчанию и пометьте его (`fallback: true`, своя `model_version`). Тогда мониторинг может считать такие ответы, а аналитики — исключать их.
+    - **`model_version` в каждом ответе** связывает предсказание с точным артефактом модели — для отладки и отката.
+    - `asyncio.to_thread` оставляет цикл событий свободным, пока работает модель. Запускайте один процесс на GPU: если процессов несколько, у каждого свой batcher.
+
+# ---------- packaging and servers ----------
+h.packaging: { en: "Packaging and model servers", ru: "Упаковка моделей и серверы моделей" }
+packaging.teaser: { en: "Export formats (ONNX, torch.export, TensorRT), a map of serving tools, and when a plain web app is enough.", ru: "Форматы экспорта (ONNX, torch.export, TensorRT), карта инструментов сервинга и когда хватает обычного веб-приложения." }
+packaging.body:
+  en: |
+    A model trained in a notebook is Python code plus weights. Production wants a fixed, versioned artifact that loads fast and behaves the same everywhere.
+
+    **Formats:**
+
+    - **ONNX.** An open format for the model's computation graph. You export from PyTorch, TensorFlow or scikit-learn (through converters) and run it with ONNX Runtime on CPU or GPU, or pass it on to TensorRT or OpenVINO. Good for portability and for taking Python out of the serving path.
+    - **TorchScript and torch.export.** TorchScript was PyTorch's older export path. The PyTorch docs now mark it as deprecated and point to `torch.export`, which captures the whole graph ahead of time.
+    - **TensorRT engines.** NVIDIA's compiler builds an optimised engine for a GPU: fused layers, fp16, int8 or fp8 kernels. Very fast. But by default an engine works only with the TensorRT version and the GPU type it was built for, so build one per target in CI.
+    - **Weights plus your own code** (for example a safetensors checkpoint or a pickled scikit-learn model). The simplest option, but the serving image must pin the exact library versions. Loading a pickle can run arbitrary code, so load only files you trust.
+
+    **Test every export.** Run the original and the exported model on a few hundred real inputs and compare the outputs within a tolerance. Export can quietly change behaviour: dynamic shapes, control flow, or preprocessing that was left out of the graph.
+
+    **A map of serving tools** (what each is for, not a ranking):
+
+    <div class="table-wrap">
+
+    | Tool | What it is for |
+    |---|---|
+    | NVIDIA Triton Inference Server | fast server for many frameworks (TensorRT, ONNX, PyTorch, Python and other backends); dynamic batching, many models and several copies of a model per GPU, model pipelines (ensembles) |
+    | TorchServe | PyTorch's serving tool; its GitHub project was archived in 2025 and is no longer maintained, so avoid it for new systems |
+    | KServe | serving on Kubernetes: a standard `InferenceService` resource, request-based autoscaling and scale-to-zero through Knative, canary traffic splits; runs other servers inside |
+    | BentoML | Python-first packaging: wrap the model and its pre- and post-processing in a service, build a container; adaptive batching |
+    | Ray Serve | serving on Ray: Python apps that combine several models and business logic, with each part scaled on its own |
+    | ONNX Runtime, OpenVINO | inference runtimes (libraries, not servers) that you embed in your own service |
+    | vLLM, SGLang | LLM engines with continuous batching and paged KV memory; Hugging Face's TGI is now in maintenance mode. See [choosing an engine](../../llm/inference-optimization/#choose) |
+    | managed endpoints | cloud services (for example SageMaker, Vertex AI or Azure ML endpoints) that run your container with autoscaling |
+
+    </div>
+
+    **Model server or a plain web app?** A FastAPI app like the sketch above is fine when the model is small, runs on a CPU and traffic is modest. Move to a model server when you need GPU batching, many models on one GPU, several framework backends, or high request rates without Python overhead.
+
+    A common split: a thin application service (authentication, feature fetch, business rules) calls a model server over gRPC or HTTP. The GPU server stays simple, and each part scales on its own. Keep the preprocessing either inside the model artifact or in code shared with training, otherwise you invite [training-serving skew](#skew).
+  ru: |
+    Модель, обученная в ноутбуке, — это код на Python плюс веса. Продакшену нужен неизменный артефакт с версией, который быстро загружается и везде ведёт себя одинаково.
+
+    **Форматы:**
+
+    - **ONNX.** Открытый формат графа вычислений модели. Модель экспортируют из PyTorch, TensorFlow или scikit-learn (через конвертеры) и запускают в ONNX Runtime на CPU или GPU, либо передают дальше в TensorRT или OpenVINO. Хорош для переносимости и чтобы убрать Python из пути обработки запроса.
+    - **TorchScript и torch.export.** TorchScript — старый путь экспорта в PyTorch. Документация PyTorch теперь помечает его как устаревший (deprecated) и советует `torch.export`, который заранее захватывает весь граф.
+    - **Движки TensorRT (engines).** Компилятор NVIDIA собирает оптимизированный движок под GPU: слитые слои, ядра fp16, int8 или fp8. Очень быстро. Но по умолчанию движок работает только с той версией TensorRT и тем типом GPU, под которые собран, поэтому собирайте его под каждую цель в CI.
+    - **Веса плюс свой код** (например, чекпойнт safetensors или сохранённая через pickle модель scikit-learn). Самый простой вариант, но в образе для сервинга нужно зафиксировать точные версии библиотек. Загрузка pickle может выполнить произвольный код, поэтому грузите только файлы, которым доверяете.
+
+    **Проверяйте каждый экспорт.** Прогоните исходную и экспортированную модель на нескольких сотнях реальных входов и сравните выходы с допуском. Экспорт может тихо изменить поведение: динамические размеры, ветвления в коде или предобработка, которая не попала в граф.
+
+    **Карта инструментов сервинга** (для чего каждый, а не рейтинг):
+
+    <div class="table-wrap">
+
+    | Инструмент | Для чего |
+    |---|---|
+    | NVIDIA Triton Inference Server | быстрый сервер для многих фреймворков (TensorRT, ONNX, PyTorch, Python и другие бэкенды); динамический batching, много моделей и несколько копий модели на GPU, цепочки моделей (ensembles) |
+    | TorchServe | инструмент сервинга от PyTorch; его проект на GitHub переведён в архив в 2025 году и больше не поддерживается, для новых систем его не берите |
+    | KServe | сервинг в Kubernetes: стандартный ресурс `InferenceService`, autoscaling по запросам и scale-to-zero через Knative, разделение трафика для canary; внутри запускает другие серверы |
+    | BentoML | упаковка с упором на Python: модель с пред- и постобработкой оборачивается в сервис и собирается в контейнер; адаптивный batching |
+    | Ray Serve | сервинг на Ray: приложения на Python, которые объединяют несколько моделей и бизнес-логику и масштабируют каждую часть отдельно |
+    | ONNX Runtime, OpenVINO | рантаймы для инференса (библиотеки, а не серверы), которые встраивают в свой сервис |
+    | vLLM, SGLang | движки для LLM с непрерывным batching и страничной памятью под KV; TGI от Hugging Face теперь в режиме поддержки (maintenance mode). См. [выбор движка](../../llm/inference-optimization/#choose) |
+    | управляемые endpoint (managed endpoints) | облачные сервисы (например, endpoint в SageMaker, Vertex AI или Azure ML), которые запускают ваш контейнер с autoscaling |
+
+    </div>
+
+    **Сервер моделей или обычное веб-приложение?** Приложения на FastAPI, как в наброске выше, хватает, когда модель маленькая, работает на CPU, а трафик умеренный. Переходите на сервер моделей, когда нужны batching на GPU, много моделей на одной GPU, несколько фреймворков или высокая частота запросов без накладных расходов Python.
+
+    Частая схема: тонкий сервис приложения (аутентификация, получение признаков, бизнес-правила) вызывает сервер моделей по gRPC или HTTP. Сервер на GPU остаётся простым, и каждая часть масштабируется отдельно. Предобработку держите либо внутри артефакта модели, либо в коде, общем с обучением, иначе получите [training-serving skew](#skew).
+
+# ---------- scaling ----------
+h.scaling: { en: "Scaling: autoscaling, cold starts and capacity planning", ru: "Масштабирование: autoscaling, холодный старт и планирование мощностей" }
+scaling.teaser: { en: "What to scale on, why GPU cold starts take minutes, a capacity plan with Erlang C in Python, and sharing GPUs between models.", ru: "По какому сигналу масштабироваться, почему холодный старт GPU занимает минуты, план мощностей через Erlang C на Python и как делить GPU между моделями." }
+scaling.body:
+  en: |
+    Traffic often swings several times between night and day, and spikes come without warning. Too few replicas break the latency target; too many burn money.
+
+    **What to scale on.** The Kubernetes Horizontal Pod Autoscaler (HPA) adds or removes replicas to keep a metric near a target. CPU utilisation is the usual default, and for GPU inference it is a poor signal: the CPU can sit at 10% while the GPU queue overflows. Better signals:
+
+    - **queue depth** or **in-flight requests per replica** (concurrency). By Little's law this is throughput × latency, so it rises early when either one grows;
+    - **requests per second per replica**, compared with the safe rate you measured in a load test;
+    - GPU utilisation as reported by `nvidia-smi` is a weak signal: it says that some kernel was running, not how much of the GPU it used.
+
+    HPA can scale on such custom metrics, for example from Prometheus through an adapter. KServe in its serverless mode uses Knative, which scales on concurrency or requests per second and can scale to zero when there is no traffic.
+
+    **Cold starts.** A new GPU replica is not ready in seconds. It needs:
+
+    1. a node: if the cluster has no free GPU machine, the cloud must provision one, often in minutes;
+    2. the container image: images with CUDA and ML frameworks are often several GB;
+    3. the weights: GBs read from object storage into GPU memory;
+    4. warm-up: the first requests trigger compilation and memory allocation.
+
+    Together this can take minutes, so the autoscaler must act before the queue explodes, not after. Mitigations:
+
+    - keep a **minimum of warm replicas**; use scale-to-zero only for rarely used models where a slow first request is acceptable;
+    - **scheduled or predictive scaling** before known peaks (morning traffic, a marketing push);
+    - smaller images, images pulled to nodes in advance, weights cached on a fast local disk;
+    - a **readiness probe** that passes only after warm-up, so traffic never hits a replica that is still loading.
+
+    **Scale up fast, scale down slowly.** When load hovers near a threshold, the autoscaler can add and remove replicas in a loop (*flapping*). A delay before scaling down prevents it. HPA has a scale-down stabilization window for this, 5 minutes by default.
+
+    **Capacity planning, a worked example.** Assumptions: peak traffic 200 requests per second; each replica handles one request at a time, 50 ms on average ($\mu = 20$ per second); random arrivals; target: p99 queue wait under 50 ms. The offered load is $a = 200/20 = 10$, so 11 replicas is the bare minimum to keep up.
+
+    ```python
+    import math
+
+    def erlang_c(c, a):
+        """M/M/c: probability that a request has to wait. a = lam / mu, needs a < c."""
+        top = a**c / math.factorial(c) * c / (c - a)
+        return top / (sum(a**k / math.factorial(k) for k in range(c)) + top)
+
+    lam, mu = 200.0, 20.0          # 200 rps at peak; 50 ms per request = 20 per second per replica
+    a = lam / mu                   # offered load: 10 replicas' worth of work
+    for c in range(11, 16):
+        C = erlang_c(c, a)
+        spare = c * mu - lam                             # spare capacity, requests per second
+        mean_wait = C / spare
+        p99_wait = max(0.0, math.log(C / 0.01) / spare)  # from P(wait > t) = C * exp(-spare * t)
+        print(f"{c} replicas  util {a / c:.0%}  P(wait) {C:.0%}  "
+              f"mean {mean_wait * 1e3:.1f} ms  p99 {p99_wait * 1e3:.0f} ms")
+    ```
+
+    <div class="table-wrap">
+
+    | Replicas | Utilisation | P(wait) | Mean wait | p99 wait |
+    |---|---|---|---|---|
+    | 11 | 91% | 68% | 34 ms | 211 ms |
+    | 12 | 83% | 45% | 11 ms | 95 ms |
+    | 13 | 77% | 29% | 4.8 ms | 56 ms |
+    | 14 | 71% | 17% | 2.2 ms | 36 ms |
+    | 15 | 67% | 10% | 1.0 ms | 23 ms |
+
+    </div>
+
+    So 14 replicas meet the target at peak. Eleven are "enough" by average throughput, but their p99 wait is four times the target. Then add a spare replica or a zone's worth for failures, and cover the minutes the autoscaler needs to react.
+
+    Batching servers are not M/M/c. Use the formula for a first estimate in an interview or a design doc. Then measure the real latency-vs-load curve with a load test (realistic payloads, the real mix of request sizes) and set the safe rate per replica from it.
+
+    **Many models, one GPU.** With hundreds of small models (per customer, per country), one GPU per model wastes money. Options:
+
+    - several models in one server process; Triton, for example, loads many models and can run several copies of one model on a GPU at once;
+    - load models on demand and evict rarely used ones (a cache miss costs a cold start);
+    - split the GPU: NVIDIA MIG divides data-centre GPUs such as the A100 and H100 into isolated slices; time-slicing shares a GPU without isolation;
+    - for LLM fine-tunes: one base model with many LoRA adapters (see [inference optimization](../../llm/inference-optimization/#choose)).
+
+    The trade-off: denser packing saves money but adds noisy neighbours (one model's spike raises another's latency) and cold starts on cache misses.
+  ru: |
+    Трафик часто меняется в разы между ночью и днём, а всплески приходят без предупреждения. Мало реплик — нарушается цель по задержке; много — сгорают деньги.
+
+    **По какому сигналу масштабироваться.** Horizontal Pod Autoscaler (HPA) в Kubernetes добавляет или убирает реплики, чтобы держать метрику около цели. Обычно по умолчанию берут загрузку CPU, но для инференса на GPU это плохой сигнал: CPU может быть загружен на 10%, пока очередь к GPU переполняется. Сигналы получше:
+
+    - **длина очереди** или **число запросов в обработке на реплику** (concurrency). По закону Литтла это throughput × задержка, поэтому сигнал растёт рано, когда растёт любое из двух;
+    - **запросы в секунду на реплику** в сравнении с безопасной частотой, измеренной в нагрузочном тесте;
+    - загрузка GPU, которую показывает `nvidia-smi`, — слабый сигнал: она говорит, что какое-то ядро работало, а не какую долю GPU оно занимало.
+
+    HPA умеет масштабироваться по таким своим метрикам, например из Prometheus через адаптер. KServe в serverless-режиме использует Knative, который масштабирует по concurrency или по запросам в секунду и умеет уменьшать число реплик до нуля, когда трафика нет (scale-to-zero).
+
+    **Холодный старт (cold start).** Новая реплика на GPU не готова за секунды. Ей нужны:
+
+    1. узел: если в кластере нет свободной машины с GPU, облако должно её выделить, часто за минуты;
+    2. образ контейнера: образы с CUDA и ML-фреймворками часто весят несколько ГБ;
+    3. веса: гигабайты из объектного хранилища в память GPU;
+    4. прогрев: первые запросы запускают компиляцию и выделение памяти.
+
+    Вместе это может занять минуты, поэтому autoscaler должен действовать до того, как очередь взорвётся, а не после. Что помогает:
+
+    - держать **минимум прогретых реплик**; scale-to-zero — только для редко используемых моделей, где медленный первый запрос допустим;
+    - **масштабирование по расписанию или по прогнозу** перед известными пиками (утренний трафик, маркетинговая акция);
+    - образы поменьше, образы, заранее скачанные на узлы, веса в кэше на быстром локальном диске;
+    - **readiness probe** (проверка готовности), которая проходит только после прогрева, чтобы трафик не попадал на реплику, которая ещё загружается.
+
+    **Расти быстро, уменьшаться медленно.** Когда нагрузка колеблется около порога, autoscaler может добавлять и убирать реплики по кругу (*flapping*). Это лечит задержка перед уменьшением. У HPA для этого есть окно стабилизации при уменьшении (scale-down stabilization window), по умолчанию 5 минут.
+
+    **Планирование мощностей, разобранный пример.** Допущения: пиковый трафик 200 запросов в секунду; каждая реплика обрабатывает один запрос за раз, в среднем 50 мс ($\mu = 20$ в секунду); случайные приходы; цель: p99 ожидания в очереди меньше 50 мс. Предлагаемая нагрузка $a = 200/20 = 10$, значит, 11 реплик — голый минимум, чтобы вообще успевать.
+
+    ```python
+    import math
+
+    def erlang_c(c, a):
+        """M/M/c: probability that a request has to wait. a = lam / mu, needs a < c."""
+        top = a**c / math.factorial(c) * c / (c - a)
+        return top / (sum(a**k / math.factorial(k) for k in range(c)) + top)
+
+    lam, mu = 200.0, 20.0          # 200 rps at peak; 50 ms per request = 20 per second per replica
+    a = lam / mu                   # offered load: 10 replicas' worth of work
+    for c in range(11, 16):
+        C = erlang_c(c, a)
+        spare = c * mu - lam                             # spare capacity, requests per second
+        mean_wait = C / spare
+        p99_wait = max(0.0, math.log(C / 0.01) / spare)  # from P(wait > t) = C * exp(-spare * t)
+        print(f"{c} replicas  util {a / c:.0%}  P(wait) {C:.0%}  "
+              f"mean {mean_wait * 1e3:.1f} ms  p99 {p99_wait * 1e3:.0f} ms")
+    ```
+
+    <div class="table-wrap">
+
+    | Реплик | Загрузка | P(ждать) | Среднее ожидание | p99 ожидания |
+    |---|---|---|---|---|
+    | 11 | 91% | 68% | 34 мс | 211 мс |
+    | 12 | 83% | 45% | 11 мс | 95 мс |
+    | 13 | 77% | 29% | 4,8 мс | 56 мс |
+    | 14 | 71% | 17% | 2,2 мс | 36 мс |
+    | 15 | 67% | 10% | 1,0 мс | 23 мс |
+
+    </div>
+
+    Значит, 14 реплик выполняют цель в пик. Одиннадцати «хватает» по средней пропускной способности, но их p99 ожидания в четыре раза больше цели. Дальше добавьте запасную реплику или запас на целую зону на случай отказов и покройте минуты, которые нужны autoscaler на реакцию.
+
+    Серверы с batching — не M/M/c. Используйте формулу для первой оценки на собеседовании или в дизайн-документе. Потом измерьте настоящую кривую «задержка от нагрузки» нагрузочным тестом (реалистичные данные, настоящая смесь размеров запросов) и по ней задайте безопасную частоту на реплику.
+
+    **Много моделей на одной GPU.** Когда у вас сотни маленьких моделей (на клиента, на страну), GPU на каждую — пустая трата денег. Варианты:
+
+    - несколько моделей в одном процессе сервера; например, Triton загружает много моделей и может одновременно запускать несколько копий одной модели на GPU;
+    - загружать модели по требованию и выгружать редко используемые (промах кэша стоит холодного старта);
+    - делить GPU: NVIDIA MIG делит GPU для дата-центров, такие как A100 и H100, на изолированные части; time-slicing делит GPU по времени без изоляции;
+    - для дообученных LLM: одна базовая модель и много адаптеров LoRA (см. [оптимизацию инференса](../../llm/inference-optimization/#choose)).
+
+    Компромисс: плотная упаковка экономит деньги, но добавляет шумных соседей (всплеск одной модели повышает задержку другой) и холодные старты при промахах кэша.
+
+# ---------- deployment strategies ----------
+h.deploy: { en: "Deployment strategies: shadow, canary, blue-green", ru: "Стратегии выкатки: shadow, canary, blue-green" }
+deploy.body:
+  en: |
+    A new model can pass every offline test and still be worse in production: a feature missing online, a slower code path, a new input pattern, a change in how users react. So you never switch all traffic at once without a way back. The usual strategies:
+
+    - **Shadow (mirroring).** Copy live requests to the new model too, but show users only the old model's answers. Compare outputs, latency and errors. No user impact. It catches crashes, skew and latency problems. It cannot measure how users react, because users never see the new answers. It costs the compute for the copy.
+    - **Canary.** Send a small share of real traffic to the new version (1%, then 5%, 25%, 50%, 100%). Compare it with the old version on *guardrail metrics*: errors, latency and key business numbers that must not get worse (see [metrics](../metrics/#design)). If a guardrail is worse, roll back automatically. Few users meet a bad model.
+    - **Blue-green.** Run two full environments: blue (current) and green (new). Test green, then switch all traffic to it at once at the load balancer. Rollback is switching back, instantly. It needs double capacity during the switch, and the switch exposes everyone at once.
+    - **Big-bang (replace in place).** Swap the model for everyone. Simple, with no safety net.
+    - **A/B test.** A designed experiment: users are split at random between versions for a fixed time to measure business impact (clicks, revenue, retention) with proper statistics. Its goal is a decision about value, not safety. A page on A/B testing is planned.
+    - **Feature flags.** Turn the new model on for chosen groups (employees first, one country, one customer) without a redeploy, and off again instantly.
+
+    The simulation below releases a new model version that hides a regression. Compare the strategies on two things: how many users meet the bad version before anyone notices, and how quickly traffic goes back to the old one. Guardrail metrics and automatic rollback decide when that happens.
+  ru: |
+    Новая модель может пройти все офлайн-тесты и всё равно оказаться хуже в проде: признак, которого нет онлайн, более медленная ветка кода, новый вид входных данных, другая реакция пользователей. Поэтому весь трафик никогда не переключают разом без пути назад. Обычные стратегии:
+
+    - **Shadow (теневой режим, зеркалирование).** Копируйте живые запросы ещё и в новую модель, но показывайте пользователям только ответы старой. Сравнивайте выходы, задержку и ошибки. Пользователи ничего не замечают. Ловит падения, skew и проблемы с задержкой. Не может измерить реакцию пользователей: они новых ответов не видят. Стоит вычислений на копию.
+    - **Canary.** Отправьте на новую версию небольшую долю реального трафика (1%, потом 5%, 25%, 50%, 100%). Сравнивайте её со старой по *guardrail-метрикам*: ошибкам, задержке и ключевым бизнес-показателям, которые не должны ухудшаться (см. [метрики](../metrics/#design)). Если guardrail хуже — автоматический откат (rollback). Плохую модель увидят немногие.
+    - **Blue-green.** Держите два полных окружения: blue (текущее) и green (новое). Проверьте green, затем переключите на него весь трафик разом на балансировщике. Откат — переключить обратно, мгновенно. Во время переключения нужна двойная мощность, а само переключение затрагивает сразу всех.
+    - **Big-bang (замена на месте).** Заменить модель для всех. Просто и без страховки.
+    - **A/B-тест.** Спланированный эксперимент: пользователей случайно делят между версиями на фиксированное время, чтобы со строгой статистикой измерить влияние на бизнес (клики, выручку, удержание). Его цель — решение о пользе, а не о безопасности. Страница про A/B-тесты запланирована.
+    - **Feature flags (флаги функций).** Включайте новую модель для выбранных групп (сначала сотрудники, одна страна, один клиент) без новой выкатки и так же мгновенно выключайте.
+
+    Симуляция ниже выкатывает новую версию модели со скрытой регрессией. Сравните стратегии по двум вещам: сколько пользователей увидят плохую версию, прежде чем это заметят, и как быстро трафик вернётся на старую. Когда это случится, решают guardrail-метрики и автоматический откат.
+
+deploy.after:
+  en: |
+    <div class="table-wrap">
+
+    | Strategy | What it catches | Users hit if the model is bad | Extra cost | Rollback |
+    |---|---|---|---|---|
+    | shadow | crashes, errors, latency, output differences, skew | none | compute for the copy | nothing to roll back |
+    | canary | the above, plus effects on real users if the share and the time give enough data | the canary share | a second deployment, automated analysis | fast: shift the traffic back |
+    | blue-green | problems that show up quickly after the switch | everyone, until you switch back | double capacity during the switch | instant |
+    | big-bang | whatever you happen to notice | everyone | none | slow: redeploy the old version |
+    | A/B test | business impact, measured properly | the test group, for the length of the test | traffic and calendar time | fast |
+
+    </div>
+
+    A typical path: offline evaluation → shadow → canary with automated analysis → full rollout. Use an A/B test when the question is "is it better?" rather than "is it safe?". Shadow goes first because it catches the cheap failures without exposing anyone.
+
+    A rollback is fast only if the old version is still running, or can be started in seconds. Tooling on Kubernetes automates the steps: Argo Rollouts and Flagger run canary and blue-green releases with metric checks, and Kayenta, open-sourced by Netflix and Google in 2018, does automated canary analysis for Spinnaker.
+  ru: |
+    <div class="table-wrap">
+
+    | Стратегия | Что ловит | Кого задевает плохая модель | Доп. стоимость | Откат |
+    |---|---|---|---|---|
+    | shadow | падения, ошибки, задержку, расхождение выходов, skew | никого | вычисления на копию | откатывать нечего |
+    | canary | то же, плюс влияние на реальных пользователей, если доли и времени хватает для данных | долю canary | второй деплой, автоматический анализ | быстро: вернуть трафик |
+    | blue-green | проблемы, которые видны сразу после переключения | всех, пока не переключите обратно | двойная мощность на время переключения | мгновенно |
+    | big-bang | что случайно заметите | всех | нет | медленно: заново выкатить старую версию |
+    | A/B-тест | влияние на бизнес, измеренное правильно | тестовую группу на время теста | трафик и календарное время | быстро |
+
+    </div>
+
+    Типичный путь: офлайн-оценка → shadow → canary с автоматическим анализом → полная выкатка. A/B-тест нужен, когда вопрос «стало ли лучше?», а не «безопасно ли?». Shadow идёт первым, потому что ловит дешёвые поломки, никого не задевая.
+
+    Откат быстрый, только если старая версия ещё работает или запускается за секунды. В Kubernetes шаги автоматизируют инструменты: Argo Rollouts и Flagger проводят canary- и blue-green-выкатки с проверкой метрик, а Kayenta, которую Netflix и Google открыли в 2018 году, делает автоматический анализ canary для Spinnaker.
+
+canary.teaser: { en: "Why a 1% canary often cannot see a small regression: the sample-size arithmetic, and what to do about it.", ru: "Почему canary на 1% часто не видит маленькую регрессию: арифметика размера выборки и что с этим делать." }
+canary.body:
+  en: |
+    A canary protects you only if it can detect a regression before the ramp continues. Small traffic shares and small effects need surprisingly long.
+
+    **Setup (labelled assumptions).** The service gets 200 requests per second. The baseline error rate is $p_0 = 1\%$. The new model has a hidden regression to $p_1 = 1.2\%$, which is 20% worse in relative terms. The canary gets 1% of traffic, that is 2 requests per second. The old version gets 99%, so its error rate is known almost exactly.
+
+    **How many canary requests?** Use a one-sided test at significance 5% ($z_\alpha = 1.645$) with 80% power ($z_\beta = 0.84$), comparing the canary with a known baseline:
+
+    $$
+    n \approx \left(\frac{z_\alpha\sqrt{p_0(1-p_0)} + z_\beta\sqrt{p_1(1-p_1)}}{p_1 - p_0}\right)^2
+    $$
+
+    In words: the difference you want to see must be about $1.645 + 0.84 \approx 2.5$ times the noise of the measurement. Plug in the numbers:
+
+    $$
+    n \approx \left(\frac{1.645 \cdot 0.0995 + 0.84 \cdot 0.109}{0.002}\right)^2 \approx 16{,}300
+    $$
+
+    At 2 canary requests per second that is $16{,}300 / 2 \approx 8{,}150$ s, about **2.3 hours** at the 1% stage. A sanity check with standard errors: after 10,000 canary requests, the standard error of a 1% rate is $\sqrt{0.01 \cdot 0.99 / 10{,}000} \approx 0.1$ percentage points. A rise of 0.2 points is only two standard errors: borderline.
+
+    <div class="table-wrap">
+
+    | Regression | Canary requests needed | Time at 1% (2 rps) | Time at 5% (10 rps) |
+    |---|---|---|---|
+    | 1.0% → 1.1% (+10%) | ≈ 63,000 | ≈ 8.8 h | ≈ 1.8 h |
+    | 1.0% → 1.2% (+20%) | ≈ 16,300 | ≈ 2.3 h | ≈ 27 min |
+    | 1.0% → 1.5% (+50%) | ≈ 2,800 | ≈ 24 min | ≈ 5 min |
+    | 1.0% → 5% (badly broken) | ≈ 75 | ≈ 40 s | ≈ 8 s |
+
+    </div>
+
+    **What follows from this:**
+
+    - **Gross failures show up fast** even at 1%: crashes, timeouts, a five-times error rate, a latency jump. Subtle quality regressions do not.
+    - **Peeking inflates false alarms.** Watching a dashboard and stopping "when it looks bad" is many tests in a row. Use fixed analysis windows, or sequential tests built for repeated looks.
+    - **Many guardrails, many false alarms.** With 20 independent guardrails each tested at 5%, a perfectly good model fails at least one with probability $1 - 0.95^{20} \approx 64\%$. Pick a few guardrails and correct for multiple tests.
+    - **Delayed labels can't be judged in a canary at all.** Was the loan repaid? Did the user churn? Use fast proxies, a longer A/B test, or a long-running holdout group.
+    - **Ways to get more power:** a larger share once the gross checks pass, longer stages, sensitive metrics (per-request errors, latency, how far the new model's predictions move from the old one's), and shadow comparisons, which see all traffic at no user risk.
+    - Compare canary and baseline **in the same time window**, not against yesterday, and route by user so one user always sees one version.
+  ru: |
+    Canary защищает, только если успевает заметить регрессию до того, как доля трафика вырастет дальше. Маленьким долям трафика и маленьким эффектам нужно на удивление много времени.
+
+    **Постановка (допущения названы).** Сервис получает 200 запросов в секунду. Базовая доля ошибок $p_0 = 1\%$. У новой модели скрытая регрессия до $p_1 = 1.2\%$, то есть на 20% хуже в относительных числах. Canary получает 1% трафика, то есть 2 запроса в секунду. Старая версия получает 99%, поэтому её доля ошибок известна почти точно.
+
+    **Сколько нужно запросов в canary?** Возьмём односторонний тест с уровнем значимости 5% ($z_\alpha = 1.645$) и мощностью 80% ($z_\beta = 0.84$) и сравним canary с известным базовым уровнем:
+
+    $$
+    n \approx \left(\frac{z_\alpha\sqrt{p_0(1-p_0)} + z_\beta\sqrt{p_1(1-p_1)}}{p_1 - p_0}\right)^2
+    $$
+
+    Словами: разница, которую вы хотите увидеть, должна быть примерно в $1.645 + 0.84 \approx 2.5$ раза больше шума измерения. Подставим числа:
+
+    $$
+    n \approx \left(\frac{1.645 \cdot 0.0995 + 0.84 \cdot 0.109}{0.002}\right)^2 \approx 16{,}300
+    $$
+
+    При 2 запросах в секунду в canary это $16{,}300 / 2 \approx 8{,}150$ с, около **2,3 часа** на этапе 1%. Проверка через стандартную ошибку: после 10 000 запросов в canary стандартная ошибка доли 1% равна $\sqrt{0.01 \cdot 0.99 / 10{,}000} \approx 0.1$ процентного пункта. Рост на 0,2 пункта — всего две стандартные ошибки: на грани.
+
+    <div class="table-wrap">
+
+    | Регрессия | Нужно запросов в canary | Время при 1% (2 rps) | Время при 5% (10 rps) |
+    |---|---|---|---|
+    | 1,0% → 1,1% (+10%) | ≈ 63 000 | ≈ 8,8 ч | ≈ 1,8 ч |
+    | 1,0% → 1,2% (+20%) | ≈ 16 300 | ≈ 2,3 ч | ≈ 27 мин |
+    | 1,0% → 1,5% (+50%) | ≈ 2800 | ≈ 24 мин | ≈ 5 мин |
+    | 1,0% → 5% (сломано всерьёз) | ≈ 75 | ≈ 40 с | ≈ 8 с |
+
+    </div>
+
+    **Что из этого следует:**
+
+    - **Грубые поломки видны быстро** даже на 1%: падения, таймауты, ошибок в пять раз больше, скачок задержки. Тонкие регрессии качества — нет.
+    - **Подглядывание раздувает ложные тревоги.** Смотреть на дашборд и останавливаться, «когда выглядит плохо», — это много тестов подряд. Используйте фиксированные окна анализа или последовательные тесты, рассчитанные на повторные взгляды.
+    - **Много guardrail — много ложных тревог.** При 20 независимых guardrail, каждый на уровне 5%, отличная модель провалит хотя бы один с вероятностью $1 - 0.95^{20} \approx 64\%$. Выберите несколько guardrail и сделайте поправку на множественные проверки.
+    - **Отложенные метки в canary не оценить вообще.** Вернули ли кредит? Ушёл ли пользователь? Нужны быстрые заменители (proxy), более долгий A/B-тест или долгоживущая контрольная группа (holdout).
+    - **Как получить больше мощности теста:** долю побольше после того, как прошли грубые проверки, этапы подлиннее, чувствительные метрики (ошибки на запрос, задержка, насколько предсказания новой модели отходят от старой) и shadow-сравнения, которые видят весь трафик без риска для пользователей.
+    - Сравнивайте canary и базовую версию **в одном и том же окне времени**, а не со вчерашним днём, и распределяйте по пользователям, чтобы один пользователь всегда видел одну версию.
+
+# ---------- registry ----------
+h.registry: { en: "Model registry, versioning and rollback", ru: "Registry моделей, версии и откат" }
+registry.teaser: { en: "What a registry entry must hold, immutable artifacts, aliases, and why a rollback must be a pointer change.", ru: "Что должна хранить запись в registry, неизменные артефакты, алиасы и почему откат должен быть сменой указателя." }
+registry.body:
+  en: |
+    At 3 a.m. during an incident someone asks: which model is serving, what changed, and how do we go back? A model registry answers in a minute.
+
+    **Each model version should carry:**
+
+    - **Lineage:** the training data snapshot (or its version or hash), the code commit, the hyperparameters, the environment (library versions, container image).
+    - **Evaluation results:** offline metrics on the standard test sets and important slices, and who approved the version.
+    - **Signature:** the input schema and output format (names, types, shapes), so the serving side can check that a request fits.
+    - **Stage or alias:** a name such as `champion` that points to the version now serving. MLflow's Model Registry used fixed stages (Staging, Production, Archived). Since MLflow 2.9 these stages are deprecated in favour of aliases (for example `@champion`) and tags.
+
+    **Rules:**
+
+    - **Immutable artifacts.** Version 17 always means the same bytes. Never overwrite a model file in place. Store a hash and check it when the server loads the model.
+    - **Reproducible builds.** The serving image is built from pinned versions, so the same tag gives the same container.
+    - **Rollback is moving a pointer.** Point the alias back to version 16 and let the servers reload it, or shift traffic back to the old deployment that is still running. No retraining and no rebuild under pressure.
+    - **Keep the old version warm** for a while after a rollout, so a rollback takes seconds, not a cold start.
+    - **Version everything the model depends on:** preprocessing code, tokenizer, feature definitions, thresholds, calibration. Rolling back the model while keeping a new feature pipeline is not a real rollback.
+  ru: |
+    В 3 часа ночи во время инцидента кто-то спрашивает: какая модель сейчас работает, что изменилось и как вернуться назад? Registry моделей отвечает за минуту.
+
+    **Каждая версия модели должна хранить:**
+
+    - **Происхождение (lineage):** снимок обучающих данных (или его версию либо хеш), коммит кода, гиперпараметры, окружение (версии библиотек, образ контейнера).
+    - **Результаты оценки:** офлайн-метрики на стандартных тестовых наборах и важных срезах и кто одобрил версию.
+    - **Сигнатуру (signature):** схему входа и формат выхода (имена, типы, размерности), чтобы сторона сервинга могла проверить, подходит ли запрос.
+    - **Стадию или алиас (stage, alias):** имя вроде `champion`, которое указывает на версию, работающую сейчас. Model Registry в MLflow использовал фиксированные стадии (Staging, Production, Archived). Начиная с MLflow 2.9 они помечены устаревшими, вместо них — алиасы (например, `@champion`) и теги.
+
+    **Правила:**
+
+    - **Неизменные артефакты.** Версия 17 всегда означает одни и те же байты. Никогда не перезаписывайте файл модели на месте. Храните хеш и проверяйте его, когда сервер загружает модель.
+    - **Воспроизводимая сборка.** Образ для сервинга собирается из зафиксированных версий, поэтому один и тот же тег даёт один и тот же контейнер.
+    - **Откат — это сдвиг указателя.** Переставьте алиас обратно на версию 16, и серверы её перезагрузят, или верните трафик на старый деплой, который ещё работает. Без переобучения и без пересборки в спешке.
+    - **Держите старую версию прогретой** какое-то время после выкатки, чтобы откат занимал секунды, а не холодный старт.
+    - **Версионируйте всё, от чего зависит модель:** код предобработки, токенизатор, определения признаков, пороги, калибровку. Откатить модель и оставить новый конвейер признаков — это не настоящий откат.
+
+# ---------- training-serving skew ----------
+h.skew: { en: "Training-serving skew and feature stores", ru: "Training-serving skew и feature store" }
+skew.teaser: { en: "The most common silent failure: features computed one way offline and another way online. Examples, feature stores, point-in-time joins, logging features at serving time.", ru: "Самая частая тихая поломка: признаки считаются офлайн одним способом, а онлайн другим. Примеры, feature store, join на момент предсказания, логирование признаков при сервинге." }
+skew.body:
+  en: |
+    The model is fine, the deployment is fine, and the predictions are still worse than offline, because the inputs differ. Nothing crashes; the metrics just drift down.
+
+    **Training-serving skew** is a difference between performance during training and performance during serving. Google's "Rules of Machine Learning" (Martin Zinkevich) names three causes: different handling of data in the training and serving pipelines, a change in the data between training and serving, and a feedback loop between the model and the system around it.
+
+    **Examples:**
+
+    - Offline, "average order value" is computed in SQL with nulls dropped. Online, a service in another language treats nulls as zero.
+    - Training images were resized with one library and served with another: a different interpolation, RGB vs BGR, a different JPEG decoder.
+    - The tokenizer or vocabulary version differs between training and serving.
+    - A "last 30 days" feature covers complete days in the batch job but includes today's partial day online.
+    - A feature is stale or missing online (the streaming job lags, a cache entry expired), and the server fills in a default the model never saw in training.
+    - Training rows were joined with *today's* values of a slowly changing table. That is a leak, and the model learned values it will never have at prediction time.
+
+    **Fixes:**
+
+    - **One feature definition, used in both places.** The same code, or the same declarative definition, for training and for serving. The Rules of ML put it as "Re-use code between your training pipeline and your serving pipeline whenever possible" (rule #32).
+    - **A feature store.** It keeps feature definitions and serves them two ways: an *offline store* (a warehouse or files with full history, for building training sets) and an *online store* (a low-latency key-value store with the latest values, for serving). Feast is a common open-source example. When it builds training data, it uses **point-in-time correct joins**: each training row gets each feature's value as it was at prediction time, not its latest value. This is the same rule as on the [data splits and leakage](../data-splits-leakage/#taxonomy) page.
+    - **Log features at serving time and train on the logs.** Store exactly what the model saw with each prediction, with the request id and model version, and join the labels later. This removes most skew by construction. Rule #29 of the Rules of ML: "The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time."
+    - **Measure skew** (rule #37 is "Measure Training/Serving Skew"). Recompute the features offline for a sample of logged requests and compare them value by value with what was served. Compare offline and online feature distributions. A shadow deployment catches much of this before launch.
+    - **Validate inputs** against the schema and the training ranges. Count missing values and defaults per feature.
+
+    Sculley et al. (2015), "Hidden Technical Debt in Machine Learning Systems" (NeurIPS), is the classic paper on why such problems pile up. The model code is a small part of a real ML system, surrounded by data pipelines, glue code and configuration. And "changing anything changes everything" (the CACE principle): one changed input can shift the whole model's behaviour. Why offline and online results can disagree even without skew is covered in [offline vs online](../data-splits-leakage/#online).
+  ru: |
+    С моделью всё хорошо, с деплоем всё хорошо, а предсказания всё равно хуже, чем офлайн, потому что входы другие. Ничего не падает; метрики просто тихо ползут вниз.
+
+    **Training-serving skew (расхождение обучения и сервинга)** — разница между качеством при обучении и качеством при сервинге. «Rules of Machine Learning» от Google (автор Martin Zinkevich) называют три причины: разную обработку данных в конвейерах обучения и сервинга, изменение данных между обучением и сервингом и петлю обратной связи между моделью и системой вокруг неё.
+
+    **Примеры:**
+
+    - Офлайн «средний чек» считается в SQL с выброшенными null. Онлайн сервис на другом языке считает null нулём.
+    - Картинки для обучения уменьшали одной библиотекой, а при сервинге — другой: другая интерполяция, RGB вместо BGR, другой JPEG-декодер.
+    - Версия токенизатора или словаря при обучении и при сервинге разная.
+    - Признак «за последние 30 дней» в пакетной задаче охватывает полные дни, а онлайн включает неполный сегодняшний день.
+    - Онлайн признак устарел или пропал (потоковая задача отстаёт, запись в кэше истекла), и сервер подставляет значение по умолчанию, которого модель на обучении не видела.
+    - Обучающие строки соединили с *сегодняшними* значениями медленно меняющейся таблицы. Это утечка: модель выучила значения, которых в момент предсказания у неё не будет.
+
+    **Как исправлять:**
+
+    - **Одно определение признака для обоих мест.** Один и тот же код или одно декларативное определение для обучения и для сервинга. В Rules of ML это сказано так: «Re-use code between your training pipeline and your serving pipeline whenever possible» (правило №32).
+    - **Feature store (хранилище признаков).** Он хранит определения признаков и отдаёт их двумя способами: *offline store* (хранилище данных или файлы с полной историей, чтобы собирать обучающие наборы) и *online store* (key-value хранилище с низкой задержкой и последними значениями, для сервинга). Частый пример с открытым кодом — Feast. Собирая обучающие данные, он делает **join на момент предсказания (point-in-time correct join)**: каждая обучающая строка получает значение каждого признака таким, каким оно было в момент предсказания, а не последним. Это то же правило, что на странице про [разбиение данных и утечки](../data-splits-leakage/#taxonomy).
+    - **Логируйте признаки при сервинге и учитесь на логах.** Сохраняйте ровно то, что видела модель при каждом предсказании, вместе с id запроса и версией модели, а метки присоединяйте потом. Так большая часть skew исчезает по самому устройству процесса. Правило №29 из Rules of ML: «The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time».
+    - **Измеряйте skew** (правило №37 так и называется: «Measure Training/Serving Skew»). Для выборки залогированных запросов пересчитайте признаки офлайн и сравните значение за значением с тем, что отдавалось. Сравнивайте распределения признаков офлайн и онлайн. Shadow-деплой ловит многое из этого ещё до запуска.
+    - **Проверяйте входы** по схеме и по диапазонам из обучения. Считайте пропуски и значения по умолчанию для каждого признака.
+
+    Sculley et al. (2015), «Hidden Technical Debt in Machine Learning Systems» (NeurIPS), — классическая статья о том, почему такие проблемы копятся. Код модели — малая часть настоящей ML-системы, вокруг него конвейеры данных, связующий код и конфигурация. И «изменишь что угодно — изменится всё» (принцип CACE, changing anything changes everything): один изменённый вход может сдвинуть поведение всей модели. Почему офлайн и онлайн расходятся даже без skew, разобрано в разделе [офлайн против онлайна](../data-splits-leakage/#online).
+
+# ---------- reliability ----------
+h.reliability: { en: "Reliability: timeouts, retries, fallbacks, load shedding", ru: "Надёжность: таймауты, повторы, запасные ответы, сброс нагрузки" }
+reliability.teaser: { en: "Deadlines that travel with the request, retries that don't cause storms, circuit breakers, fallbacks, load shedding, and a plan for when the model server is down.", ru: "Дедлайны, которые идут вместе с запросом, повторы без штормов, circuit breaker, запасные ответы, сброс нагрузки и план на случай, когда сервер модели лежит." }
+reliability.body:
+  en: |
+    A model service sits inside a chain of other services. When it slows down, the trouble spreads upstream unless each layer limits the damage.
+
+    - **Timeouts and deadlines.** Every call has a timeout. Better still, pass a deadline along the chain (gRPC supports deadlines), so each service knows how much time is left and skips work that cannot finish in time. A timeout longer than the caller's own timeout is useless.
+    - **Retries with exponential backoff and jitter.** Retry only errors that may go away (timeouts, 503), only idempotent requests, and only a few times. Wait longer after each try (100 ms, 200 ms, 400 ms…; this is *exponential backoff*) and add a random amount (*jitter*), so thousands of clients don't retry at the same moment.
+    - **Retry storms.** If each layer of a three-layer chain makes up to 3 attempts, one failing call at the bottom becomes up to 3 × 3 × 3 = 27 calls. Retries hit hardest exactly when the service is already overloaded. Retry at one layer only, and use a *retry budget* (for example, retries may add at most 10% to the traffic).
+    - **Circuit breaker.** After many failures, stop calling the failing service for a while and answer from the fallback at once. Then let a few test requests through to see whether it has recovered. The broken service gets room to recover, and callers stay fast.
+    - **Fallbacks.** Decide in advance what to answer without the main model: a smaller or older model, a cached prediction for this user from a batch job, a list of popular items, a simple rule. Mark fallback answers in logs and metrics. Some decisions need a fail-safe choice made by the business before the incident: for example, a fraud check that is down might allow small payments and hold large ones.
+    - **Load shedding and graceful degradation.** When overloaded, reject some requests quickly (503) instead of letting all of them time out. Drop low-priority traffic first (backfills, prefetching), then user-facing traffic. Degrade features: skip the expensive reranker, score fewer candidates.
+    - **Idempotency.** A retried request must not do something twice (charge a card, send an email). Give each request an id, and return the stored answer when the same id comes again.
+    - **Health checks.** *Liveness* (is the process alive?) and *readiness* (is the model loaded and warm, can it take traffic?) are different checks. A replica that is still loading 10 GB of weights is alive but not ready.
+
+    **"The model server is down. What happens?"** A good answer has an order:
+
+    1. Callers time out quickly, and the circuit breaker opens.
+    2. Fallback answers keep the product working, maybe a bit worse.
+    3. Alerts fire on the error rate and the fallback rate.
+    4. If the outage followed a deploy, roll back by moving the alias. Otherwise fail over to another zone or region.
+    5. Afterwards, a post-mortem (see the Lead block on incidents).
+  ru: |
+    Сервис модели стоит внутри цепочки других сервисов. Когда он замедляется, беда расходится вверх по цепочке, если каждый слой не ограничивает ущерб.
+
+    - **Таймауты и дедлайны.** У каждого вызова есть таймаут. Ещё лучше — передавать дедлайн по цепочке (gRPC это поддерживает), чтобы каждый сервис знал, сколько времени осталось, и пропускал работу, которая не успеет. Таймаут длиннее, чем у вызывающего, бесполезен.
+    - **Повторы (retries) с экспоненциальной задержкой и jitter.** Повторяйте только ошибки, которые могут пройти (таймауты, 503), только идемпотентные запросы и только несколько раз. После каждой попытки ждите дольше (100 мс, 200 мс, 400 мс…; это *экспоненциальная задержка, exponential backoff*) и добавляйте случайную добавку (*jitter*), чтобы тысячи клиентов не повторяли запрос в один и тот же момент.
+    - **Шторм повторов (retry storm).** Если каждый слой цепочки из трёх слоёв делает до 3 попыток, один сбойный вызов внизу превращается в до 3 × 3 × 3 = 27 вызовов. Повторы бьют сильнее всего как раз тогда, когда сервис уже перегружен. Повторяйте только на одном слое и используйте *бюджет повторов (retry budget)*: например, повторы могут добавить к трафику не больше 10%.
+    - **Circuit breaker (предохранитель).** После многих ошибок на время перестаньте вызывать сбойный сервис и сразу отвечайте запасным ответом. Потом пропустите несколько пробных запросов, чтобы проверить, восстановился ли он. У сломанного сервиса появляется время прийти в себя, а вызывающие остаются быстрыми.
+    - **Запасные ответы (fallbacks).** Заранее решите, что отвечать без основной модели: меньшая или старая модель, сохранённое предсказание для этого пользователя из пакетной задачи, список популярных товаров, простое правило. Помечайте запасные ответы в логах и метриках. Для некоторых решений безопасный вариант должен выбрать бизнес до инцидента: например, если проверка на фрод лежит, можно пропускать маленькие платежи и задерживать крупные.
+    - **Сброс нагрузки и плавная деградация (load shedding, graceful degradation).** При перегрузке быстро отклоняйте часть запросов (503), а не давайте всем упасть по таймауту. Сначала сбрасывайте низкоприоритетный трафик (досчёт старых данных, предзагрузку), потом пользовательский. Упрощайте работу: пропустите дорогой реранкер, оценивайте меньше кандидатов.
+    - **Идемпотентность.** Повторённый запрос не должен сделать что-то дважды (списать деньги, отправить письмо). Дайте каждому запросу id и возвращайте сохранённый ответ, если тот же id пришёл снова.
+    - **Проверки здоровья (health checks).** *Liveness* (жив ли процесс?) и *readiness* (загружена и прогрета ли модель, может ли принимать трафик?) — разные проверки. Реплика, которая ещё грузит 10 ГБ весов, жива, но не готова.
+
+    **«Сервер модели упал. Что происходит?»** У хорошего ответа есть порядок:
+
+    1. Вызывающие быстро получают таймаут, и circuit breaker размыкается.
+    2. Запасные ответы держат продукт в рабочем состоянии, возможно, чуть хуже.
+    3. Срабатывают алерты по доле ошибок и доле запасных ответов.
+    4. Если сбой случился после выкатки, откатитесь сдвигом алиаса. Иначе переключитесь на другую зону или регион.
+    5. Потом — разбор инцидента (post-mortem, см. блок Lead про инциденты).
+
+# ---------- cost ----------
+h.cost: { en: "Cost per 1,000 predictions", ru: "Цена 1000 предсказаний" }
+cost.teaser: { en: "From dollars per hour to dollars per prediction, why utilisation matters as much as speed, and the main levers.", ru: "От долларов в час к долларам за предсказание, почему загрузка важна не меньше скорости и главные рычаги." }
+cost.body:
+  en: |
+    "Can we afford this model?" is a question about the cost per prediction at the latency target, not about the price of a GPU.
+
+    $$
+    \text{cost per 1k} = \frac{\text{instance price per hour}}{\text{requests per second} \times 3600} \times 1000
+    $$
+
+    In words: what you pay per hour, divided by how many predictions you make per hour, times a thousand.
+
+    **Worked example** (made-up prices; use your own):
+
+    - A GPU instance at \$2.00 per hour serves 400 requests per second within the latency target. Per hour: 400 × 3,600 = 1.44 million predictions. Cost per 1k: \$2.00 / 1,440 ≈ **\$0.0014**, about \$1.39 per million.
+    - But traffic averages a quarter of the peak, and you keep the instance for the peak. At an average of 100 requests per second: \$2.00 / 360 ≈ **\$0.0056** per 1k, four times more per prediction. In many services idle capacity is the biggest cost item.
+    - A small CPU instance at \$0.20 per hour serves 40 requests per second of a small model: 40 × 3,600 = 144,000 per hour, so \$0.20 / 144 ≈ **\$0.0014** per 1k. The same as the busy GPU, and you can scale it in smaller steps.
+
+    **Levers**, roughly from least to most work:
+
+    - **Batching** to raise throughput per GPU (see [batching](#batching)).
+    - **Autoscaling** to follow traffic; scale-to-zero for rarely used models.
+    - **The right hardware:** a CPU for small models, a smaller GPU for medium ones. Compare cost per 1k at the latency target, not the price per hour.
+    - **Quantization** (fp16, int8, fp8): a smaller, faster model, often with little quality loss; see [quantization](../../llm/quantization/).
+    - **Smaller or distilled models**, or a cascade: a cheap model answers the easy cases and passes only the hard ones to the expensive model.
+    - **Caching** identical requests (the same query, the same image hash), and batch precomputation where freshness allows.
+    - **Spot (preemptible) instances** for batch inference jobs that can restart. Not for latency-critical online serving, unless you can survive sudden loss of nodes.
+    - **Turn off what nobody uses:** old model versions, idle test endpoints.
+  ru: |
+    «Можем ли мы позволить себе эту модель?» — вопрос о цене одного предсказания при целевой задержке, а не о цене GPU.
+
+    $$
+    \text{cost per 1k} = \frac{\text{instance price per hour}}{\text{requests per second} \times 3600} \times 1000
+    $$
+
+    Словами: сколько вы платите в час, делённое на число предсказаний в час, умноженное на тысячу.
+
+    **Разобранный пример** (цены выдуманы; подставьте свои):
+
+    - Инстанс с GPU за \$2,00 в час обслуживает 400 запросов в секунду в пределах цели по задержке. В час: 400 × 3600 = 1,44 млн предсказаний. Цена 1000: \$2,00 / 1440 ≈ **\$0,0014**, около \$1,39 за миллион.
+    - Но в среднем трафик — четверть пика, а инстанс вы держите под пик. При среднем трафике 100 запросов в секунду: \$2,00 / 360 ≈ **\$0,0056** за 1000, в четыре раза дороже за предсказание. Во многих сервисах простаивающие мощности — самая большая статья расходов.
+    - Маленький инстанс с CPU за \$0,20 в час обслуживает 40 запросов в секунду небольшой модели: 40 × 3600 = 144 000 в час, значит, \$0,20 / 144 ≈ **\$0,0014** за 1000. Столько же, сколько у загруженной GPU, а масштабировать можно мелкими шагами.
+
+    **Рычаги**, примерно от самых простых к самым трудоёмким:
+
+    - **Batching**, чтобы поднять пропускную способность GPU (см. [batching](#batching)).
+    - **Autoscaling**, чтобы следовать за трафиком; scale-to-zero для редко используемых моделей.
+    - **Подходящее железо:** CPU для маленьких моделей, GPU поменьше для средних. Сравнивайте цену 1000 предсказаний при целевой задержке, а не цену в час.
+    - **Квантизация** (fp16, int8, fp8): модель меньше и быстрее, часто с небольшой потерей качества; см. [квантизацию](../../llm/quantization/).
+    - **Модели поменьше или дистиллированные**, либо каскад: дешёвая модель отвечает на простые случаи и передаёт дорогой только трудные.
+    - **Кэширование** одинаковых запросов (тот же запрос, тот же хеш картинки) и пакетный предрасчёт там, где свежесть позволяет.
+    - **Spot-инстансы (прерываемые)** для пакетных задач инференса, которые можно перезапустить. Не для онлайн-сервинга с жёсткой задержкой, если только вы не переживёте внезапную потерю узлов.
+    - **Выключайте то, чем никто не пользуется:** старые версии моделей, простаивающие тестовые endpoint.
+
+# ---------- monitoring ----------
+h.monitor: { en: "Monitoring: what to watch", ru: "Мониторинг: за чем следить" }
+monitor.body:
+  en: |
+    A model can be up and fast and still wrong. Watch two layers. A separate page on monitoring and drift is planned.
+
+    - **System metrics:** latency percentiles, error rate, throughput and saturation (queue depth, GPU memory, replica count). These are the four "golden signals" of Google's SRE book: latency, traffic, errors, saturation. Add the fallback rate and the timeout rate.
+    - **Model metrics:**
+      - *input drift*: feature distributions compared with training (missing values, new categories, values out of range);
+      - *prediction drift*: the distribution of scores or classes. A sudden shift often means a broken feature, not a changed world;
+      - *quality once labels arrive*: often days or weeks later (*delayed labels*), so you need proxies meanwhile;
+      - *business KPIs* the model is meant to move (offline vs online metrics are on the [metrics](../metrics/#design) page).
+    - **Logging:** log inputs, outputs, model version and latency for a sample of requests (or for all, if you can afford it). Mind privacy: drop or hash personal data and set retention limits. These logs are also your future training data (see [skew](#skew)).
+
+    For LLM applications, see [online evaluation of LLMs](../../llm/llm-evaluation/#online), and the [RAG assistant case](../../../cases/rag-assistant/) for a whole system.
+  ru: |
+    Модель может работать и отвечать быстро — и при этом ошибаться. Следите за двумя слоями. Отдельная страница про мониторинг и дрейф запланирована.
+
+    - **Системные метрики:** перцентили задержки, доля ошибок, пропускная способность и насыщение (длина очереди, память GPU, число реплик). Это четыре «золотых сигнала» из книги Google SRE: задержка, трафик, ошибки, насыщение. Добавьте долю запасных ответов и долю таймаутов.
+    - **Метрики модели:**
+      - *дрейф входов (input drift)*: распределения признаков в сравнении с обучением (пропуски, новые категории, значения вне диапазона);
+      - *дрейф предсказаний (prediction drift)*: распределение оценок или классов. Резкий сдвиг часто означает сломанный признак, а не изменившийся мир;
+      - *качество, когда придут метки*: часто через дни или недели (*отложенные метки, delayed labels*), поэтому до тех пор нужны заменители;
+      - *бизнес-KPI*, которые модель должна двигать (офлайн- и онлайн-метрики — на странице [метрик](../metrics/#design)).
+    - **Логирование:** записывайте входы, выходы, версию модели и задержку для выборки запросов (или для всех, если это по карману). Помните о приватности: убирайте или хешируйте персональные данные и ограничивайте срок хранения. Эти логи — ещё и ваши будущие обучающие данные (см. [skew](#skew)).
+
+    Для LLM-приложений см. [онлайн-оценку LLM](../../llm/llm-evaluation/#online), а целиком систему — в [кейсе про RAG-ассистента](../../../cases/rag-assistant/).
+
+# ---------- lead: platform ----------
+h.platform: { en: "Platform decisions: build vs buy, golden paths, cost governance", ru: "Решения о платформе: делать или покупать, golden path, контроль затрат" }
+platform.teaser: { en: "Managed endpoints vs your own Kubernetes stack, a serving platform for many teams, CI/CD for models, and who pays for idle GPUs.", ru: "Управляемые endpoint или свой стек на Kubernetes, платформа сервинга для многих команд, CI/CD для моделей и кто платит за простаивающие GPU." }
+platform.body:
+  en: |
+    At Lead level the question is not how to serve one model, but how 20 teams serve 200 models safely and at a known cost.
+
+    **Build vs buy.**
+
+    <div class="table-wrap">
+
+    | Option | Good when | Costs |
+    |---|---|---|
+    | managed endpoints (cloud ML platforms) | few models, a small team, a fast start, spiky traffic | higher price per hour; less control over batching and hardware; lock-in; limits on GPU types and regions |
+    | your own Kubernetes stack (KServe, Triton or vLLM on a GPU cluster) | many models, steady high traffic, special hardware or data rules | a platform team to run it, on-call, upgrades, GPU capacity planning |
+    | a third-party model API (common for LLMs) | the task fits a hosted model | price per call or token; data leaves your network; rate limits; the model changes outside your control |
+
+    </div>
+
+    A common path: start managed, then move the big, steady workloads to your own stack when the bill and the team size justify it. Decide with numbers: the monthly cost at the expected traffic, the engineer-months to build and run each option, and the risks of each.
+
+    **A platform for many teams.** What the platform team owns:
+
+    - **a model registry** with required metadata: lineage, evaluation, owner, signature;
+    - **CI/CD for models**: for each new version, run tests (schema, a set of golden inputs with expected outputs, latency and memory on the target hardware), offline gates against the current champion, build the image, deploy to shadow, then canary with automated analysis;
+    - **a golden path**: a template service with logging, metrics, tracing, health checks, timeouts and fallbacks already wired in. Teams that follow it get monitoring and safe rollouts for free; teams that leave it own the gaps;
+    - **shared pieces**: a feature store, GPU pools with quotas per team, standard dashboards and alerts.
+
+    **Cost governance.**
+
+    - Show each team the cost of each of its models, and the cost per 1,000 predictions (chargeback, or at least showback).
+    - Track GPU utilisation per deployment, and flag endpoints that sit idle most of the time.
+    - Require a cost estimate in the design review of every new model, and a budget per product.
+    - Review on a schedule: retire unused versions, right-size instances, revisit the mix of reserved, on-demand and spot capacity.
+  ru: |
+    На уровне Lead вопрос не в том, как отдать одну модель, а в том, как 20 командам безопасно и с понятной стоимостью отдавать 200 моделей.
+
+    **Делать самим или покупать (build vs buy).**
+
+    <div class="table-wrap">
+
+    | Вариант | Хорош, когда | Цена |
+    |---|---|---|
+    | управляемые endpoint (облачные ML-платформы) | мало моделей, маленькая команда, нужен быстрый старт, трафик всплесками | выше цена в час; меньше контроля над batching и железом; привязка к поставщику; ограничения по типам GPU и регионам |
+    | свой стек на Kubernetes (KServe, Triton или vLLM на кластере GPU) | много моделей, стабильно высокий трафик, особое железо или правила для данных | платформенная команда, дежурства, обновления, планирование мощностей GPU |
+    | внешний API модели (частый вариант для LLM) | задача подходит готовой модели | цена за вызов или токен; данные уходят из вашей сети; лимиты частоты; модель меняется без вашего контроля |
+
+    </div>
+
+    Частый путь: начать с управляемых сервисов, а большие стабильные нагрузки перенести на свой стек, когда это оправдывают счёт и размер команды. Решайте по числам: стоимость в месяц при ожидаемом трафике, человеко-месяцы на создание и поддержку каждого варианта и риски каждого.
+
+    **Платформа для многих команд.** За что отвечает платформенная команда:
+
+    - **registry моделей** с обязательными метаданными: происхождение, оценка, владелец, сигнатура;
+    - **CI/CD для моделей**: для каждой новой версии — тесты (схема, набор эталонных входов с ожидаемыми выходами, задержка и память на целевом железе), офлайн-проверки против текущего champion, сборка образа, деплой в shadow, затем canary с автоматическим анализом;
+    - **golden path (проторённый путь)**: шаблон сервиса, в котором уже подключены логи, метрики, трейсинг, проверки здоровья, таймауты и запасные ответы. Команды, которые идут по нему, бесплатно получают мониторинг и безопасные выкатки; кто сворачивает, сам отвечает за пробелы;
+    - **общие части**: feature store, пулы GPU с квотами на команду, стандартные дашборды и алерты.
+
+    **Контроль затрат (cost governance).**
+
+    - Показывайте каждой команде стоимость каждой её модели и цену 1000 предсказаний (chargeback или хотя бы showback).
+    - Следите за загрузкой GPU по каждому деплою и отмечайте endpoint, которые большую часть времени простаивают.
+    - Требуйте оценку стоимости на дизайн-ревью каждой новой модели и бюджет на продукт.
+    - Регулярно пересматривайте: убирайте неиспользуемые версии, подбирайте размер инстансов, пересматривайте смесь зарезервированных, обычных и spot-мощностей.
+
+# ---------- lead: release ----------
+h.release: { en: "SLOs, release policy and incidents", ru: "SLO, политика релизов и инциденты" }
+release.teaser: { en: "SLOs and error budgets for an ML service, who approves a model release, automated gates, incident response and blameless post-mortems.", ru: "SLO и бюджет ошибок для ML-сервиса, кто одобряет релиз модели, автоматические проверки, реакция на инциденты и разборы без поиска виноватых." }
+release.body:
+  en: |
+    **SLOs for ML services.** An *SLO* (service level objective) is a target for a measured indicator over a time window. For example: "99.9% of requests answered successfully within 150 ms over 30 days". The *error budget* is what is left over: 0.1% of requests in 30 days may be slow or failed. In time, that is 30 × 24 × 60 = 43,200 minutes × 0.001 ≈ 43 minutes of full outage per month. While budget remains, teams ship. When it is spent, releases pause and the team works on reliability. This practice comes from Google's SRE book.
+
+    For ML, add quality indicators where you can measure them: the fallback rate, the share of requests with all features present, the prediction distribution staying within bounds, and delayed quality metrics (for example, weekly precision at the decision threshold). Be careful: a quality SLO based on labels that arrive a month later cannot wake anyone at 3 a.m. Pair it with fast proxies.
+
+    **Release policy.**
+
+    - **Who approves.** Automated gates for routine retrains (same features, same code, metrics within bounds). Human review for new features, new architectures, and models that affect money, safety or fairness.
+    - **Gates.** Offline metrics against the champion on fixed test sets and important slices; latency and memory on the target hardware; a shadow comparison; canary guardrails with automatic rollback.
+    - **Freeze windows** around peak business events.
+    - **An audit trail.** Every release records the version, the approver, the gate results and the rollout timeline.
+
+    **Incidents.**
+
+    - **Detect** with alerts on SLOs (how fast the error budget is being spent), not on every metric.
+    - **Mitigate first, debug second:** roll back or switch to the fallback, then investigate.
+    - **Usual causes, in the order to check:** a recent change (model, code or config); a broken upstream feature or data pipeline; a traffic shift (a new client, a new country, a bot); capacity (a lost node, a quota).
+    - **Blameless post-mortem:** timeline, impact, root causes, why detection was late, and action items with owners. For example: "add a schema check for feature X", "add a canary guardrail on the mean prediction".
+  ru: |
+    **SLO для ML-сервисов.** *SLO* (service level objective, цель уровня сервиса) — целевое значение измеряемого показателя за окно времени. Например: «99,9% запросов получают успешный ответ быстрее 150 мс за 30 дней». *Бюджет ошибок (error budget)* — то, что остаётся: 0,1% запросов за 30 дней могут быть медленными или неудачными. Во времени это 30 × 24 × 60 = 43 200 минут × 0,001 ≈ 43 минуты полного простоя в месяц. Пока бюджет есть, команды выкатывают. Когда он потрачен, релизы ставят на паузу, и команда занимается надёжностью. Эта практика пришла из книги Google SRE.
+
+    Для ML добавьте показатели качества, где их можно измерить: долю запасных ответов, долю запросов со всеми признаками, распределение предсказаний в допустимых границах и отложенные метрики качества (например, precision при рабочем пороге раз в неделю). Осторожно: SLO качества на метках, которые приходят через месяц, никого не разбудит в 3 часа ночи. Ставьте рядом быстрые заменители.
+
+    **Политика релизов.**
+
+    - **Кто одобряет.** Автоматические проверки для рутинного переобучения (те же признаки, тот же код, метрики в границах). Ревью людьми для новых признаков, новых архитектур и моделей, которые влияют на деньги, безопасность или справедливость.
+    - **Проверки (gates).** Офлайн-метрики против champion на фиксированных тестовых наборах и важных срезах; задержка и память на целевом железе; shadow-сравнение; guardrail в canary с автоматическим откатом.
+    - **Окна заморозки (freeze)** вокруг пиковых бизнес-событий.
+    - **След для аудита.** Каждый релиз записывает версию, кто одобрил, результаты проверок и ход выкатки.
+
+    **Инциденты.**
+
+    - **Обнаруживайте** алертами по SLO (как быстро тратится бюджет ошибок), а не по каждой метрике.
+    - **Сначала остановить ущерб, потом искать причину:** откатитесь или переключитесь на запасной ответ, а уже потом разбирайтесь.
+    - **Обычные причины, в порядке проверки:** недавнее изменение (модель, код или конфигурация); сломанный признак или конвейер данных выше по цепочке; сдвиг трафика (новый клиент, новая страна, бот); мощности (потерянный узел, квота).
+    - **Разбор без поиска виноватых (blameless post-mortem):** хронология, ущерб, корневые причины, почему обнаружили поздно, и задачи с ответственными. Например: «добавить проверку схемы для признака X», «добавить guardrail в canary на среднее предсказание».
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Our latency is 40 ms on average." The mean hides the tail. Report p50, p95 and p99, measured where the user is, at peak traffic.
+    - "The load test passed." Often it ran at half the real peak, with one repeated payload that hits every cache. Test above the real peak with production-like inputs (the real size mix and cache-miss rate) and find the bend of the latency curve.
+    - "The servers run at 95% utilisation, very efficient." Near saturation queueing makes latency explode, and a small spike or one lost replica breaks the target. Keep headroom, set from the measured latency-vs-load curve.
+    - "Offline metrics were great, so production will match." Features can be computed differently online, or be stale or missing. Share the feature code, log features at serving time, and compare served values with recomputed ones.
+    - "A 1% canary ran for 10 minutes and found nothing." At that traffic it can only see gross failures; a 20% rise in errors can take hours to detect. Size each canary stage from the arithmetic, and use shadow comparisons for subtle changes.
+    - "Clients retry immediately, three times." Without backoff and jitter, retries multiply the load on a service that is already overloaded (a retry storm). Use exponential backoff with jitter, a retry budget, and retries at one layer only.
+    - "To roll back, we'll retrain the old model." A rollback must be a pointer change to an immutable artifact that is still available. Overwritten model files and retraining under pressure turn a one-minute rollback into a lost day.
+  ru: |
+    - «У нас задержка в среднем 40 мс». Среднее прячет хвост. Показывайте p50, p95 и p99, измеренные там, где пользователь, в пик трафика.
+    - «Нагрузочный тест прошёл». Часто его гоняли на половине реального пика, с одним повторяющимся запросом, который попадает во все кэши. Тестируйте выше реального пика на данных, похожих на боевые (настоящая смесь размеров и доля промахов кэша), и найдите изгиб кривой задержки.
+    - «Серверы загружены на 95%, очень эффективно». Около насыщения очередь взрывает задержку, и маленький всплеск или одна потерянная реплика ломают цель. Держите запас, заданный по измеренной кривой «задержка от нагрузки».
+    - «Офлайн-метрики отличные, значит, в проде будет так же». Онлайн признаки могут считаться иначе, устаревать или пропадать. Делайте код признаков общим, логируйте признаки при сервинге и сравнивайте отданные значения с пересчитанными.
+    - «Canary на 1% поработал 10 минут и ничего не нашёл». При таком трафике он видит только грубые поломки; рост ошибок на 20% можно заметить лишь через часы. Рассчитывайте длительность каждого этапа canary и используйте shadow-сравнения для тонких изменений.
+    - «Клиенты сразу повторяют запрос, три раза». Без экспоненциальной задержки и jitter повторы умножают нагрузку на уже перегруженный сервис (шторм повторов). Используйте экспоненциальную задержку с jitter, бюджет повторов и повторы только на одном слое.
+    - «Чтобы откатиться, переобучим старую модель». Откат должен быть сменой указателя на неизменный артефакт, который всё ещё доступен. Перезаписанные файлы модели и переобучение в спешке превращают минутный откат в потерянный день.
