@@ -138,10 +138,11 @@ describe("best-of-N with a reward model", () => {
     const hi = ttsCurves({ mix: "mixed", kappa: 0.3, rm: { sigma: 1.5, bias: false } });
     expect(hi.rm[hi.rm.length - 1]).toBeLessThan(lo.rm[lo.rm.length - 1]);
   });
-  it("recomputes fast (under 100 ms for a fresh setting)", () => {
+  // Guard against pathological slowness only: ~20–50 ms locally, but shared CI runners are 3×+ slower.
+  it("recomputes fast (under 400 ms for a fresh setting, even on a slow CI runner)", () => {
     const t0 = performance.now();
     ttsCurves({ mix: "easy", kappa: 0.37, rm: { sigma: 0.37, bias: true } });
-    expect(performance.now() - t0).toBeLessThan(100);
+    expect(performance.now() - t0).toBeLessThan(400);
   });
 });
 
