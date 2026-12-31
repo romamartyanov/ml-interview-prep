@@ -71,6 +71,9 @@ export const VIZ = [
   "MoeCalculator",
   "SegTasks",
   "HiResDetail",
+  "AnnExplorer",
+  "AnnRecallLab",
+  "VectorMemoryCalc",
 ] as const;
 
 export type Block =

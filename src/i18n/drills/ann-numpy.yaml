@@ -1,0 +1,100 @@
+# Text of the ann-numpy drill. Code and tests: src/content/drills/ann-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Vector search in numpy: exact top-k, IVF and PQ", ru: "Векторный поиск на numpy: точный top-k, IVF и PQ" }
+body:
+  en: |
+    Write the core of a vector index with **numpy only**: exact search, the recall metric, an inverted file (IVF) and product quantization (PQ). Interviewers check three things: that you can do exact search as one matrix product, that you know why IVF misses neighbours, and that you can explain why a PQ distance is cheap and approximate. k-means is **not** part of the task: the centroids and codebooks are given.
+
+    `X` is an `(n, d)` array of database vectors and `q` is a `(d,)` query. Inputs may be Python lists or numpy arrays. **Do not modify them.** One tie rule holds everywhere: **when two distances are equal, the lower index comes first.**
+
+    1. `exact_topk(X, q, k, metric="l2")` → integer array of the `k` best indices, best first.
+
+       $$
+       \text{l2: } \|x_i - q\|^2 \ \text{(smallest first)}, \qquad \text{ip: } x_i \cdot q \ \text{(largest first)}, \qquad \text{cos: } \frac{x_i \cdot q}{\|x_i\|\,\|q\|} \ \text{(largest first)}
+       $$
+
+       In words: score all $n$ vectors at once, then sort. `X @ q` gives all inner products in one matrix-vector product. For L2 you can use $\|x - q\|^2 = \|x\|^2 - 2\,x \cdot q + \|q\|^2$ or plain broadcasting. Use `np.argsort(scores, kind="stable")`: a stable sort keeps equal scores in index order, which gives the tie rule for free. For large $n$, `np.argpartition` finds the top $k$ in $O(n)$, but then you must handle ties at the $k$-th place yourself. Example: with $q = (0, 0)$ and points $(3, 4), (1, 0), (0, 2), (-1, -1)$ the squared distances are $25, 1, 4, 2$, so the L2 order is `[1, 3, 2, 0]`. Two things to remember. For unit vectors $\|a - b\|^2 = 2 - 2\cos(a, b)$, so all three metrics give the same order. Without normalisation, inner product prefers long vectors: for $q = (1, 0)$, the point $(3, 3)$ beats $(0.9, 0)$ on `ip` although $(0.9, 0)$ is much closer.
+    2. `recall_at_k(approx_idx, exact_idx)` → float: the share of the true top-$k$ that the approximate search found.
+
+       $$
+       \text{recall@}k = \frac{|\,\text{approx}_{1..k} \cap \text{exact}_{1..k}\,|}{k}, \qquad k = \texttt{len(exact\_idx)}
+       $$
+
+       In words: order does not matter, only membership. Only the first $k$ approximate results count. If the approximate search returned fewer than $k$ results, the missing ones count as misses. Example: approx `[1, 9, 8, 2]` against exact `[1, 2, 3, 4]` is $2/4 = 0.5$. This compares an index with **exact search on the same vectors**. It says nothing about whether the results are relevant to the user.
+    3. `ivf_build(X, centroids)` → a Python list with one integer array per centroid: `lists[c]` holds the indices (ascending) of the vectors whose nearest centroid is `c`, by L2. This is the *inverted file*: each vector is stored once, in the list of its cell. Hint: compute the `(n, nlist)` distance matrix and take `argmin` along the centroid axis. `argmin` returns the first minimum, which follows the tie rule.
+    4. `ivf_search(X, centroids, lists, q, k, nprobe)` → the `k` best indices by L2, best first.
+
+       $$
+       \text{cost} \approx \underbrace{\text{nlist}}_{\text{centroids}} + \underbrace{\tfrac{\text{nprobe}}{\text{nlist}} \cdot n}_{\text{vectors scanned}} \ \text{distance computations}
+       $$
+
+       In words: rank the centroids by distance to `q` (ties: lower index), take the `nprobe` closest, put their lists together and run exact search on those candidates only. Return candidate indices into `X`, not positions in the candidate list. If the probed lists hold fewer than `k` vectors, return all of them, sorted. With `nprobe = nlist` you scan everything, so the result must equal `exact_topk(X, q, k, "l2")`. With `nprobe = 1` you miss any true neighbour that sits just across a cell border. The tests check a hand-made case of exactly that.
+    5. `pq_encode(X, codebooks)` → an `(n, m)` **uint8** array. `codebooks` has shape `(m, ksub, d // m)` with `ksub ≤ 256`. Split each vector into `m` sub-vectors of length `d // m`. For sub-space `j`, the code is the index of the nearest centroid in `codebooks[j]`. So a vector of `d` floats becomes `m` bytes. For example, 768 float32 numbers take 3,072 bytes; with `m = 96` the code takes 96 bytes, which is 32× smaller. Hint: `X.reshape(n, m, d // m)`, then broadcast against `codebooks` to get an `(n, m, ksub)` distance array.
+    6. `pq_adc(q, codes, codebooks)` → an `(n,)` float array of approximate squared L2 distances, by *asymmetric distance computation* (ADC).
+
+       $$
+       T_{j,c} = \|q_j - B_{j,c}\|^2, \qquad \tilde d(q, x_i) = \sum_{j=1}^{m} T_{j,\ \text{code}_{i,j}}
+       $$
+
+       In words: the query stays exact and only the database vectors are compressed (hence "asymmetric"). Build the table $T$ once per query: $m \times$ `ksub` entries, which costs `ksub` × $d$ multiply-adds in total. Then each distance is just $m$ look-ups and adds, instead of $d$ multiply-adds. This sum equals **exactly** $\|q - \hat x_i\|^2$, the distance to the *decoded* vector $\hat x_i$ (the centroids glued back together). It is only an **estimate** of the distance to the true $x_i$. Hint: `T[np.arange(m)[None, :], codes]` gathers all look-ups at once, then sum over axis 1.
+
+    The hidden tests check: the L2 hand example; inner product against L2 and cosine on long vectors; ties for L2 and inner product; all three metrics against a brute-force reference; that cos, ip and L2 agree on normalised data and that cos ignores row length; shapes, dtypes, list inputs and no mutation; seven recall cases; that every vector lands in the list of its nearest centroid, with the tie case; that `nprobe = nlist` equals exact search; the border example; that recall rises with `nprobe`; the PQ hand examples; that ADC equals the distance to the decoded vector and differs from the true distance.
+
+    **Stretch (Senior):** your `ivf_search` concatenates candidate lists and sorts them. A real IVF-PQ index stores PQ codes of the *residual* $x - c$ instead of $x$. Why does that give better codes for the same `m`? What changes in the look-up table, given that it now depends on which cell you probe? And why do production systems rescore the top few hundred ADC results with full vectors?
+  ru: |
+    Напишите ядро векторного индекса **только на numpy**: точный поиск, метрику recall, инвертированный файл (IVF) и product quantization (PQ). Интервьюер проверяет три вещи: умеете ли вы сделать точный поиск одним матричным умножением, понимаете ли, почему IVF теряет соседей, и можете ли объяснить, почему расстояние PQ дешёвое и приближённое. k-means в задачу **не входит**: центроиды и кодовые книги (codebooks) даны.
+
+    `X` — массив `(n, d)` векторов базы, `q` — запрос `(d,)`. Входы могут быть списками Python или массивами numpy. **Не изменяйте их.** Везде одно правило для равенства: **при равных расстояниях первым идёт меньший индекс.**
+
+    1. `exact_topk(X, q, k, metric="l2")` → целочисленный массив из `k` лучших индексов, лучший первым.
+
+       $$
+       \text{l2: } \|x_i - q\|^2 \ \text{(smallest first)}, \qquad \text{ip: } x_i \cdot q \ \text{(largest first)}, \qquad \text{cos: } \frac{x_i \cdot q}{\|x_i\|\,\|q\|} \ \text{(largest first)}
+       $$
+
+       Словами: посчитайте оценки сразу для всех $n$ векторов, потом отсортируйте. `X @ q` даёт все скалярные произведения одним умножением матрицы на вектор. Для L2 можно взять $\|x - q\|^2 = \|x\|^2 - 2\,x \cdot q + \|q\|^2$ или просто broadcasting. Используйте `np.argsort(scores, kind="stable")`: устойчивая сортировка сохраняет порядок индексов при равных оценках, и правило для равенства выполняется само. Для больших $n$ `np.argpartition` находит top $k$ за $O(n)$, но тогда равенство на $k$-м месте придётся обработать самим. Пример: при $q = (0, 0)$ и точках $(3, 4), (1, 0), (0, 2), (-1, -1)$ квадраты расстояний равны $25, 1, 4, 2$, поэтому порядок по L2 — `[1, 3, 2, 0]`. Запомните две вещи. Для единичных векторов $\|a - b\|^2 = 2 - 2\cos(a, b)$, поэтому все три метрики дают одинаковый порядок. Без нормализации скалярное произведение любит длинные векторы: для $q = (1, 0)$ точка $(3, 3)$ побеждает $(0.9, 0)$ по `ip`, хотя $(0.9, 0)$ гораздо ближе.
+    2. `recall_at_k(approx_idx, exact_idx)` → float: какую долю настоящего top-$k$ нашёл приближённый поиск.
+
+       $$
+       \text{recall@}k = \frac{|\,\text{approx}_{1..k} \cap \text{exact}_{1..k}\,|}{k}, \qquad k = \texttt{len(exact\_idx)}
+       $$
+
+       Словами: порядок не важен, важно только, попал ли индекс. Считаются только первые $k$ приближённых результатов. Если приближённый поиск вернул меньше $k$ результатов, недостающие считаются промахами. Пример: approx `[1, 9, 8, 2]` против exact `[1, 2, 3, 4]` — это $2/4 = 0.5$. Эта метрика сравнивает индекс с **точным поиском по тем же векторам**. Она ничего не говорит о том, релевантны ли результаты пользователю.
+    3. `ivf_build(X, centroids)` → список Python с одним целочисленным массивом на центроид: в `lists[c]` лежат индексы (по возрастанию) векторов, чей ближайший по L2 центроид — `c`. Это и есть *инвертированный файл* (inverted file): каждый вектор хранится один раз, в списке своей ячейки. Подсказка: посчитайте матрицу расстояний `(n, nlist)` и возьмите `argmin` по оси центроидов. `argmin` возвращает первый минимум, а это и есть наше правило для равенства.
+    4. `ivf_search(X, centroids, lists, q, k, nprobe)` → `k` лучших индексов по L2, лучший первым.
+
+       $$
+       \text{cost} \approx \underbrace{\text{nlist}}_{\text{centroids}} + \underbrace{\tfrac{\text{nprobe}}{\text{nlist}} \cdot n}_{\text{vectors scanned}} \ \text{distance computations}
+       $$
+
+       Словами: отсортируйте центроиды по расстоянию до `q` (при равенстве — меньший индекс), возьмите `nprobe` ближайших, объедините их списки и сделайте точный поиск только по этим кандидатам. Возвращайте индексы в `X`, а не позиции в списке кандидатов. Если в проверенных списках меньше `k` векторов, верните их все, отсортированными. При `nprobe = nlist` вы просматриваете всё, поэтому результат обязан совпасть с `exact_topk(X, q, k, "l2")`. При `nprobe = 1` вы теряете любого настоящего соседа, который лежит сразу за границей ячейки. Тесты проверяют именно такой пример, собранный вручную.
+    5. `pq_encode(X, codebooks)` → массив `(n, m)` типа **uint8**. У `codebooks` форма `(m, ksub, d // m)`, где `ksub ≤ 256`. Разбейте каждый вектор на `m` подвекторов длины `d // m`. Для подпространства `j` код — это индекс ближайшего центроида в `codebooks[j]`. Так вектор из `d` чисел превращается в `m` байт. Например, 768 чисел float32 занимают 3 072 байта; при `m = 96` код занимает 96 байт, в 32 раза меньше. Подсказка: `X.reshape(n, m, d // m)`, потом broadcasting с `codebooks`, чтобы получить массив расстояний `(n, m, ksub)`.
+    6. `pq_adc(q, codes, codebooks)` → массив `(n,)` приближённых квадратов расстояний L2, через *асимметричное вычисление расстояний* (asymmetric distance computation, ADC).
+
+       $$
+       T_{j,c} = \|q_j - B_{j,c}\|^2, \qquad \tilde d(q, x_i) = \sum_{j=1}^{m} T_{j,\ \text{code}_{i,j}}
+       $$
+
+       Словами: запрос остаётся точным, сжаты только векторы базы (отсюда «асимметричное»). Таблицу $T$ стройте один раз на запрос: в ней $m \times$ `ksub` элементов, и всего это стоит `ksub` × $d$ умножений-сложений. Дальше каждое расстояние — всего $m$ обращений к таблице и сложений вместо $d$ умножений-сложений. Эта сумма **точно** равна $\|q - \hat x_i\|^2$ — расстоянию до *декодированного* вектора $\hat x_i$ (склеенных обратно центроидов). Расстояние до настоящего $x_i$ она только **оценивает**. Подсказка: `T[np.arange(m)[None, :], codes]` собирает все обращения к таблице сразу, потом сумма по оси 1.
+
+    Скрытые тесты проверяют: пример L2, посчитанный вручную; скалярное произведение против L2 и косинуса на длинных векторах; равенства для L2 и скалярного произведения; все три метрики против эталонного полного перебора; что cos, ip и L2 совпадают на нормализованных данных и что cos не зависит от длины строк; формы, типы, входы-списки и отсутствие изменений во входах; семь случаев recall; что каждый вектор попадает в список ближайшего центроида, включая случай равенства; что `nprobe = nlist` совпадает с точным поиском; пример с границей; что recall растёт с `nprobe`; ручные примеры PQ; что ADC равен расстоянию до декодированного вектора и отличается от настоящего расстояния.
+
+    **Задача со звёздочкой (Senior):** ваш `ivf_search` объединяет списки кандидатов и сортирует их. Настоящий индекс IVF-PQ хранит коды PQ не для $x$, а для *остатка* (residual) $x - c$. Почему это даёт лучшие коды при том же `m`? Что меняется в таблице поиска, если теперь она зависит от того, какую ячейку вы проверяете? И зачем продакшен-системы пересчитывают (rescoring) несколько сотен лучших результатов ADC по полным векторам?
+test.test_exact_l2_hand: { en: "exact_topk, L2: hand example", ru: "exact_topk, L2: пример вручную" }
+test.test_exact_ip_vs_l2: { en: "exact_topk: inner product prefers long vectors, cosine does not", ru: "exact_topk: скалярное произведение любит длинные векторы, косинус — нет" }
+test.test_exact_ties: { en: "exact_topk: ties go to the lower index", ru: "exact_topk: при равенстве — меньший индекс" }
+test.test_exact_random_reference: { en: "exact_topk matches brute force for l2, ip and cos", ru: "exact_topk совпадает с полным перебором для l2, ip и cos" }
+test.test_cos_equals_ip_normalised: { en: "cos = ip = l2 ranking on normalised data", ru: "на нормализованных данных порядок cos = ip = l2" }
+test.test_exact_shapes: { en: "exact_topk: shape, dtype, lists, no mutation", ru: "exact_topk: форма, тип, списки, входы не меняются" }
+test.test_recall_cases: { en: "recall_at_k: seven cases", ru: "recall_at_k: семь случаев" }
+test.test_ivf_build_lists: { en: "ivf_build: each vector in its nearest centroid's list", ru: "ivf_build: каждый вектор в списке ближайшего центроида" }
+test.test_ivf_build_ties: { en: "ivf_build: ties go to the lower centroid", ru: "ivf_build: при равенстве — меньший центроид" }
+test.test_ivf_full_probe_is_exact: { en: "ivf_search: nprobe = nlist equals exact search", ru: "ivf_search: nprobe = nlist совпадает с точным поиском" }
+test.test_ivf_border_hand: { en: "ivf_search: a neighbour across the border", ru: "ivf_search: сосед за границей ячейки" }
+test.test_ivf_recall_rises: { en: "ivf_search: recall rises with nprobe", ru: "ivf_search: recall растёт с nprobe" }
+test.test_pq_encode_hand: { en: "pq_encode: hand example", ru: "pq_encode: пример вручную" }
+test.test_pq_encode_shapes: { en: "pq_encode: shape, uint8, nearest sub-centroid", ru: "pq_encode: форма, uint8, ближайший подцентроид" }
+test.test_pq_adc_hand: { en: "pq_adc: hand example", ru: "pq_adc: пример вручную" }
+test.test_pq_adc_equals_decoded: { en: "pq_adc = distance to the decoded vector", ru: "pq_adc = расстояние до декодированного вектора" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет входы" }
