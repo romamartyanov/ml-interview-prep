@@ -80,6 +80,8 @@ export const VIZ = [
   "ResidualFlow",
   "TestTimeScaling",
   "RlvrSignal",
+  "LeakageLab",
+  "SplitSchemes",
   "RagPipelineLab",
   "RagCostCalc",
 ] as const;
