@@ -85,6 +85,12 @@ Read the brief first and follow it exactly: `/Users/roman/Documents/projects/ML_
   - Mamba (Gu & Dao 2023): selective SSM where Δ, B, C depend on the input; a hardware-aware parallel scan; constant-size state at decode;
   - Mamba-2 (Dao & Gu 2024): structured state-space duality, the link to linear attention, bigger state;
   - what "recurrent state" means for serving: no KV cache, but a state per sequence; prefix caching and branching are harder.
+- **RWKV, xLSTM, Hyena** (owner's addition, 2026-12-31, sent to the writer mid-run):
+  - RWKV: time-mixing / channel-mixing, its relation to linear attention with decay; RWKV-6 "Finch" (data-dependent decay) and RWKV-7 "Goose" (generalised delta rule), as the papers state them;
+  - xLSTM (Beck et al. 2024): sLSTM vs mLSTM (matrix memory, covariance update, exponential gating), mLSTM vs linear attention;
+  - Hyena (Poli et al. 2023): implicit long convolutions + data-controlled gating, O(n log n) via FFT;
+  - fold them into the page's method table; one or two questions; a paragraph or two each;
+  - looped / recurrent-depth transformers are a separate future page (TOPIC_MAP): at most one sentence here.
 - **The recall problem and hybrids:**
   - Evidence that fixed-state models are weaker at associative recall and copying: Zoology (Arora et al. 2023, MQAR) and "Repeat After Me" (Jelassi et al. 2024). State the findings as the papers do.
   - Hybrids, each with the ratio of attention to other layers as its report gives it:
