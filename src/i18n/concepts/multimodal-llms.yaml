@@ -1,0 +1,975 @@
+# Text of the "Multimodal LLMs (vision-language models)" page. Page structure: src/content/concepts/llm/multimodal-llms.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Paper numbers come from the papers, official configs, model cards and code listed in the writer's report.
+# Prices, GPU throughput and product traffic are assumptions and are labelled so.
+
+title: { en: "Multimodal LLMs (vision-language models)", ru: "Мультимодальные LLM (vision-language модели)" }
+summary:
+  en: "How a vision-language model lets an LLM read images: the encoder → projector → image tokens recipe (LLaVA), cross-attention (Flamingo) and early fusion (Chameleon), the token arithmetic (576 tokens per LLaVA-1.5 image) and what tokens cost in context, prefill and KV cache, token compression (Q-Former, Perceiver resampler, pixel shuffle, 2×2 merging), high resolution (AnyRes tiling, native dynamic resolution and M-RoPE in Qwen2-VL), video and audio token budgets, training stages and what to freeze, hallucination and the language prior (POPE, MMStar), benchmarks, serving, build vs buy and a cost model."
+  ru: "Как vision-language модель даёт LLM читать картинки: рецепт «энкодер → проектор → токены картинки» (LLaVA), cross-attention (Flamingo) и раннее слияние (Chameleon), арифметика токенов (576 токенов на картинку в LLaVA-1.5) и сколько токены стоят в контексте, prefill и KV cache, сжатие токенов (Q-Former, Perceiver resampler, pixel shuffle, слияние 2×2), высокое разрешение (тайлинг AnyRes, нативное динамическое разрешение и M-RoPE в Qwen2-VL), бюджет токенов для видео и звука, этапы обучения и что замораживать, галлюцинации и языковой приор (POPE, MMStar), бенчмарки, сервинг, build vs buy и модель затрат."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper. It builds on the [ViT](../../cv/vit-patching/) page (patches → tokens) and the [transformer](../transformer/) page.*
+
+    A **vision-language model (VLM)** is an LLM that can also read images. Some read video and audio too. You give it a photo, a scanned invoice or a chart plus a question, and it answers in text.
+
+    **The common recipe** has three parts:
+
+    1. A **vision encoder**, usually a ViT pretrained with CLIP or SigLIP (see [CLIP and SigLIP](../../cv/contrastive-clip/)). It cuts the image into patches and turns each patch into a feature vector.
+    2. A **projector**: a small network (one linear layer, an MLP, or a "resampler") that maps those vectors into the LLM's embedding space. Now each one looks like a word embedding to the LLM.
+    3. The **LLM**. The projected vectors (*image tokens*) are placed in the input sequence next to the text tokens. The LLM attends to them like to any other token and generates the answer.
+
+    An everyday example. You call a friend and describe a photo to them in 576 short notes, one per small square of the photo. Your friend never sees the photo, only your notes. The encoder writes the notes, the projector translates them into your friend's language, and your friend (the LLM) answers the question.
+
+    One number to remember: **an image is not one token.** LLaVA-1.5 turns one 336 × 336 image into 576 tokens. That is about as much context as a page of text. Higher resolution, more images or video multiply it.
+
+    **Two other designs exist:**
+
+    - **Cross-attention into the LLM** (Flamingo, Llama 3.2 Vision). Image features stay outside the text sequence. New cross-attention layers inside the LLM read them.
+    - **Early fusion** (Chameleon). An image tokenizer turns the image into discrete codes from a fixed codebook, like words. One transformer is trained from scratch on mixed text and image tokens, so it can also *write* images.
+
+    <div class="table-wrap">
+
+    | | Projector into the sequence | Cross-attention | Early fusion |
+    |---|---|---|---|
+    | Examples | LLaVA, Qwen2-VL, InternVL | Flamingo, Llama 3.2 Vision | Chameleon |
+    | How the image enters | image tokens in the input sequence | separate features, read by new cross-attention layers | discrete image tokens from the same vocabulary as text |
+    | Cost in the LLM | every image token passes every layer and sits in the KV cache | image features stay out of the self-attention sequence (at most a marker token per image); cost only in the cross-attention layers | as many tokens as the image tokenizer gives (1,024 for 512 × 512 in Chameleon) |
+    | The base LLM | usually fine-tuned | can stay frozen (Flamingo) | trained from scratch |
+    | Writes images | no | no | yes |
+    | Main weakness | many tokens at high resolution | many new layers to train | the tokenizer loses fine detail (Chameleon names text-heavy images); very expensive to train |
+
+    </div>
+
+    Most open VLMs today use the first design, so the rest of the page focuses on it.
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже. Она опирается на страницу про [ViT](../../cv/vit-patching/) (патчи → токены) и на страницу про [трансформер](../transformer/).*
+
+    **Vision-language модель (VLM)** — это LLM, которая умеет читать ещё и картинки. Некоторые читают также видео и звук. Вы даёте ей фото, скан счёта или график и вопрос, а она отвечает текстом.
+
+    **Обычный рецепт** состоит из трёх частей:
+
+    1. **Энкодер изображений (vision encoder)**, обычно ViT, предобученный методом CLIP или SigLIP (см. [CLIP и SigLIP](../../cv/contrastive-clip/)). Он режет картинку на патчи и превращает каждый патч в вектор признаков.
+    2. **Проектор (projector)**: маленькая сеть (один линейный слой, MLP или «ресемплер»), которая переводит эти векторы в пространство эмбеддингов LLM. Теперь каждый из них для LLM выглядит как эмбеддинг слова.
+    3. **LLM**. Спроецированные векторы (*токены картинки, image tokens*) ставятся во входную последовательность рядом с текстовыми токенами. LLM смотрит на них через attention, как на любые другие токены, и генерирует ответ.
+
+    Пример из жизни. Вы звоните другу и описываете фото в 576 коротких заметках, по одной на каждый маленький квадратик. Друг само фото не видит, только заметки. Энкодер пишет заметки, проектор переводит их на язык друга, а друг (LLM) отвечает на вопрос.
+
+    Одно число, которое стоит запомнить: **картинка — это не один токен.** LLaVA-1.5 превращает одну картинку 336 × 336 в 576 токенов. Это примерно столько же контекста, сколько страница текста. Высокое разрешение, несколько картинок или видео умножают это число.
+
+    **Есть ещё два подхода:**
+
+    - **Cross-attention внутрь LLM** (Flamingo, Llama 3.2 Vision). Признаки картинки остаются вне текстовой последовательности. Их читают новые слои cross-attention внутри LLM.
+    - **Раннее слияние (early fusion)** (Chameleon). Токенизатор изображений превращает картинку в дискретные коды из фиксированного словаря (codebook), как слова. Один трансформер учат с нуля на смеси текстовых токенов и токенов картинок, поэтому он умеет ещё и *рисовать* картинки.
+
+    <div class="table-wrap">
+
+    | | Проектор в последовательность | Cross-attention | Раннее слияние |
+    |---|---|---|---|
+    | Примеры | LLaVA, Qwen2-VL, InternVL | Flamingo, Llama 3.2 Vision | Chameleon |
+    | Как входит картинка | токены картинки во входной последовательности | отдельные признаки, их читают новые слои cross-attention | дискретные токены картинки из того же словаря, что и текст |
+    | Цена в LLM | каждый токен картинки проходит все слои и лежит в KV cache | признаков картинки в последовательности self-attention нет (максимум один токен-маркер на картинку); цена только в слоях cross-attention | столько токенов, сколько даёт токенизатор (1 024 на 512 × 512 у Chameleon) |
+    | Базовая LLM | обычно дообучается | может остаться замороженной (Flamingo) | обучается с нуля |
+    | Рисует картинки | нет | нет | да |
+    | Главная слабость | много токенов при высоком разрешении | много новых слоёв, которые надо обучить | токенизатор теряет мелкие детали (Chameleon называет картинки с большим количеством текста); обучение очень дорогое |
+
+    </div>
+
+    Большинство открытых VLM сегодня используют первый подход, поэтому дальше страница в основном про него.
+
+# ---------- see it ----------
+h.see: { en: "See it: from an image to tokens", ru: "Посмотреть вживую: от картинки к токенам" }
+see.body:
+  en: |
+    Below is a schematic document page. Pick a strategy and watch how many tokens it becomes. The patch grid shows what the vision encoder sees; the numbers show how many tokens survive merging and reach the LLM. The "small text" indicator compares the height of a letter after resizing with the patch size. It is our own rule of thumb, not a measured result. The guided tour walks through the strategies of LLaVA-1.5, LLaVA-NeXT, InternVL, Qwen2-VL and BLIP-2 on the same page.
+  ru: |
+    Ниже — схема страницы документа. Выберите стратегию и посмотрите, во сколько токенов она превращается. Сетка патчей показывает, что видит энкодер; числа показывают, сколько токенов остаётся после слияния и доходит до LLM. Индикатор «мелкий текст» сравнивает высоту буквы после изменения размера с размером патча. Это наше собственное эмпирическое правило, а не измеренный результат. Пошаговый тур проходит стратегии LLaVA-1.5, LLaVA-NeXT, InternVL, Qwen2-VL и BLIP-2 на одной и той же странице.
+see.after:
+  en: |
+    Three things to take from the tour. Tiling buys detail with tokens: LLaVA-NeXT's 2 × 2 grid plus the global view makes the encoder produce 5 × 576 = 2,880 features (the HF code then removes the padding and adds a newline per row, so this A4 page ends up as 2,256 tokens). Merging 2 × 2 neighbours (InternVL's pixel shuffle, Qwen2-VL's merger) gives the encoder 4× more pixels for the same number of LLM tokens. And a fixed set of 32 queries (BLIP-2) is cheap at any size, but it cannot carry a page of small text.
+  ru: |
+    Три вывода из тура. Тайлинг покупает детали за токены: сетка 2 × 2 в LLaVA-NeXT плюс общий вид даёт на выходе энкодера 5 × 576 = 2 880 признаков (код HF затем убирает паддинг и добавляет перевод строки на каждый ряд, так что эта страница A4 становится 2 256 токенами). Слияние соседей 2 × 2 (pixel shuffle в InternVL, merger в Qwen2-VL) даёт энкодеру в 4 раза больше пикселей при том же числе токенов в LLM. А фиксированный набор из 32 запросов (BLIP-2) дешёвый при любом размере, но страницу мелкого текста через него не пронести.
+
+# ---------- architecture ----------
+h.arch: { en: "The math: LLaVA, step by step", ru: "Математика: LLaVA по шагам" }
+arch.body:
+  en: |
+    **LLaVA** ("Visual Instruction Tuning", Liu et al., 2023) made the recipe popular because it is so simple. Write the image as $X_v$ and the vision encoder as $g$ (a CLIP ViT-L/14). Then:
+
+    $$
+    Z_v = g(X_v), \qquad H_v = W \cdot Z_v
+    $$
+
+    In words: the encoder gives one feature vector per patch ($Z_v$). One trainable matrix $W$ maps each of them to the size of the LLM's word embeddings ($H_v$). LLaVA-1.5 (Liu et al., 2023, "Improved Baselines with Visual Instruction Tuning") replaced $W$ with a two-layer MLP and found it better.
+
+    **Token count for LLaVA-1.5.** The encoder is CLIP ViT-L/14 at 336 × 336 pixels, with 14 × 14-pixel patches:
+
+    - 336 / 14 = 24 patches per side, so 24 × 24 = **576** patches.
+    - CLIP also outputs a [CLS] token (577 outputs). LLaVA drops it and uses the 576 patch features.
+    - The MLP keeps the count: **576 image tokens** go into the LLM for every image.
+
+    LLaVA takes the features from the **second-to-last** layer of the ViT. The LLaVA paper reports that the last layer was slightly worse (0.96 points lower on ScienceQA), and suggests that it focuses on global, abstract properties while the layer before keeps more local detail.
+
+    <div class="table-wrap">
+
+    | Tensor (LLaVA-1.5-7B, one image) | Shape | Meaning |
+    |---|---|---|
+    | image | `(3, 336, 336)` | resized to a square (the original code pads it first) |
+    | patch features $Z_v$ | `(576, 1024)` | CLIP ViT-L width 1024, [CLS] dropped |
+    | projector | `Linear(1024, 4096)` → GELU → `Linear(4096, 4096)` | ≈ 21M weights |
+    | image tokens $H_v$ | `(576, 4096)` | the LLM's hidden size (Vicuna-7B) |
+    | text embeddings | `(L_text, 4096)` | ordinary token embeddings |
+    | LLM input | `(576 + L_text, 4096)` | image tokens placed where the `<image>` marker was |
+
+    </div>
+
+    Projector weights: 1024 × 4096 + 4096 + 4096 × 4096 + 4096 = 20,979,712 ≈ **21M**. The vision encoder has about 304M and the LLM about 6.7B, so the projector is tiny. The LLaVA-NeXT model card lists the same parts: 303.5M, 21M and 6.74B for the 7B model.
+
+    **Two-stage training** (both LLaVA papers):
+
+    1. **Alignment pretraining.** Freeze the vision encoder and the LLM. Train only the projector on image–caption pairs: 595K pairs filtered from CC3M in LLaVA; in LLaVA-1.5, 558K pairs from LAION, CC and SBU with BLIP captions (LCS-558K). The loss is the usual next-token loss on the caption. In the paper's words, this trains "a compatible visual tokenizer for the frozen LLM".
+    2. **Visual instruction tuning.** Keep the vision encoder frozen. Train the projector **and** the LLM on instruction data. LLaVA used 158K samples written by text-only GPT-4 from COCO captions and boxes: 58K conversations, 23K detailed descriptions and 77K complex-reasoning answers. LLaVA-1.5 used a 665K mix that adds academic VQA, OCR and region data, plus about 40K text-only ShareGPT conversations.
+
+    The loss is computed on the answer tokens only. Image tokens and the prompt get label −100, so they do not count. LLaVA-1.5-13B trains in about one day on one node with 8 A100 GPUs.
+  ru: |
+    **LLaVA** («Visual Instruction Tuning», Liu et al., 2023) сделала этот рецепт популярным, потому что он очень простой. Обозначим картинку $X_v$, а энкодер изображений $g$ (CLIP ViT-L/14). Тогда:
+
+    $$
+    Z_v = g(X_v), \qquad H_v = W \cdot Z_v
+    $$
+
+    Словами: энкодер даёт по одному вектору признаков на патч ($Z_v$). Одна обучаемая матрица $W$ переводит каждый из них в размер эмбеддингов слов LLM ($H_v$). В LLaVA-1.5 (Liu et al., 2023, «Improved Baselines with Visual Instruction Tuning») $W$ заменили на двухслойный MLP, и это сработало лучше.
+
+    **Число токенов в LLaVA-1.5.** Энкодер — CLIP ViT-L/14 на 336 × 336 пикселей, патчи 14 × 14 пикселей:
+
+    - 336 / 14 = 24 патча по стороне, значит 24 × 24 = **576** патчей.
+    - CLIP выдаёт ещё токен [CLS] (577 выходов). LLaVA его выбрасывает и берёт 576 признаков патчей.
+    - MLP число не меняет: в LLM на каждую картинку уходит **576 токенов картинки**.
+
+    LLaVA берёт признаки с **предпоследнего** слоя ViT. В статье LLaVA последний слой был немного хуже (на 0,96 пункта ниже на ScienceQA); авторы предполагают, что он смотрит на общие абстрактные свойства, а слой перед ним сохраняет больше локальных деталей.
+
+    <div class="table-wrap">
+
+    | Тензор (LLaVA-1.5-7B, одна картинка) | Форма | Смысл |
+    |---|---|---|
+    | картинка | `(3, 336, 336)` | приведена к квадрату (исходный код сначала дополняет её полями) |
+    | признаки патчей $Z_v$ | `(576, 1024)` | ширина CLIP ViT-L — 1024, [CLS] выброшен |
+    | проектор | `Linear(1024, 4096)` → GELU → `Linear(4096, 4096)` | ≈ 21M весов |
+    | токены картинки $H_v$ | `(576, 4096)` | скрытый размер LLM (Vicuna-7B) |
+    | эмбеддинги текста | `(L_text, 4096)` | обычные эмбеддинги токенов |
+    | вход LLM | `(576 + L_text, 4096)` | токены картинки стоят там, где был маркер `<image>` |
+
+    </div>
+
+    Веса проектора: 1024 × 4096 + 4096 + 4096 × 4096 + 4096 = 20 979 712 ≈ **21M**. В энкодере около 304M, в LLM около 6,7B, так что проектор крошечный. В карточке модели LLaVA-NeXT указаны те же части: 303,5M, 21M и 6,74B для модели 7B.
+
+    **Обучение в два этапа** (в обеих статьях LLaVA):
+
+    1. **Предобучение для выравнивания (alignment).** Энкодер и LLM заморожены. Учится только проектор, на парах «картинка — подпись»: 595 тыс. пар, отфильтрованных из CC3M, в LLaVA; в LLaVA-1.5 — 558 тыс. пар из LAION, CC и SBU с подписями от BLIP (LCS-558K). Лосс — обычное предсказание следующего токена подписи. Словами статьи, так учится «совместимый визуальный токенизатор для замороженной LLM».
+    2. **Визуальный instruction tuning.** Энкодер по-прежнему заморожен. Учатся проектор **и** LLM, на данных с инструкциями. В LLaVA было 158 тыс. примеров, которые написала текстовая GPT-4 по подписям и рамкам COCO: 58 тыс. диалогов, 23 тыс. подробных описаний и 77 тыс. ответов со сложными рассуждениями. В LLaVA-1.5 — смесь на 665 тыс., куда добавлены академические VQA, OCR и данные про области картинки, плюс около 40 тыс. чисто текстовых диалогов ShareGPT.
+
+    Лосс считается только по токенам ответа. Токены картинки и промпт получают метку −100 и не учитываются. LLaVA-1.5-13B обучается примерно за сутки на одном узле с 8 GPU A100.
+
+# ---------- why tokens matter ----------
+h.tokens: { en: "Why the token count matters", ru: "Почему важно число токенов" }
+tokens.body:
+  en: |
+    For the LLM an image token costs the same as a text token. So every image token costs you three things.
+
+    **1. Context.** Vicuna-7B v1.5, the LLM of LLaVA-1.5-7B, has a 4,096-token context. One image takes 576 / 4,096 = 14% of it. Seven images (4,032 tokens) fill it almost completely, and an eighth does not fit.
+
+    **2. Prefill compute.** A forward pass costs about 2 FLOPs per weight per token (see the [transformer](../transformer/) page). For the 6.74B LLM, one image costs about 2 × 6.74 × 10⁹ × 576 ≈ **7.8 TFLOP**, exactly as much as 576 text tokens. The vision encoder adds only about 2 × 0.30 × 10⁹ × 577 ≈ 0.35 TFLOP at this size. Image tokens are processed in parallel in the prefill, so they mostly add to the *time to first token*.
+
+    **3. KV cache.** Every image token stays in the [KV cache](../kv-cache/) for the whole conversation. The size per token is $2 \times n_\text{layers} \times n_\text{kv} \times d_\text{head} \times b$:
+
+    - **LLaVA-1.5-7B** (Vicuna-7B v1.5: 32 layers, 32 KV heads because it has no GQA, head size 128, fp16): 2 × 32 × 32 × 128 × 2 = 524,288 bytes = **512 KiB per token**. One image: 576 × 512 KiB = **288 MiB**. Ten images: 2.8 GiB, for one user.
+    - **Qwen2-VL-7B** (28 layers, 4 KV heads thanks to GQA, head size 128, bf16): 2 × 28 × 4 × 128 × 2 = 57,344 bytes = **56 KiB per token**, 9× less. Its 1,344 × 1,344 image is 2,304 tokens (see below), so 2,304 × 56 KiB = **126 MiB**.
+
+    The calculator below puts these together. Pick a model, the number of images and the tokens per image, and compare one image, ten images and one minute of video.
+  ru: |
+    Для LLM токен картинки стоит столько же, сколько токен текста. Значит, каждый токен картинки обходится вам в три вещи.
+
+    **1. Контекст.** У Vicuna-7B v1.5, LLM внутри LLaVA-1.5-7B, контекст 4 096 токенов. Одна картинка занимает 576 / 4 096 = 14% от него. Семь картинок (4 032 токена) заполняют его почти целиком, восьмая уже не влезает.
+
+    **2. Вычисления на prefill.** Прямой проход стоит около 2 FLOPs на вес на токен (см. страницу про [трансформер](../transformer/)). Для LLM на 6,74B одна картинка стоит около 2 × 6,74 × 10⁹ × 576 ≈ **7,8 TFLOP** — ровно столько же, сколько 576 текстовых токенов. Энкодер при таком размере добавляет всего около 2 × 0,30 × 10⁹ × 577 ≈ 0,35 TFLOP. Токены картинки обрабатываются параллельно на prefill, поэтому они в основном увеличивают *время до первого токена (time to first token)*.
+
+    **3. KV cache.** Каждый токен картинки лежит в [KV cache](../kv-cache/) весь разговор. Размер на токен — $2 \times n_\text{layers} \times n_\text{kv} \times d_\text{head} \times b$:
+
+    - **LLaVA-1.5-7B** (Vicuna-7B v1.5: 32 слоя, 32 KV-головы, потому что GQA нет, размер головы 128, fp16): 2 × 32 × 32 × 128 × 2 = 524 288 байт = **512 KiB на токен**. Одна картинка: 576 × 512 KiB = **288 MiB**. Десять картинок — 2,8 GiB на одного пользователя.
+    - **Qwen2-VL-7B** (28 слоёв, 4 KV-головы благодаря GQA, размер головы 128, bf16): 2 × 28 × 4 × 128 × 2 = 57 344 байта = **56 KiB на токен**, в 9 раз меньше. Картинка 1 344 × 1 344 у неё — 2 304 токена (см. ниже), значит 2 304 × 56 KiB = **126 MiB**.
+
+    Калькулятор ниже собирает всё вместе. Выберите модель, число картинок и токенов на картинку и сравните одну картинку, десять картинок и минуту видео.
+tokens.after:
+  en: |
+    Notice how the bill changes with resolution. At 336 px the vision encoder is a rounding error. At 1,344 × 1,344 in Qwen2-VL the 675M ViT sees 9,216 patches, four times the 2,304 tokens the LLM sees. Its linear layers alone cost 2 × 0.675 × 10⁹ × 9,216 ≈ 12.4 TFLOP, about a third of the LLM's 35 TFLOP. Its full attention over 9,216 patches adds about as much again ($4 n^2 d$ per layer: 4 × 9,216² × 1,280 ≈ 0.43 TFLOP, × 32 layers ≈ 14 TFLOP). This is why Qwen2.5-VL moved most ViT layers to window attention.
+  ru: |
+    Обратите внимание, как счёт меняется с разрешением. При 336 px энкодер — погрешность округления. При 1 344 × 1 344 в Qwen2-VL ViT на 675M видит 9 216 патчей — в четыре раза больше, чем 2 304 токена, которые видит LLM. Одни его линейные слои стоят 2 × 0,675 × 10⁹ × 9 216 ≈ 12,4 TFLOP — около трети от 35 TFLOP у LLM. Полный attention по 9 216 патчам добавляет примерно столько же ($4 n^2 d$ на слой: 4 × 9 216² × 1 280 ≈ 0,43 TFLOP, × 32 слоя ≈ 14 TFLOP). Поэтому в Qwen2.5-VL большинство слоёв ViT перевели на оконный attention (window attention).
+
+# ---------- sequence ----------
+h.seq: { en: "Where image tokens go in the sequence", ru: "Куда в последовательности встают токены картинки" }
+seq.body:
+  en: |
+    The prompt holds a **placeholder** where the image belongs, for example `USER: <image>\nWhat is on this receipt? ASSISTANT:`. Before the forward pass, the processor expands that placeholder:
+
+    - In Hugging Face LLaVA-1.5, `<image>` (token id 32000) is repeated **576 times**. The model then finds those positions and writes the projected image features into them (`masked_scatter`).
+    - Qwen2-VL wraps its image tokens in `<|vision_start|>` and `<|vision_end|>` and repeats `<|image_pad|>` once per merged token. For a 224 × 224 image that is 64 + 2 = **66 tokens**, the number given in the Qwen2-VL paper.
+    - Tiling models add their own markers. LLaVA-NeXT adds one learned "newline" token after each row of the joined grid of tile features; the global view gets none. Idefics3 inserts a `\n` text token after each row of tiles.
+
+    **Interleaved input** is a list of such blocks: text, image, text, image… The LLM uses an ordinary causal mask over the whole sequence, so a text token sees every image before it. Flamingo did it differently: each text token cross-attends only to the image just before it. Training on whole web pages with interleaved images and text (Flamingo's M3W, about 43 million pages) is what gives few-shot in-context learning with images.
+
+    **Positions.** A 1D position id per token treats an image as one long line of tokens. Qwen2-VL's **M-RoPE** splits the rotary embedding into three parts: time, height and width. Text tokens get the same id in all three, so text works exactly as with ordinary RoPE. Image tokens share one time id and get height and width ids from their row and column. The next block starts at the largest id so far plus one.
+
+    Example: 5 text tokens get ids 0–4. Then an image with a 2 × 3 merged grid gets time 5, height 5–6 and width 5–7. The text after it starts at 8. Six image tokens used only three new position values, so long inputs need smaller position ids.
+
+    A common bug: the number of placeholders in the text does not match the number of image features. The processor and the model must agree on the image size and the strategy. Hugging Face raises an error when the counts differ; hand-written code may silently misalign.
+  ru: |
+    В промпте стоит **заглушка (placeholder)** там, где должна быть картинка, например `USER: <image>\nЧто в этом чеке? ASSISTANT:`. Перед прямым проходом процессор её разворачивает:
+
+    - В LLaVA-1.5 в Hugging Face `<image>` (id токена 32000) повторяется **576 раз**. Затем модель находит эти позиции и записывает в них спроецированные признаки картинки (`masked_scatter`).
+    - Qwen2-VL обрамляет токены картинки маркерами `<|vision_start|>` и `<|vision_end|>` и повторяет `<|image_pad|>` по разу на каждый слитый токен. Для картинки 224 × 224 это 64 + 2 = **66 токенов** — число из статьи про Qwen2-VL.
+    - Модели с тайлингом добавляют свои маркеры. LLaVA-NeXT ставит один обучаемый токен «перевода строки» после каждой строки общей сетки признаков тайлов; у общего вида таких токенов нет. Idefics3 вставляет текстовый токен `\n` после каждого ряда тайлов.
+
+    **Чередующийся вход (interleaved)** — это список таких блоков: текст, картинка, текст, картинка… LLM использует обычную каузальную маску по всей последовательности, поэтому текстовый токен видит все картинки до себя. Flamingo делала иначе: каждый текстовый токен через cross-attention смотрит только на картинку прямо перед собой. Обучение на целых веб-страницах, где картинки перемежаются с текстом (M3W у Flamingo, около 43 млн страниц), и даёт few-shot обучение в контексте с картинками.
+
+    **Позиции.** Одномерный id позиции на токен считает картинку одной длинной строкой токенов. **M-RoPE** в Qwen2-VL делит rotary embedding на три части: время, высота и ширина. Текстовые токены получают одинаковый id во всех трёх, так что текст работает в точности как с обычным RoPE. Токены картинки делят один id времени и получают id высоты и ширины по своей строке и столбцу. Следующий блок начинается с наибольшего id до него плюс один.
+
+    Пример: 5 текстовых токенов получают id 0–4. Потом картинка со слитой сеткой 2 × 3 получает время 5, высоту 5–6 и ширину 5–7. Текст после неё начинается с 8. Шесть токенов картинки заняли только три новых значения позиции, поэтому длинным входам хватает меньших id.
+
+    Частый баг: число заглушек в тексте не совпадает с числом признаков картинки. Процессор и модель должны одинаково понимать размер картинки и стратегию. Hugging Face в этом случае бросает ошибку; самописный код может молча всё сдвинуть.
+
+# ---------- code ----------
+h.code: { en: "Code: a LLaVA-style forward pass", ru: "Код: прямой проход в стиле LLaVA" }
+code.body:
+  en: |
+    A minimal LLaVA-1.5-style model in PyTorch: a frozen vision tower, an MLP projector, and the image features written into the placeholder positions of the text embeddings. Real implementations (Hugging Face `LlavaForConditionalGeneration`) do the same, plus batching and many images per prompt.
+
+    ```python
+    import torch, torch.nn as nn
+
+    class TinyLlava(nn.Module):
+        def __init__(self, vision, llm, d_vis=1024, d_llm=4096, image_token_id=32000):
+            super().__init__()
+            self.vision, self.llm = vision, llm          # e.g. CLIP ViT-L/14-336 and a decoder-only LLM
+            self.proj = nn.Sequential(nn.Linear(d_vis, d_llm), nn.GELU(), nn.Linear(d_llm, d_llm))
+            self.image_token_id = image_token_id
+
+        def forward(self, input_ids, pixel_values, labels=None):
+            # 1. vision tower, frozen: second-to-last layer, drop [CLS]
+            with torch.no_grad():
+                out = self.vision(pixel_values, output_hidden_states=True)
+                feats = out.hidden_states[-2][:, 1:]           # (n_img, 576, 1024)
+            img = self.proj(feats)                             # (n_img, 576, 4096)
+
+            # 2. text embeddings; the prompt already holds 576 copies of <image> per image
+            emb = self.llm.get_input_embeddings()(input_ids)   # (B, L, 4096)
+            mask = input_ids == self.image_token_id            # (B, L)
+            if mask.sum() != img.shape[0] * img.shape[1]:
+                raise ValueError("number of <image> placeholders != number of image features")
+            emb = emb.masked_scatter(mask[..., None], img.to(emb.dtype))  # fills positions in order
+
+            # 3. an ordinary causal LM; labels are -100 on the prompt and image positions
+            return self.llm(inputs_embeds=emb, labels=labels)
+    ```
+
+    Things to notice:
+
+    - `hidden_states[-2]` is the output of the second-to-last ViT layer (index 0 holds the patch embeddings).
+    - `masked_scatter` fills the masked positions in order, so the images must be passed in the same order as their placeholders.
+    - Stage 1 trains only `self.proj`. Stage 2 also unfreezes `self.llm`. The `no_grad` keeps the tower frozen in both.
+    - The image goes through the tower once per request. Its 576 tokens then live in the KV cache like text.
+  ru: |
+    Минимальная модель в стиле LLaVA-1.5 на PyTorch: замороженная «башня» энкодера (vision tower), MLP-проектор и признаки картинки, записанные на места заглушек в эмбеддингах текста. Настоящие реализации (`LlavaForConditionalGeneration` в Hugging Face) делают то же самое, плюс batching и много картинок в одном промпте.
+
+    ```python
+    import torch, torch.nn as nn
+
+    class TinyLlava(nn.Module):
+        def __init__(self, vision, llm, d_vis=1024, d_llm=4096, image_token_id=32000):
+            super().__init__()
+            self.vision, self.llm = vision, llm          # например, CLIP ViT-L/14-336 и decoder-only LLM
+            self.proj = nn.Sequential(nn.Linear(d_vis, d_llm), nn.GELU(), nn.Linear(d_llm, d_llm))
+            self.image_token_id = image_token_id
+
+        def forward(self, input_ids, pixel_values, labels=None):
+            # 1. энкодер заморожен: предпоследний слой, [CLS] выбрасываем
+            with torch.no_grad():
+                out = self.vision(pixel_values, output_hidden_states=True)
+                feats = out.hidden_states[-2][:, 1:]           # (n_img, 576, 1024)
+            img = self.proj(feats)                             # (n_img, 576, 4096)
+
+            # 2. эмбеддинги текста; в промпте уже стоят 576 копий <image> на картинку
+            emb = self.llm.get_input_embeddings()(input_ids)   # (B, L, 4096)
+            mask = input_ids == self.image_token_id            # (B, L)
+            if mask.sum() != img.shape[0] * img.shape[1]:
+                raise ValueError("число заглушек <image> != числу признаков картинки")
+            emb = emb.masked_scatter(mask[..., None], img.to(emb.dtype))  # заполняет позиции по порядку
+
+            # 3. обычная каузальная LM; метки -100 на промпте и на позициях картинки
+            return self.llm(inputs_embeds=emb, labels=labels)
+    ```
+
+    На что обратить внимание:
+
+    - `hidden_states[-2]` — выход предпоследнего слоя ViT (в индексе 0 лежат эмбеддинги патчей).
+    - `masked_scatter` заполняет отмеченные позиции по порядку, поэтому картинки надо передавать в том же порядке, что и их заглушки.
+    - На этапе 1 учится только `self.proj`. На этапе 2 размораживается ещё и `self.llm`. `no_grad` держит башню замороженной на обоих этапах.
+    - Картинка проходит через башню один раз на запрос. Дальше её 576 токенов живут в KV cache, как текст.
+
+# ---------- compression (Senior) ----------
+h.compress: { en: "Fewer tokens per image: resamplers and merging", ru: "Меньше токенов на картинку: ресемплеры и слияние" }
+compress.teaser: { en: "Q-Former with 32 queries, Flamingo's Perceiver resampler and gated cross-attention, pixel shuffle, and Qwen2-VL's 2 × 2 merger", ru: "Q-Former с 32 запросами, Perceiver resampler и cross-attention с гейтами у Flamingo, pixel shuffle и merger 2 × 2 в Qwen2-VL" }
+compress.body:
+  en: |
+    Why it matters: tokens per image decide context, latency and memory. Interviewers ask how to cut them and what you lose.
+
+    **1. A fixed set of learned queries.** A small transformer takes $K$ learned query vectors. They cross-attend to all patch features and come out as $K$ tokens, whatever the image size.
+
+    - **BLIP-2's Q-Former** (Li et al., 2023) uses **32 queries** of size 768. The output $Z$ is 32 × 768, against 257 × 1024 image features from a ViT-L/14 at 224 px (256 patches + [CLS]). The Q-Former has 188M weights and starts from BERT-base; its cross-attention layers sit in every other block and start random. Both the image encoder and the LLM stay **frozen**. Training has two stages: first image–text contrastive, matching and captioning losses with the frozen encoder; then a linear layer feeds the 32 outputs to the frozen LLM as soft prompts. The paper reports 8.7% better zero-shot VQAv2 than Flamingo-80B with 54× fewer trainable weights.
+    - **Flamingo's Perceiver resampler** (Alayrac et al., 2022) maps a variable number of image or video features to **64 tokens**.
+
+    **2. Gated cross-attention (Flamingo).** Flamingo does not put image tokens into the sequence at all. It inserts new `gated xattn-dense` layers between the frozen LM layers: every 4th layer for Flamingo-9B, every 7th for Flamingo-80B. Each new layer's output is multiplied by $\tanh(\alpha)$ with a learned $\alpha$ that starts at 0:
+
+    $$
+    y = x + \tanh(\alpha)\cdot \mathrm{XAttn}(x, \text{image tokens})
+    $$
+
+    In words: at the start of training the gate is 0, so the model is exactly the frozen LM, and the image signal is let in gradually. The paper reports that removing this 0-initialised gate made training unstable. Llama 3.2 Vision uses the same idea: a separately trained adapter of cross-attention layers on top of Llama 3.1.
+
+    **3. Merge neighbours: pixel shuffle and 2 × 2 merging.** Take the patch features as a grid. Concatenate each 2 × 2 block of neighbours into one vector (4× longer) and project it with an MLP. The token count drops 4×, but the features of all four patches are still there.
+
+    - **InternVL 1.5** calls it pixel shuffle. A 448 × 448 tile gives 32 × 32 = 1,024 patches with a 14-px ViT, and **256 tokens** after the shuffle.
+    - **Idefics3** replaced the Perceiver resampler of Idefics2 with pixel shuffle "to address the bottleneck for OCR tasks of having too few visual tokens": a 364 × 364 tile becomes 26 × 26 = 676 patches and **169 tokens**.
+    - **Qwen2-VL**: "a simple MLP layer is employed after the ViT to compress adjacent 2 × 2 tokens into a single token." In the code, a LayerNorm is applied, the four neighbours are concatenated (1,280 × 4 = 5,120 numbers) and a two-layer MLP maps them to the LLM width (3,584 for 7B). The images are resized so both sides are multiples of 28 = 2 × 14, so the 2 × 2 blocks always fit.
+
+    **The trade-off.** A fixed query set is cheap and constant, but it is a bottleneck: 32 vectors cannot hold a page of small text. Merging keeps the token count proportional to the image area, so detail scales with resolution, and the cost scales too. For documents, OCR and charts, newer models merge; fixed queries suit short captions and many-image or video inputs.
+  ru: |
+    Почему это важно: число токенов на картинку определяет контекст, задержку и память. На собеседовании спрашивают, как его уменьшить и что при этом теряется.
+
+    **1. Фиксированный набор обучаемых запросов.** Маленький трансформер берёт $K$ обучаемых векторов-запросов (queries). Через cross-attention они смотрят на все признаки патчей и выходят $K$ токенами при любом размере картинки.
+
+    - **Q-Former в BLIP-2** (Li et al., 2023) использует **32 запроса** размером 768. Выход $Z$ — 32 × 768 против 257 × 1024 признаков от ViT-L/14 на 224 px (256 патчей + [CLS]). В Q-Former 188M весов, он стартует с BERT-base; его слои cross-attention стоят в каждом втором блоке и инициализируются случайно. И энкодер, и LLM остаются **замороженными**. Обучение в два этапа: сначала контрастивный лосс, лосс на совпадение пары и генерация подписи с замороженным энкодером; потом линейный слой подаёт 32 выхода в замороженную LLM как мягкие промпты (soft prompts). В статье zero-shot VQAv2 на 8,7% лучше, чем у Flamingo-80B, при в 54 раза меньшем числе обучаемых весов.
+    - **Perceiver resampler во Flamingo** (Alayrac et al., 2022) переводит переменное число признаков картинки или видео в **64 токена**.
+
+    **2. Cross-attention с гейтами (Flamingo).** Flamingo вообще не кладёт токены картинки в последовательность. Она вставляет новые слои `gated xattn-dense` между замороженными слоями LM: каждый 4-й слой у Flamingo-9B, каждый 7-й у Flamingo-80B. Выход каждого нового слоя умножается на $\tanh(\alpha)$ с обучаемым $\alpha$, который стартует с 0:
+
+    $$
+    y = x + \tanh(\alpha)\cdot \mathrm{XAttn}(x, \text{image tokens})
+    $$
+
+    Словами: в начале обучения гейт равен 0, модель в точности совпадает с замороженной LM, а сигнал картинки впускается постепенно. В статье без такого гейта, инициализированного нулём, обучение становилось нестабильным. Llama 3.2 Vision использует ту же идею: отдельно обученный адаптер из слоёв cross-attention поверх Llama 3.1.
+
+    **3. Слить соседей: pixel shuffle и слияние 2 × 2.** Возьмите признаки патчей как сетку. Склейте каждый блок соседей 2 × 2 в один вектор (в 4 раза длиннее) и спроецируйте его MLP. Токенов становится в 4 раза меньше, но признаки всех четырёх патчей сохраняются.
+
+    - **InternVL 1.5** называет это pixel shuffle. Тайл 448 × 448 даёт 32 × 32 = 1 024 патча у ViT с патчем 14 px и **256 токенов** после shuffle.
+    - **Idefics3** заменила Perceiver resampler из Idefics2 на pixel shuffle, чтобы убрать «узкое место для OCR — слишком мало визуальных токенов»: тайл 364 × 364 даёт 26 × 26 = 676 патчей и **169 токенов**.
+    - **Qwen2-VL**: «после ViT стоит простой слой MLP, который сжимает соседние токены 2 × 2 в один». В коде применяется LayerNorm, четыре соседа склеиваются (1 280 × 4 = 5 120 чисел), и двухслойный MLP переводит их в ширину LLM (3 584 у 7B). Картинки приводятся к размеру, где обе стороны кратны 28 = 2 × 14, поэтому блоки 2 × 2 всегда помещаются.
+
+    **Trade-off.** Фиксированный набор запросов дешёвый и постоянный, но это узкое место: в 32 вектора не уместить страницу мелкого текста. Слияние держит число токенов пропорциональным площади картинки, поэтому детали растут с разрешением — и цена тоже. Для документов, OCR и графиков новые модели используют слияние; фиксированные запросы подходят для коротких подписей и для входов из многих картинок или видео.
+
+# ---------- high resolution (Senior) ----------
+h.highres: { en: "High resolution and any aspect ratio", ru: "Высокое разрешение и любые пропорции" }
+highres.teaser: { en: "AnyRes tiling with a global view, native dynamic resolution, and a worked token count for a 1344 × 1344 image", ru: "тайлинг AnyRes с общим видом, нативное динамическое разрешение и расчёт токенов для картинки 1344 × 1344" }
+highres.body:
+  en: |
+    Why it matters: documents, charts and screenshots have small text. At 336 × 336 a full A4 page shrinks about 5×, and the letters are lost. The [ViT page](../../cv/vit-patching/#highres) covers the cost of high resolution for a plain ViT; here is what VLMs do.
+
+    **1. Tiling ("AnyRes").** The CLIP encoder only works at its training size (336 px). So cut the image into tiles of that size, encode each tile separately, and join the features. Tiles do not see each other, so also add one **downscaled copy of the whole image** (the *global view*) for context.
+
+    - **LLaVA-1.5-HD** split images into 224 × 224 grids and concatenated the features of a downsampled image "to provide the LLM with a global context".
+    - **LLaVA-NeXT** (January 2024) uses 336-px tiles in grids of 2 × 2, 1 × {2, 3, 4} and {2, 3, 4} × 1, so up to 672 × 672, 336 × 1344 or 1344 × 336 pixels: "4× more pixels". The released configs (original and Hugging Face) list fewer grids: 1 × 2, 2 × 1, 2 × 2, 1 × 3 and 3 × 1.
+    - The LLaVA-OneVision paper writes the count as $L = (a \times b + 1) \times T$: $a \times b$ tiles plus one base image, $T$ tokens each.
+    - **InternVL 1.5** uses 448-px tiles, 1 to 12 in training and up to 40 at test time (about 4K), picks the grid with the closest aspect ratio, adds a thumbnail, and merges 2 × 2 to 256 tokens per tile.
+
+    **2. Native dynamic resolution (Qwen2-VL).** Do not resize to a fixed square. Keep the image near its own size and aspect ratio and let the token count follow the area. This needs a ViT that accepts any grid. Qwen2-VL removed the ViT's absolute position embeddings and added **2D-RoPE** (rotary positions by row and column). The processor resizes each side to a multiple of 28 and keeps the total pixels between `min_pixels` and `max_pixels`. Then:
+
+    $$
+    N_\text{tokens} = \frac{H}{14} \cdot \frac{W}{14} \cdot \frac{1}{4}
+    $$
+
+    In words: one patch per 14 × 14 pixels, then four patches merge into one token. In the Hugging Face code the rounding goes to the *nearest* multiple of 28. If the area is above `max_pixels`, both sides shrink by the same factor and round *down*. Qwen2-VL-7B's released config allows up to 16,384 × 28 × 28 pixels (16,384 tokens); the processor class default is 1,280 tokens.
+
+    **Worked example: a 1344 × 1344 photo.** Assumptions are stated in each row.
+
+    <div class="table-wrap">
+
+    | Strategy | Arithmetic | Tokens into the LLM |
+    |---|---|---|
+    | LLaVA-1.5, one resize to 336 | 24 × 24 | **576** (each side shrinks 4×) |
+    | LLaVA-NeXT AnyRes, 2 × 2 grid of 336 + global view | (4 + 1) × 576 | **2,880** (+48 newline tokens in the released code: 2,928) |
+    | InternVL-style, 448 tiles, max 12, pixel shuffle | closest grid 3 × 3, (9 + 1) × 256 | **2,560** |
+    | Qwen2-VL, released config | 1344 / 28 = 48, no resize; 96 × 96 patches / 4 | **2,304** (+2 markers) |
+    | Qwen2-VL, processor class default `max_pixels` = 1,280 × 28² | shrinks to 980 × 980; 70 × 70 / 4 | **1,225** |
+    | BLIP-2 Q-Former | 32 queries, image at 224 | **32** |
+
+    </div>
+
+    The two families differ in more than the count:
+
+    - **Tiling** reuses a fixed-size encoder and needs no new pretraining (LLaVA-1.5-HD did no extra pretraining). But objects get cut at tile borders, and the grid must roughly match the aspect ratio, so the image is stretched a little.
+    - **Dynamic resolution** sees the whole image at once, with no seams, and in its true proportions. But the encoder must be trained for it, and its attention cost grows with the square of the patch count (9,216 patches at 1344 × 1344). This is why Qwen2.5-VL uses window attention in all but four ViT layers.
+
+    The Qwen2-VL paper also warns that more pixels do not always help: upscaling very small images (OCRBench) beyond a point hurt, because they became unlike the training data.
+  ru: |
+    Почему это важно: в документах, графиках и скриншотах мелкий текст. При 336 × 336 целая страница A4 сжимается примерно в 5 раз, и буквы теряются. Стоимость высокого разрешения для обычного ViT разобрана на [странице про ViT](../../cv/vit-patching/#highres); здесь — что делают VLM.
+
+    **1. Тайлинг («AnyRes»).** Энкодер CLIP хорошо работает только на своём размере обучения (336 px). Поэтому картинку режут на тайлы этого размера, кодируют каждый отдельно и склеивают признаки. Тайлы не видят друг друга, поэтому добавляют ещё одну **уменьшенную копию всей картинки** (*общий вид, global view*) для контекста.
+
+    - **LLaVA-1.5-HD** резала картинки на сетку 224 × 224 и добавляла признаки уменьшенной картинки, «чтобы дать LLM общий контекст».
+    - **LLaVA-NeXT** (январь 2024) использует тайлы 336 px в сетках 2 × 2, 1 × {2, 3, 4} и {2, 3, 4} × 1, то есть до 672 × 672, 336 × 1344 или 1344 × 336 пикселей: «в 4 раза больше пикселей». В выложенных конфигах (исходном и Hugging Face) сеток меньше: 1 × 2, 2 × 1, 2 × 2, 1 × 3 и 3 × 1.
+    - В статье LLaVA-OneVision число записано так: $L = (a \times b + 1) \times T$ — $a \times b$ тайлов плюс одна базовая картинка, по $T$ токенов каждая.
+    - **InternVL 1.5** использует тайлы 448 px, от 1 до 12 на обучении и до 40 на тесте (около 4K), выбирает сетку с самыми близкими пропорциями, добавляет миниатюру (thumbnail) и сливает 2 × 2 до 256 токенов на тайл.
+
+    **2. Нативное динамическое разрешение (Qwen2-VL).** Не приводить к фиксированному квадрату. Оставить картинку близкой к её размеру и пропорциям, и пусть число токенов следует за площадью. Для этого нужен ViT, который принимает любую сетку. В Qwen2-VL из ViT убрали абсолютные position embeddings и добавили **2D-RoPE** (rotary-позиции по строке и столбцу). Процессор приводит каждую сторону к числу, кратному 28, и держит общее число пикселей между `min_pixels` и `max_pixels`. Затем:
+
+    $$
+    N_\text{tokens} = \frac{H}{14} \cdot \frac{W}{14} \cdot \frac{1}{4}
+    $$
+
+    Словами: один патч на 14 × 14 пикселей, потом четыре патча сливаются в один токен. В коде Hugging Face округление идёт к *ближайшему* кратному 28. Если площадь больше `max_pixels`, обе стороны уменьшаются в одно и то же число раз и округляются *вниз*. Выложенный конфиг Qwen2-VL-7B разрешает до 16 384 × 28 × 28 пикселей (16 384 токена); по умолчанию в классе процессора — 1 280 токенов.
+
+    **Разобранный пример: фото 1344 × 1344.** Допущения указаны в каждой строке.
+
+    <div class="table-wrap">
+
+    | Стратегия | Арифметика | Токенов в LLM |
+    |---|---|---|
+    | LLaVA-1.5, одно уменьшение до 336 | 24 × 24 | **576** (каждая сторона сжата в 4 раза) |
+    | LLaVA-NeXT AnyRes, сетка 2 × 2 по 336 + общий вид | (4 + 1) × 576 | **2 880** (+48 токенов перевода строки в выложенном коде: 2 928) |
+    | В стиле InternVL, тайлы 448, максимум 12, pixel shuffle | ближайшая сетка 3 × 3, (9 + 1) × 256 | **2 560** |
+    | Qwen2-VL, выложенный конфиг | 1344 / 28 = 48, без уменьшения; 96 × 96 патчей / 4 | **2 304** (+2 маркера) |
+    | Qwen2-VL, `max_pixels` по умолчанию в классе процессора = 1 280 × 28² | уменьшение до 980 × 980; 70 × 70 / 4 | **1 225** |
+    | Q-Former BLIP-2 | 32 запроса, картинка на 224 | **32** |
+
+    </div>
+
+    Два семейства различаются не только числом:
+
+    - **Тайлинг** использует энкодер фиксированного размера и не требует нового предобучения (LLaVA-1.5-HD не делала дополнительного предобучения). Но объекты режутся на границах тайлов, а сетка лишь примерно совпадает с пропорциями, поэтому картинка немного растягивается.
+    - **Динамическое разрешение** видит всю картинку сразу, без швов и в настоящих пропорциях. Но энкодер нужно для этого обучить, а его attention растёт с квадратом числа патчей (9 216 патчей на 1344 × 1344). Поэтому в Qwen2.5-VL оконный attention стоит во всех слоях ViT, кроме четырёх.
+
+    В статье про Qwen2-VL есть и предупреждение: больше пикселей помогает не всегда. Увеличение очень маленьких картинок (OCRBench) сверх меры ухудшило результат, потому что они стали непохожи на данные обучения.
+
+# ---------- video and audio (Senior) ----------
+h.video: { en: "Video and audio: the token budget explodes", ru: "Видео и звук: бюджет токенов взрывается" }
+video.teaser: { en: "frames × tokens per frame, temporal merging in Qwen2-VL, pooling in LLaVA-OneVision, and audio at 25 tokens per second", ru: "кадры × токены на кадр, слияние по времени в Qwen2-VL, пулинг в LLaVA-OneVision и звук по 25 токенов в секунду" }
+video.body:
+  en: |
+    Why it matters: a video is many images. Without compression, one minute of video does not fit in most context windows.
+
+    **The basic count:** tokens = frames sampled × tokens per frame. One minute at 2 frames per second is 120 frames. With LLaVA-1.5's 576 tokens per frame that is 120 × 576 = **69,120 tokens**, more than half of a 128k context, for one minute.
+
+    Three levers, all used in real models:
+
+    1. **Sample fewer frames.** Flamingo sampled video at 1 frame per second and trained on 8-frame clips. LLaVA-OneVision samples up to 32 frames per video.
+    2. **Fewer tokens per frame.** LLaVA-OneVision pools each frame's feature map 2 × 2 (bilinear interpolation): 729 → **196 tokens per frame**, so 32 frames are at most 32 × 196 = 6,272 tokens.
+    3. **Merge across time.** Qwen2-VL samples at 2 fps and uses 3D patches that span **2 frames** (a 3D convolution of depth two). An image is treated as two identical frames, so images and video share one encoder. Then the 2 × 2 spatial merge applies. In training it limited each video to 16,384 tokens by lowering the frame resolution.
+
+    **Worked example, Qwen2-VL style.** One minute at 2 fps = 120 frames → 60 groups of 2 frames. Assume each frame is resized to 448 × 448: 32 × 32 = 1,024 patches per group, / 4 = 256 tokens. Total: 60 × 256 = **15,360 tokens**, just under the 16,384 training cap. The same minute costs 69,120 tokens with one 576-token image per frame: 4.5× more.
+
+    M-RoPE gives frames increasing time ids. Qwen2.5-VL goes further and ties the time ids to **absolute time**, so the model can tell a fast scene from a slow one at any sampling rate.
+
+    **Audio, briefly.** The common pattern is a speech encoder plus an adapter, the same idea as for images. Qwen-Audio starts its audio encoder from Whisper-large-v2 (640M weights); Qwen2-Audio from Whisper-large-v3. The audio is resampled to 16 kHz and turned into a mel-spectrogram with 10 ms hops; after the encoder and a pooling layer with stride 2, each output frame covers about **40 ms**. That is 25 tokens per second, so **one minute of speech ≈ 1,500 tokens**. The other route is discrete audio tokens from a neural codec, the audio version of early fusion; we do not go into it here.
+  ru: |
+    Почему это важно: видео — это много картинок. Без сжатия одна минута видео не помещается в большинство контекстных окон.
+
+    **Базовый расчёт:** токены = выбранные кадры × токены на кадр. Минута при 2 кадрах в секунду — 120 кадров. С 576 токенами на кадр, как в LLaVA-1.5, это 120 × 576 = **69 120 токенов** — больше половины контекста 128k, за одну минуту.
+
+    Три рычага, все используются в реальных моделях:
+
+    1. **Брать меньше кадров.** Flamingo брала из видео 1 кадр в секунду и обучалась на клипах из 8 кадров. LLaVA-OneVision берёт до 32 кадров на видео.
+    2. **Меньше токенов на кадр.** LLaVA-OneVision сжимает карту признаков каждого кадра пулингом 2 × 2 (билинейная интерполяция): 729 → **196 токенов на кадр**, так что 32 кадра — максимум 32 × 196 = 6 272 токена.
+    3. **Сливать по времени.** Qwen2-VL берёт 2 кадра в секунду и использует 3D-патчи, которые охватывают **2 кадра** (3D-свёртка глубиной два). Картинка считается двумя одинаковыми кадрами, поэтому у картинок и видео один энкодер. Потом работает слияние 2 × 2 по пространству. На обучении каждое видео ограничивали 16 384 токенами за счёт уменьшения разрешения кадров.
+
+    **Разобранный пример в стиле Qwen2-VL.** Минута при 2 кадрах в секунду = 120 кадров → 60 групп по 2 кадра. Пусть каждый кадр приведён к 448 × 448: 32 × 32 = 1 024 патча на группу, / 4 = 256 токенов. Всего 60 × 256 = **15 360 токенов** — чуть меньше потолка 16 384 из обучения. Та же минута с одной картинкой на 576 токенов на каждый кадр стоит 69 120 токенов: в 4,5 раза больше.
+
+    M-RoPE даёт кадрам растущие id времени. Qwen2.5-VL идёт дальше и привязывает id времени к **абсолютному времени**, чтобы модель отличала быструю сцену от медленной при любой частоте кадров.
+
+    **Звук, коротко.** Обычная схема — энкодер речи плюс адаптер, та же идея, что с картинками. Qwen-Audio берёт за основу энкодера Whisper-large-v2 (640M весов), Qwen2-Audio — Whisper-large-v3. Звук пересэмплируют в 16 кГц и превращают в мел-спектрограмму с шагом 10 мс; после энкодера и слоя пулинга со stride 2 каждый выходной кадр покрывает около **40 мс**. Это 25 токенов в секунду, то есть **минута речи ≈ 1 500 токенов**. Другой путь — дискретные аудиотокены от нейросетевого кодека, звуковой вариант раннего слияния; здесь в него не углубляемся.
+
+# ---------- training (Senior) ----------
+h.train: { en: "Training a VLM: stages, freezing and data", ru: "Обучение VLM: этапы, заморозка и данные" }
+train.teaser: { en: "what each stage trains and why, keeping the LLM's text skills, data types (captions, synthetic captions, OCR, grounding), and Cambrian-1's findings", ru: "что учит каждый этап и зачем, как сохранить текстовые навыки LLM, типы данных (подписи, синтетические подписи, OCR, grounding) и выводы Cambrian-1" }
+train.body:
+  en: |
+    Why it matters: "what do you freeze, and why?" is the standard follow-up after the architecture question.
+
+    **The stages, in the usual order:**
+
+    1. **Alignment pretraining.** Only the projector learns, on image–caption pairs. The new projector starts random. If the LLM were unfrozen now, its first gradients would come from noise and could damage it. Cambrian-1 confirms that this stage helps: "two-stage training is beneficial; more adapter data further improves results".
+    2. **Multimodal pretraining** (in larger models). Unfreeze more on much more data: interleaved documents, OCR, VQA, video. Qwen2-VL saw about 600B tokens in a first stage that trains the ViT and 800B more with everything unfrozen. Qwen2.5-VL's three phases total 4.1T tokens.
+    3. **Instruction tuning (SFT).** Train on conversations and task data. The LLM is unfrozen. LLaVA keeps the ViT frozen here; Qwen2-VL and Qwen2.5-VL lock the ViT in this stage too.
+    4. **Preference tuning, optional.** Qwen2.5-VL runs DPO after SFT, with the ViT frozen. The Llama 3.2-Vision model card lists SFT and RLHF.
+
+    **Freezing the vision encoder is a choice, not a law.** LLaVA keeps CLIP frozen in every stage. Qwen2-VL and Qwen2.5-VL do the opposite early on: the first stage trains *only* the ViT, and the LLM is frozen. Cambrian-1 tested it directly: "Unfreezing the vision encoder is widely beneficial", for language-supervised and self-supervised encoders. The cost: more memory, and a risk of damaging a good encoder with a small dataset.
+
+    **Keep the LLM's text skills.** Fine-tuning on image tasks can make the model worse at plain text (*catastrophic forgetting*). The usual fix is to keep text-only data in the mix. Sourced examples:
+
+    - LLaVA-1.5: about 40K text-only ShareGPT conversations in a 665K mix, about 6%. The paper credits this data, in part, for the model following instructions in other languages, although all its visual instructions are in English.
+    - Qwen2.5-VL's SFT set: about 2 million entries, **50% pure text and 50% multimodal**.
+    - Cambrian-1 found that the general, OCR and language data must be balanced: more OCR data helps OCR but hurts general VQA.
+
+    There is no universal ratio. Measure text benchmarks before and after.
+
+    **Data types, and what each one teaches:**
+
+    - **Captions** (web alt text, CC3M, LAION): broad concepts, but short and noisy.
+    - **Synthetic dense captions** from a stronger VLM. ShareGPT4V collected 100K detailed captions from GPT-4V (942 characters on average), trained a captioner on them and produced 1.2M more. Replacing only 3.5% of LLaVA-1.5's SFT data with these captions improved its benchmark scores. The same trick, recaptioning with a VLM, is used to train image generators (see [DiT and flow matching](../../gen/dit-flow-matching/)).
+    - **OCR, documents, charts** (DocVQA, ChartQA, synthetic rendered text): reading. LLaVA-NeXT added DocVQA, SynDog-EN, ChartQA, DVQA and AI2D.
+    - **Grounding**: boxes written as text. Qwen2-VL writes them as `(x1,y1),(x2,y2)` normalised to [0, 1000) between `<|box_start|>` and `<|box_end|>`. Qwen2.5-VL switched to coordinates in the actual pixel size of the input image, so the model learns real scale.
+    - **Text-only data**, see above.
+
+    **Cambrian-1** (Tong et al., 2024), a study of the vision side, also found:
+
+    - Most benchmarks do not measure vision well, and the vision-centric ones are small. Its CV-Bench (2,638 examples) tests 2D spatial relations and counting, and 3D depth order and distance.
+    - Language-supervised encoders (CLIP, SigLIP) beat self-supervised ones (DINOv2), most of all on charts and OCR. The paper's hypothesis: CLIP's training data has a lot of text in images. The gap narrows with enough data and tuning.
+    - High-resolution encoders help most on charts and vision-centric tests. Combining encoders, including self-supervised ones, helps vision-centric tasks.
+    - A model trained mostly on short benchmark answers turns into an "answer machine" that replies in one word. Adding system prompts to the instruction data reduced it.
+  ru: |
+    Почему это важно: «что вы замораживаете и почему?» — стандартный следующий вопрос после вопроса про архитектуру.
+
+    **Этапы, в обычном порядке:**
+
+    1. **Предобучение для выравнивания.** Учится только проектор, на парах «картинка — подпись». Новый проектор стартует случайным. Если разморозить LLM сейчас, её первые градиенты придут от шума и могут её испортить. Cambrian-1 подтверждает пользу этого этапа: «обучение в два этапа полезно; больше данных для адаптера ещё улучшают результат».
+    2. **Мультимодальное предобучение** (в больших моделях). Размораживают больше и учат на гораздо большем объёме: документы с картинками вперемешку, OCR, VQA, видео. Qwen2-VL увидела около 600B токенов на первом этапе, где учится ViT, и ещё 800B со всеми размороженными весами. У Qwen2.5-VL три фазы дают в сумме 4,1T токенов.
+    3. **Instruction tuning (SFT).** Обучение на диалогах и данных задач. LLM разморожена. LLaVA держит ViT замороженным и здесь; Qwen2-VL и Qwen2.5-VL на этом этапе тоже фиксируют ViT.
+    4. **Обучение на предпочтениях, по желанию.** Qwen2.5-VL после SFT запускает DPO с замороженным ViT. В карточке Llama 3.2-Vision указаны SFT и RLHF.
+
+    **Заморозка энкодера — выбор, а не закон.** LLaVA держит CLIP замороженным на всех этапах. Qwen2-VL и Qwen2.5-VL поначалу делают наоборот: первый этап учит *только* ViT, а LLM заморожена. Cambrian-1 проверил это напрямую: «разморозка энкодера почти везде полезна» — и для энкодеров с языковым обучением, и для самообучающихся. Цена: больше памяти и риск испортить хороший энкодер маленьким набором данных.
+
+    **Сохранить текстовые навыки LLM.** Fine-tuning на задачах с картинками может ухудшить модель на обычном тексте (*катастрофическое забывание, catastrophic forgetting*). Обычное решение — оставить в смеси чисто текстовые данные. Примеры с источниками:
+
+    - LLaVA-1.5: около 40 тыс. текстовых диалогов ShareGPT в смеси на 665 тыс., около 6%. Статья отчасти объясняет этими данными то, что модель следует инструкциям на других языках, хотя все её визуальные инструкции на английском.
+    - SFT-набор Qwen2.5-VL: около 2 млн записей, **50% только текст и 50% мультимодальные**.
+    - Cambrian-1 нашёл, что общие данные, OCR и текст нужно балансировать: больше OCR помогает OCR, но вредит общему VQA.
+
+    Универсальной доли нет. Меряйте текстовые бенчмарки до и после.
+
+    **Типы данных и чему учит каждый:**
+
+    - **Подписи** (alt-тексты из интернета, CC3M, LAION): широкий набор понятий, но коротко и с шумом.
+    - **Синтетические подробные подписи** от более сильной VLM. ShareGPT4V собрал 100 тыс. подробных подписей от GPT-4V (в среднем 942 символа), обучил на них модель для подписей и получил ещё 1,2 млн. Замена всего 3,5% SFT-данных LLaVA-1.5 на такие подписи улучшила её результаты на бенчмарках. Тот же приём — перекапшенинг с помощью VLM — используют при обучении генераторов картинок (см. [DiT и flow matching](../../gen/dit-flow-matching/)).
+    - **OCR, документы, графики** (DocVQA, ChartQA, синтетический отрисованный текст): чтение. LLaVA-NeXT добавила DocVQA, SynDog-EN, ChartQA, DVQA и AI2D.
+    - **Grounding (привязка к месту на картинке)**: рамки, записанные текстом. Qwen2-VL пишет их как `(x1,y1),(x2,y2)`, нормированные к [0, 1000), между `<|box_start|>` и `<|box_end|>`. Qwen2.5-VL перешла на координаты в настоящих пикселях входной картинки, чтобы модель училась реальному масштабу.
+    - **Чисто текстовые данные**, см. выше.
+
+    **Cambrian-1** (Tong et al., 2024), исследование «зрительной» стороны, нашёл ещё:
+
+    - Большинство бенчмарков плохо меряют зрение, а те, что меряют, маленькие. Их CV-Bench (2 638 примеров) проверяет пространственные отношения и подсчёт в 2D, а также порядок по глубине и расстояние в 3D.
+    - Энкодеры с языковым обучением (CLIP, SigLIP) лучше самообучающихся (DINOv2), сильнее всего на графиках и OCR. Гипотеза статьи: в данных CLIP много картинок с текстом. Разрыв сокращается при достаточных данных и настройке.
+    - Энкодеры высокого разрешения сильнее всего помогают на графиках и зрительных тестах. Сочетание энкодеров, включая самообучающиеся, помогает зрительным задачам.
+    - Модель, обученная в основном на коротких ответах бенчмарков, превращается в «машину ответов» (answer machine), которая отвечает одним словом. Системные промпты в данных для обучения это ослабили.
+
+# ---------- fine-tuning (Senior) ----------
+h.finetune: { en: "Fine-tuning a VLM for your task", ru: "Fine-tuning VLM под вашу задачу" }
+finetune.teaser: { en: "LoRA on the LLM, when to unfreeze the vision tower, resolution choices, and the checks that catch preprocessing bugs", ru: "LoRA на LLM, когда размораживать энкодер, выбор разрешения и проверки, которые ловят баги предобработки" }
+finetune.body:
+  en: |
+    Why it matters: most real projects adapt an open VLM to a narrow task (invoices, medical forms, product photos) instead of training one.
+
+    **Start with the cheapest option that can work:**
+
+    1. **Prompting and a few examples in the context.** Measure first. Many document tasks work without training.
+    2. **LoRA on the LLM** (and the projector). The vision tower stays frozen. This teaches format, vocabulary and the task, with little memory. See [LoRA](../lora/) and [fine-tuning](../fine-tuning/).
+    3. **Unfreeze the vision tower**, with a lower learning rate than the LLM, or LoRA on the ViT too. Do this when the images look unlike the pretraining data: X-rays, microscope slides, thermal images, unusual fonts. A frozen CLIP cannot learn features it never had. Cambrian-1 found unfreezing generally helpful; with a small dataset, watch for overfitting.
+
+    **Do not "freeze everything and train only the projector" for a new domain.** That is stage 1 of LLaVA. It aligns features the encoder already has. It cannot teach the encoder to see something new, and it cannot teach the LLM a new output format well.
+
+    **Resolution choices** are a training decision too. Train at the resolution you will serve. If you fine-tune with `max_pixels` at 1,280 tokens and serve at 4,096, the model sees inputs unlike its training. Count the tokens per sample: they set the batch size and the memory.
+
+    **Checks that catch bugs early:**
+
+    - **Preprocessing must match the checkpoint.** Example: the original LLaVA-1.5 code pads images to a square (`image_aspect_ratio pad`), while the Hugging Face `llava-1.5` processor resizes the short side to 336 and center-crops. A wide receipt loses its left and right edges with the second. Check normalisation (CLIP mean and std), RGB order and the resize mode as well.
+    - **Look at the decoded batch.** Print the prompt with placeholders, the number of image tokens, and the label mask (only the answer is trained).
+    - **Track text-only benchmarks** during fine-tuning, not only your task metric. Mix in text data if they fall.
+    - **Ablate the image:** run your evaluation with the image removed or replaced by noise. If the score barely moves, the model learned the prompts, not the images.
+  ru: |
+    Почему это важно: в большинстве реальных проектов открытую VLM адаптируют под узкую задачу (счета, медицинские формы, фото товаров), а не обучают свою.
+
+    **Начните с самого дешёвого варианта, который может сработать:**
+
+    1. **Промпт и несколько примеров в контексте.** Сначала измерьте. Многие задачи с документами работают без обучения.
+    2. **LoRA на LLM** (и на проекторе). Энкодер остаётся замороженным. Так модель учит формат, словарь и задачу, при малой памяти. См. [LoRA](../lora/) и [fine-tuning](../fine-tuning/).
+    3. **Разморозить энкодер** — с learning rate меньше, чем у LLM, или тоже через LoRA на ViT. Это нужно, когда картинки непохожи на данные предобучения: рентген, микроскопия, тепловизор, необычные шрифты. Замороженный CLIP не выучит признаки, которых у него не было. Cambrian-1 нашёл разморозку в целом полезной; при маленьком наборе данных следите за переобучением.
+
+    **Не делайте «заморозить всё и учить только проектор» для нового домена.** Это этап 1 LLaVA. Он выравнивает признаки, которые у энкодера уже есть. Научить энкодер видеть что-то новое он не может, и новому формату ответа LLM тоже научит плохо.
+
+    **Выбор разрешения** — тоже решение про обучение. Учите на том разрешении, на котором будете сервить. Если fine-tuning шёл с `max_pixels` на 1 280 токенов, а сервинг идёт на 4 096, модель видит входы, непохожие на обучение. Считайте токены на пример: от них зависят размер batch и память.
+
+    **Проверки, которые рано ловят баги:**
+
+    - **Предобработка должна совпадать с чекпойнтом.** Пример: исходный код LLaVA-1.5 дополняет картинку полями до квадрата (`image_aspect_ratio pad`), а процессор `llava-1.5` в Hugging Face уменьшает короткую сторону до 336 и обрезает по центру. Во втором случае у широкого чека пропадают левый и правый края. Проверьте ещё нормализацию (mean и std CLIP), порядок RGB и способ resize.
+    - **Посмотрите на декодированный batch.** Распечатайте промпт с заглушками, число токенов картинки и маску меток (учится только ответ).
+    - **Следите за текстовыми бенчмарками** во время fine-tuning, а не только за метрикой задачи. Если они падают, подмешайте текстовые данные.
+    - **Уберите картинку (ablation):** прогоните оценку без картинки или с шумом вместо неё. Если результат почти не изменился, модель выучила промпты, а не картинки.
+
+# ---------- failure modes (Senior) ----------
+h.fail: { en: "Failure modes: hallucination, blind answers, counting and small text", ru: "Режимы отказа: галлюцинации, ответы вслепую, подсчёт и мелкий текст" }
+fail.teaser: { en: "object hallucination and POPE, the language prior and MMStar's multi-modal gain, CLIP-blind pairs, and small text", ru: "галлюцинация объектов и POPE, языковой приор и multi-modal gain из MMStar, CLIP-слепые пары и мелкий текст" }
+fail.body:
+  en: |
+    Why it matters: a VLM writes fluent, confident text whether or not it saw the detail. Senior interviews ask how you would notice.
+
+    **1. Object hallucination: describing things that are not there.** "A desk with a laptop, a mouse and a keyboard", when there is no keyboard. The POPE paper (Li et al., 2023) found that models tend to invent objects that are frequent in the training data or often appear together with the objects that are there.
+
+    **POPE** (Polling-based Object Probing Evaluation) turns this into yes/no questions: "Is there a {object} in the image?"
+
+    - Take 500 COCO validation images with more than 3 annotated objects. Ask 6 questions per image: 3 about objects that are there ("yes") and 3 about objects that are not ("no"), a 1:1 balance.
+    - Three ways to pick the absent objects: **random**; **popular** (the most frequent objects in the dataset); **adversarial** (objects that most often co-occur with the ones present). Scores drop from random to popular to adversarial.
+    - Report F1 and also the share of "yes" answers. Early LLaVA, MultiModal-GPT and mPLUG-Owl answered "yes" almost 99% of the time.
+
+    **2. The language prior: answering without looking.** The LLM already knows a lot, so many questions can be answered from the text alone. "Are We on the Right Way for Evaluating Large Vision-Language Models?" (Chen et al., 2024) measured this:
+
+    - GeminiPro scored 42.9% on MMMU with **no image at all**.
+    - More than 50% of ScienceQA and 20% of MMMU questions were solved by most LLMs without the image.
+    - Some VLMs answered questions that need the image even without it. The paper's likely explanation: the test data leaked into training. Sphinx-X-MoE got 43.6% on MMMU without images, 17.9 points above its LLM backbone (Mixtral-8x7B, 25.7%).
+
+    They built **MMStar**: 1,500 samples checked by humans, 6 core capabilities and 18 detailed axes. Samples that more than 2 of 8 strong LLMs could answer without the image were removed. They also defined two metrics you can use on your own eval:
+
+    $$
+    \mathrm{MG} = S_v - S_{wv}, \qquad \mathrm{ML} = \max(0,\; S_{wv} - S_t)
+    $$
+
+    In words: **multi-modal gain** (MG) is the score with the image minus the score of the same VLM without it. **Multi-modal leakage** (ML) is how much better the VLM does without the image than its own text-only LLM ($S_t$); a positive value suggests the eval leaked into the multimodal training data.
+
+    **3. Counting, orientation, spatial relations.** "Eyes Wide Shut?" (Tong et al., 2024) found *CLIP-blind pairs*: two clearly different images that CLIP embeds almost the same way. On its MMVP benchmark (150 pairs, 300 simple questions such as "Is the dog facing left or right?"), humans got 95.7%, and every model except GPT-4V and Gemini scored below random guessing (25%, since a pair counts only if both answers are right). Orientation, counting and viewpoint are among the nine patterns of CLIP-blind pairs that the paper lists. Cambrian-1's CV-Bench tests the same kind of skills.
+
+    **4. Small text and low resolution.** If a letter is a couple of pixels high after resizing, no model can read it. The fix is resolution (tiling or dynamic resolution), not a better prompt. The visualisation above shows how quickly letters shrink.
+
+    **5. Preprocessing mismatch.** A wrong resize, crop or normalisation gives quietly worse answers, not an error (see the fine-tuning block).
+
+    **What to do in practice:** keep an "image removed" run in every eval; build yes/no probes for the objects and fields that matter to you; test with your real image sizes; ask for evidence ("quote the text you read", "give the box") and check it.
+  ru: |
+    Почему это важно: VLM пишет гладкий уверенный текст независимо от того, увидела она деталь или нет. На собеседовании Senior спрашивают, как вы это заметите.
+
+    **1. Галлюцинация объектов: описывает то, чего нет.** «Стол с ноутбуком, мышкой и клавиатурой», а клавиатуры нет. Статья про POPE (Li et al., 2023) показала, что модели склонны выдумывать объекты, которые часто встречаются в данных обучения или часто появляются вместе с теми, что на картинке есть.
+
+    **POPE** (Polling-based Object Probing Evaluation) превращает это в вопросы «да/нет»: «Есть ли на картинке {объект}?»
+
+    - Берут 500 картинок из валидации COCO, где размечено больше 3 объектов. На каждую задают 6 вопросов: 3 про объекты, которые есть («да»), и 3 про объекты, которых нет («нет»), баланс 1:1.
+    - Три способа выбрать отсутствующие объекты: **случайно (random)**; **популярные (popular)** — самые частые объекты в наборе данных; **состязательные (adversarial)** — объекты, которые чаще всего встречаются вместе с теми, что есть. Результаты падают от random к popular и к adversarial.
+    - Считают F1, а также долю ответов «да». Ранние LLaVA, MultiModal-GPT и mPLUG-Owl отвечали «да» почти в 99% случаев.
+
+    **2. Языковой приор (language prior): ответ без взгляда на картинку.** LLM уже много знает, поэтому на многие вопросы можно ответить по одному тексту. Статья «Are We on the Right Way for Evaluating Large Vision-Language Models?» (Chen et al., 2024) это измерила:
+
+    - GeminiPro набрала 42,9% на MMMU **вообще без картинки**.
+    - Больше 50% вопросов ScienceQA и 20% вопросов MMMU большинство LLM решали без картинки.
+    - Некоторые VLM отвечали на вопросы, которым картинка нужна, даже без неё. Вероятное объяснение авторов: тестовые данные утекли в обучение. Sphinx-X-MoE получила 43,6% на MMMU без картинок — на 17,9 пункта больше своей базовой LLM (Mixtral-8x7B, 25,7%).
+
+    Авторы собрали **MMStar**: 1 500 примеров, проверенных людьми, 6 основных способностей и 18 подробных осей. Примеры, на которые больше 2 из 8 сильных LLM отвечали без картинки, убрали. Они также ввели две метрики, которые можно применить к своей оценке:
+
+    $$
+    \mathrm{MG} = S_v - S_{wv}, \qquad \mathrm{ML} = \max(0,\; S_{wv} - S_t)
+    $$
+
+    Словами: **multi-modal gain** (MG) — результат с картинкой минус результат той же VLM без неё. **Multi-modal leakage** (ML) — насколько VLM без картинки лучше своей текстовой LLM ($S_t$); положительное значение говорит, что тест утёк в мультимодальные данные обучения.
+
+    **3. Подсчёт, ориентация, пространственные отношения.** Статья «Eyes Wide Shut?» (Tong et al., 2024) нашла *CLIP-слепые пары (CLIP-blind pairs)*: две явно разные картинки, которые CLIP кодирует почти одинаково. На их бенчмарке MMVP (150 пар, 300 простых вопросов вроде «Собака смотрит влево или вправо?») люди набрали 95,7%, а все модели, кроме GPT-4V и Gemini, — ниже случайного угадывания (25%, потому что пара засчитывается, только если оба ответа верны). Ориентация, подсчёт и точка зрения входят в девять шаблонов CLIP-слепых пар, которые перечисляет статья. CV-Bench из Cambrian-1 проверяет навыки того же рода.
+
+    **4. Мелкий текст и низкое разрешение.** Если буква после уменьшения — пара пикселей в высоту, её не прочитает никакая модель. Помогает разрешение (тайлинг или динамическое разрешение), а не промпт получше. Визуализация выше показывает, как быстро сжимаются буквы.
+
+    **5. Несовпадение предобработки.** Неверный resize, обрезка или нормализация дают тихо ухудшенные ответы, а не ошибку (см. блок про fine-tuning).
+
+    **Что делать на практике:** в каждой оценке держите прогон «без картинки»; стройте вопросы «да/нет» для объектов и полей, важных вам; тестируйте на ваших настоящих размерах картинок; просите доказательства («процитируй прочитанный текст», «дай рамку») и проверяйте их.
+
+# ---------- benchmarks (Senior) ----------
+h.bench: { en: "Benchmarks: what each one measures", ru: "Бенчмарки: что меряет каждый" }
+bench.teaser: { en: "MMMU, DocVQA, ChartQA, TextVQA, MathVista, Video-MME, POPE and MMStar in one table, and how to read them", ru: "MMMU, DocVQA, ChartQA, TextVQA, MathVista, Video-MME, POPE и MMStar в одной таблице и как их читать" }
+bench.body:
+  en: |
+    Why it matters: model cards list a dozen benchmarks. You should know which one matches your product, and that none of them is your product. For general evaluation practice see [LLM evaluation](../llm-evaluation/).
+
+    <div class="table-wrap">
+
+    | Benchmark | What it measures | Size (from the paper) |
+    |---|---|---|
+    | **MMMU** | college-level questions from exams, quizzes and textbooks in 6 disciplines; knowledge and reasoning more than seeing | 11.5K questions, 30 subjects, 183 subfields |
+    | **DocVQA** | questions about scanned documents: reading and layout | 50,000 questions on 12,767 document images |
+    | **ChartQA** | questions about charts that need visual and logical reasoning | 9.6K human-written + 23.1K generated questions, 20,882 charts |
+    | **TextVQA** | questions that need reading text in natural photos (signs, billboards) | 45,336 questions on 28,408 images |
+    | **MathVista** | maths reasoning in visual contexts: plots, geometry, puzzles | 6,141 examples from 28 existing and 3 new datasets |
+    | **Video-MME** | video understanding, short to long | 900 videos (11 s to 1 h), 2,700 multiple-choice questions |
+    | **POPE** | object hallucination, as yes/no questions | 500 COCO images × 6 questions, 3 sampling settings |
+    | **MMStar** | vision-indispensable questions, with leakage checked | 1,500 samples, 6 capabilities, 18 axes |
+
+    </div>
+
+    How to read them:
+
+    - **Check whether the image matters.** MMStar showed that a large share of some benchmarks can be answered without the image. A high MMMU score can come mostly from the LLM's knowledge; Qwen2-VL's authors also suggest that MMMU is limited more by reasoning than by image resolution.
+    - **Settings change the score.** Resolution, number of frames, prompt format and answer parsing all move results. Compare models under the same settings, or not at all.
+    - **Multiple choice is not generation.** Most of these are short answers or choices. Your product probably needs long, structured or grounded output; Cambrian-1's "answer machine" shows that a model tuned for benchmarks can be bad at that.
+  ru: |
+    Почему это важно: в карточках моделей десяток бенчмарков. Нужно знать, какой ближе к вашему продукту, и помнить, что ни один из них — не ваш продукт. Общие практики оценки — на странице [оценка LLM](../llm-evaluation/).
+
+    <div class="table-wrap">
+
+    | Бенчмарк | Что меряет | Размер (из статьи) |
+    |---|---|---|
+    | **MMMU** | вопросы университетского уровня из экзаменов, контрольных и учебников по 6 направлениям; больше знания и рассуждения, чем зрение | 11,5 тыс. вопросов, 30 предметов, 183 подобласти |
+    | **DocVQA** | вопросы по сканам документов: чтение и вёрстка | 50 000 вопросов на 12 767 картинках документов |
+    | **ChartQA** | вопросы по графикам, где нужны зрительные и логические рассуждения | 9,6 тыс. вопросов от людей + 23,1 тыс. сгенерированных, 20 882 графика |
+    | **TextVQA** | вопросы, где нужно прочитать текст на обычных фото (вывески, билборды) | 45 336 вопросов на 28 408 картинках |
+    | **MathVista** | математические рассуждения в визуальном контексте: графики функций, геометрия, головоломки | 6 141 пример из 28 существующих и 3 новых наборов |
+    | **Video-MME** | понимание видео, от коротких до длинных | 900 видео (от 11 с до 1 ч), 2 700 вопросов с вариантами ответа |
+    | **POPE** | галлюцинация объектов, вопросами «да/нет» | 500 картинок COCO × 6 вопросов, 3 способа выбора |
+    | **MMStar** | вопросы, где картинка обязательна, с проверкой на утечку | 1 500 примеров, 6 способностей, 18 осей |
+
+    </div>
+
+    Как их читать:
+
+    - **Проверьте, важна ли картинка.** MMStar показал, что на заметную часть некоторых бенчмарков можно ответить без картинки. Высокий результат на MMMU может идти в основном от знаний LLM; авторы Qwen2-VL тоже предполагают, что MMMU ограничен скорее рассуждениями, чем разрешением картинки.
+    - **Настройки меняют результат.** Разрешение, число кадров, формат промпта и разбор ответа — всё двигает цифры. Сравнивайте модели при одинаковых настройках или не сравнивайте вовсе.
+    - **Выбор варианта — не генерация.** В большинстве из них короткие ответы или выбор. Вашему продукту, скорее всего, нужен длинный, структурированный или привязанный к месту ответ; «машина ответов» из Cambrian-1 показывает, что модель, настроенная под бенчмарки, может с этим плохо справляться.
+
+# ---------- serving (Senior) ----------
+h.serve: { en: "Serving: prefill, caching and batching", ru: "Сервинг: prefill, кэширование и batching" }
+serve.teaser: { en: "why image requests are prefill-heavy, caching image embeddings and prefixes, mixed batches, and a worked latency example", ru: "почему запросы с картинками тяжелы на prefill, кэширование эмбеддингов картинок и префиксов, смешанные batch и разобранный пример задержки" }
+serve.body:
+  en: |
+    Why it matters: an image request looks like a short prompt to the user but like a long one to the GPU.
+
+    **Where the time goes.** A request runs the vision encoder once per image, then the LLM prefill over all prompt tokens, then decoding one token at a time. Image tokens make the prompt long, so they mostly raise the **time to first token**. During decoding they cost what any long context costs: KV-cache reads every step (see [why decode is slow](../kv-cache/#speed)).
+
+    **Worked example** (Qwen2-VL-7B shapes; the GPU throughput is an assumption). One 1,344 × 1,344 photo (2,304 + 2 tokens) plus 200 text tokens = 2,506 prompt tokens.
+
+    - LLM prefill: 2 × 7.6 × 10⁹ × 2,506 ≈ **38 TFLOP**. The quadratic part of attention adds about 1.3 TFLOP at this length (2 × 28 layers × 2,506² × 3,584).
+    - ViT: 2 × 0.675 × 10⁹ × 9,216 ≈ 12.4 TFLOP for its linear layers, plus about 13.9 TFLOP for full attention over 9,216 patches (4 × 32 layers × 9,216² × 1,280): **≈ 26 TFLOP**.
+    - At an assumed **400 TFLOP/s** effective: (38 + 1.3 + 26) / 400 ≈ **0.16 s** of compute before the first token.
+    - Ten such photos: 23,260 tokens. The LLM part is about 354 TFLOP, attention's quadratic part grows to about 109 TFLOP, the ViT to 264 TFLOP: about **1.8 s**. KV cache: 23,260 × 56 KiB ≈ 1.24 GiB.
+    - The same 200-token question with no image: 3 TFLOP, under 10 ms.
+
+    Below 4k tokens attention's quadratic part is small; at 23k it is almost a quarter of the LLM's total. At this resolution the ViT is 36–40% of the whole bill, which is why encoder cost matters for high-resolution models (see the block above). The prefill calculator earlier on the page does the same sums.
+
+    **Caching:**
+
+    - **The encoder runs once per image.** Its output can be cached by image hash. vLLM's encoder cache shares the embeddings of the same image (by hash) between requests.
+    - **Prefix caching** works for images too. vLLM adds the image hash to the hash of each KV block that holds image placeholders, so the same image in the same prompt prefix reuses its KV blocks. Put the shared image and the system prompt *first*, and the per-user question last.
+    - **Preprocessing is not free.** Some Hugging Face processors are slow (vLLM's docs name Qwen2-VL's). vLLM caches processor outputs too. Resize on the client when you can: it also cuts upload size.
+
+    **Batching mixed requests.** One request with ten images is a 20k-token prefill. If the scheduler runs it in one piece, every text-only request in the batch waits. *Chunked prefill* splits long prefills into pieces and mixes them with decode steps (see [inference optimization](../inference-optimization/)). Also cap images per request and tokens per image (`max_pixels`) at the API, so one user cannot take the whole GPU.
+
+    **Memory.** Image-heavy conversations hold large KV caches for a long time. GQA models (Qwen2-VL: 56 KiB per token) fit far more of them than models without GQA (Vicuna-7B: 512 KiB per token). Quantizing the KV cache or dropping old images from the conversation history are the usual next steps.
+  ru: |
+    Почему это важно: для пользователя запрос с картинкой выглядит коротким промптом, а для GPU — длинным.
+
+    **Куда уходит время.** Запрос один раз на картинку прогоняет энкодер, потом делает prefill LLM по всем токенам промпта, потом декодирует по одному токену. Токены картинки делают промпт длинным, поэтому они в основном увеличивают **время до первого токена**. На декодировании они стоят столько же, сколько любой длинный контекст: чтение KV cache на каждом шаге (см. [почему decode медленный](../kv-cache/#speed)).
+
+    **Разобранный пример** (формы Qwen2-VL-7B; производительность GPU — допущение). Одно фото 1 344 × 1 344 (2 304 + 2 токена) плюс 200 текстовых токенов = 2 506 токенов промпта.
+
+    - Prefill LLM: 2 × 7,6 × 10⁹ × 2 506 ≈ **38 TFLOP**. Квадратичная часть attention при такой длине добавляет около 1,3 TFLOP (2 × 28 слоёв × 2 506² × 3 584).
+    - ViT: 2 × 0,675 × 10⁹ × 9 216 ≈ 12,4 TFLOP на линейные слои плюс около 13,9 TFLOP на полный attention по 9 216 патчам (4 × 32 слоя × 9 216² × 1 280): **≈ 26 TFLOP**.
+    - При допущении **400 TFLOP/s** эффективной производительности: (38 + 1,3 + 26) / 400 ≈ **0,16 с** вычислений до первого токена.
+    - Десять таких фото: 23 260 токенов. Часть LLM — около 354 TFLOP, квадратичная часть attention вырастает до 109 TFLOP, ViT — до 264 TFLOP: около **1,8 с**. KV cache: 23 260 × 56 KiB ≈ 1,24 GiB.
+    - Тот же вопрос на 200 токенов без картинки: 3 TFLOP, меньше 10 мс.
+
+    До 4k токенов квадратичная часть attention мала; на 23k это почти четверть от всего счёта LLM. При таком разрешении ViT — 36–40% всего счёта, поэтому стоимость энкодера важна для моделей с высоким разрешением (см. блок выше). Калькулятор prefill выше на странице считает те же суммы.
+
+    **Кэширование:**
+
+    - **Энкодер запускается один раз на картинку.** Его выход можно кэшировать по хэшу картинки. Кэш энкодера в vLLM делит эмбеддинги одной и той же картинки (по хэшу) между запросами.
+    - **Prefix caching** работает и для картинок. vLLM добавляет хэш картинки в хэш каждого блока KV, где лежат заглушки картинки, поэтому та же картинка в том же префиксе промпта переиспользует свои блоки KV. Ставьте общую картинку и системный промпт *в начало*, а вопрос пользователя — в конец.
+    - **Предобработка не бесплатна.** Некоторые процессоры Hugging Face медленные (документация vLLM называет процессор Qwen2-VL). vLLM кэширует и выходы процессора. Уменьшайте картинку на клиенте, когда можно: так меньше и объём загрузки.
+
+    **Batching смешанных запросов.** Один запрос с десятью картинками — это prefill на 20k токенов. Если планировщик выполняет его одним куском, каждый текстовый запрос в batch ждёт. *Chunked prefill* режет длинный prefill на части и перемешивает их с шагами decode (см. [оптимизацию инференса](../inference-optimization/)). Ещё ограничьте на уровне API число картинок в запросе и токенов на картинку (`max_pixels`), чтобы один пользователь не занял всю GPU.
+
+    **Память.** Разговоры с большим количеством картинок долго держат большой KV cache. Модели с GQA (Qwen2-VL: 56 KiB на токен) вмещают их гораздо больше, чем модели без GQA (Vicuna-7B: 512 KiB на токен). Следующие шаги обычно такие: квантизация KV cache или удаление старых картинок из истории разговора.
+
+# ---------- build vs buy (Lead) ----------
+h.build: { en: "Build vs buy: API VLM, open VLM or a classic CV pipeline", ru: "Build vs buy: VLM по API, открытая VLM или классический CV-пайплайн" }
+build.teaser: { en: "when each option wins, and when a specialised CV model still beats a VLM", ru: "когда выигрывает каждый вариант и когда узкая CV-модель всё ещё лучше VLM" }
+build.body:
+  en: |
+    Why it matters: a Lead is asked to pick an approach and defend it with cost, risk and quality, not with a leaderboard.
+
+    <div class="table-wrap">
+
+    | | API VLM | Open VLM, self-hosted | Classic CV pipeline (OCR + detector + rules) |
+    |---|---|---|---|
+    | Time to first prototype | hours | days | weeks |
+    | Quality on open-ended questions | usually the best | good, depends on size | none: only what you built |
+    | Quality on one narrow, well-defined task | good | good, better after fine-tuning | often the best per unit of compute |
+    | Cost at high volume | per token, grows linearly | GPUs, falls with utilisation | lowest |
+    | Latency | network + queue | your control | milliseconds possible, even on edge devices |
+    | Data leaves your network | yes (check the terms) | no | no |
+    | Explainable output | text only | text; boxes if trained for grounding | boxes, confidences, rules you can audit |
+
+    </div>
+
+    **Open model families** to know (sizes from the official papers and cards): Qwen2-VL (2B, 7B, 72B, all with the same 675M ViT) and Qwen2.5-VL (3B, 7B, 72B in the paper; a 32B came later); InternVL (InternVL 1.5 = InternViT-6B + InternLM2-20B); Llama 3.2 Vision (11B and 90B, a cross-attention adapter on Llama 3.1; its card says English is the only supported language for image + text). Check each licence.
+
+    **When a specialised CV model is still better:**
+
+    - **Latency and edge devices.** A detector or OCR model runs in milliseconds on a phone or a camera. A 7B VLM needs a GPU and seconds.
+    - **Cost at volume** on a fixed task: counting parts on a conveyor belt, reading one type of meter. A small model trained for exactly that is far cheaper per image.
+    - **Precise geometry**: exact boxes, masks, measurements. VLMs struggle with counting and spatial relations (MMVP, CV-Bench).
+    - **Auditability**: a pipeline with confidences and rules is easier to validate for regulated uses.
+
+    **A common good answer is a hybrid:** OCR or a detector extracts text and regions cheaply and reliably; a VLM or LLM reads the hard cases, checks consistency, or turns the result into structured output. Route by confidence: the cheap path first, the VLM for low-confidence items, humans for the rest.
+  ru: |
+    Почему это важно: Lead просят выбрать подход и защитить его ценой, риском и качеством, а не лидербордом.
+
+    <div class="table-wrap">
+
+    | | VLM по API | Открытая VLM у себя | Классический CV-пайплайн (OCR + детектор + правила) |
+    |---|---|---|---|
+    | Время до первого прототипа | часы | дни | недели |
+    | Качество на открытых вопросах | обычно лучшее | хорошее, зависит от размера | нет: только то, что вы построили |
+    | Качество на одной узкой чёткой задаче | хорошее | хорошее, после fine-tuning лучше | часто лучшее на единицу вычислений |
+    | Цена при большом объёме | за токены, растёт линейно | GPU, падает с загрузкой | самая низкая |
+    | Задержка | сеть + очередь | под вашим контролем | возможны миллисекунды, даже на edge-устройствах |
+    | Данные уходят из вашей сети | да (проверьте условия) | нет | нет |
+    | Объяснимость выхода | только текст | текст; рамки, если учили grounding | рамки, уверенности, правила, которые можно проверить |
+
+    </div>
+
+    **Семейства открытых моделей**, которые стоит знать (размеры — из официальных статей и карточек): Qwen2-VL (2B, 7B, 72B, у всех один и тот же ViT на 675M) и Qwen2.5-VL (3B, 7B, 72B в статье; позже вышла 32B); InternVL (InternVL 1.5 = InternViT-6B + InternLM2-20B); Llama 3.2 Vision (11B и 90B, адаптер cross-attention поверх Llama 3.1; в карточке сказано, что для «картинка + текст» поддерживается только английский). Проверяйте лицензию каждой.
+
+    **Когда узкая CV-модель всё ещё лучше:**
+
+    - **Задержка и edge-устройства.** Детектор или OCR-модель работает за миллисекунды на телефоне или камере. VLM на 7B нужна GPU и секунды.
+    - **Цена при большом объёме** на фиксированной задаче: подсчёт деталей на конвейере, чтение одного типа счётчиков. Маленькая модель, обученная ровно на это, на картинку гораздо дешевле.
+    - **Точная геометрия**: точные рамки, маски, измерения. VLM плохо справляются с подсчётом и пространственными отношениями (MMVP, CV-Bench).
+    - **Проверяемость**: пайплайн с уверенностями и правилами проще валидировать для регулируемых применений.
+
+    **Частый хороший ответ — гибрид:** OCR или детектор дёшево и надёжно достают текст и области; VLM или LLM разбирает трудные случаи, проверяет согласованность или превращает результат в структурированный выход. Маршрутизация по уверенности: сначала дешёвый путь, VLM — для примеров с низкой уверенностью, люди — для остального.
+
+# ---------- product design (Lead) ----------
+h.product: { en: "Designing a document-understanding product", ru: "Проектируем продукт для понимания документов" }
+product.teaser: { en: "a resolution and token budget, evaluation on your own data with slices, human review, and privacy of images", ru: "бюджет разрешения и токенов, оценка на своих данных по срезам, проверка людьми и приватность картинок" }
+product.body:
+  en: |
+    Why it matters: "design a system that extracts fields from invoices" (or answers questions about screenshots, or checks forms) is a common Lead design question for VLMs.
+
+    **1. Set the resolution and token budget from the smallest thing you must read.** Find the smallest font on real documents, in pixels at the scan resolution. Choose the resize so that a letter stays at least about one patch high (our rule of thumb; check it on your data). Then compute the tokens: an A4 page at 150 dpi is 1,240 × 1,754 pixels. With Qwen2-VL-style dynamic resolution that is about 2,772 tokens at full size, or 1,260 if you cap it at 1,280 tokens. Multiply by pages per document and requests per day to get the bill.
+
+    **2. Split the problem.** Page classification, field extraction and validation are different tasks. A multi-page document can go page by page (cheaper, parallel) or all at once (cross-page context, more tokens). Ask for structured output (JSON with a schema) and validate it: totals add up, dates parse, IDs match a checksum.
+
+    **3. Evaluate on your own data, with slices.** Public benchmarks do not cover your layouts. Build a labelled set from real traffic, a few hundred documents per important type. Report field-level accuracy by slice: document type, scan quality, language, handwriting, page count, image size. Include an "image removed" run and adversarial yes/no probes for fields that are often missing, to catch hallucinated values. See [LLM evaluation](../llm-evaluation/).
+
+    **4. Human review where errors are expensive.** Ask the model to quote the text it read and give its location, so a reviewer can check quickly. Route by confidence and by business rules (a large amount, a failed checksum). Track the review rate and the error rate after review.
+
+    **5. Privacy of images.** Images carry personal data that text pipelines never see: faces, signatures, ID cards, addresses, medical details, other people in the background, and metadata (EXIF location). Decide what is allowed to leave your network. Redact or crop before sending to an API when possible; check the provider's data-retention terms; keep access logs; set retention periods for stored images; and do not put raw customer images into training sets without consent and review.
+
+    **6. Plan for change.** Pin the model version and the preprocessing settings. A new model version or a changed `max_pixels` changes accuracy and cost; rerun the slice eval before every switch.
+  ru: |
+    Почему это важно: «спроектируйте систему, которая достаёт поля из счетов» (или отвечает на вопросы по скриншотам, или проверяет формы) — частый вопрос на дизайн для Lead про VLM.
+
+    **1. Задайте бюджет разрешения и токенов от самого мелкого, что нужно прочитать.** Найдите самый мелкий шрифт на настоящих документах, в пикселях при разрешении скана. Выберите уменьшение так, чтобы буква оставалась хотя бы примерно в один патч высотой (наше эмпирическое правило; проверьте на своих данных). Потом посчитайте токены: страница A4 при 150 dpi — это 1 240 × 1 754 пикселя. С динамическим разрешением в стиле Qwen2-VL это около 2 772 токенов в полном размере или 1 260, если ограничить 1 280 токенами. Умножьте на число страниц в документе и запросов в день — получите счёт.
+
+    **2. Разбейте задачу.** Классификация страниц, извлечение полей и проверка — разные задачи. Многостраничный документ можно обрабатывать постранично (дешевле, параллельно) или целиком (контекст между страницами, больше токенов). Просите структурированный выход (JSON по схеме) и проверяйте его: суммы сходятся, даты разбираются, номера проходят контрольную сумму.
+
+    **3. Оценивайте на своих данных, по срезам.** Публичные бенчмарки не покрывают ваши макеты. Соберите размеченный набор из реального трафика, несколько сотен документов на каждый важный тип. Считайте точность по полям в разрезе срезов: тип документа, качество скана, язык, рукописный текст, число страниц, размер картинки. Добавьте прогон «без картинки» и состязательные вопросы «да/нет» для полей, которых часто нет, чтобы ловить выдуманные значения. См. [оценку LLM](../llm-evaluation/).
+
+    **4. Проверка людьми там, где ошибки дороги.** Просите модель процитировать прочитанный текст и указать, где он, чтобы проверяющий мог быстро сверить. Маршрутизируйте по уверенности и бизнес-правилам (большая сумма, не прошла контрольная сумма). Следите за долей проверок и долей ошибок после проверки.
+
+    **5. Приватность картинок.** Картинки несут персональные данные, которых текстовые пайплайны не видят: лица, подписи, удостоверения, адреса, медицинские сведения, посторонние люди на фоне и метаданные (геолокация в EXIF). Решите, что может уходить из вашей сети. По возможности закрашивайте или обрезайте перед отправкой в API; проверьте условия хранения данных у провайдера; ведите журналы доступа; задайте сроки хранения картинок; не кладите сырые картинки клиентов в обучающие наборы без согласия и проверки.
+
+    **6. Готовьтесь к изменениям.** Зафиксируйте версию модели и настройки предобработки. Новая версия модели или другой `max_pixels` меняют и точность, и цену; перед каждым переключением заново прогоняйте оценку по срезам.
+
+# ---------- cost model (Lead) ----------
+h.costmodel: { en: "A cost model per image", ru: "Модель затрат на одну картинку" }
+costmodel.teaser: { en: "tokens per image × price, a worked example with every number labelled as an assumption, and the accuracy trade-off of cutting tokens", ru: "токены на картинку × цена, разобранный пример, где каждое число помечено как допущение, и trade-off точности при сокращении токенов" }
+costmodel.body:
+  en: |
+    Why it matters: image tokens dominate the bill of a vision product. A Lead should estimate it in a minute and name the levers.
+
+    **The formula:** cost per request ≈ (images × tokens per image + text tokens) × input price + output tokens × output price.
+
+    **Worked example. Every number is an assumption; replace it with yours.**
+
+    - Traffic: **100,000 documents per day**, 2 pages each, 300 prompt text tokens and 200 output tokens per document.
+    - Price: **\$1 per 1M input tokens, \$4 per 1M output tokens** (a mid-size hosted VLM; check current prices).
+    - Pages at 1,240 × 1,754 (A4, 150 dpi), Qwen2-VL-style tokens: 2,772 per page at full size.
+
+    1. Input tokens per document: 2 × 2,772 + 300 = 5,844. Output: 200.
+    2. Per document: 5,844 × \$1/10⁶ + 200 × \$4/10⁶ = \$0.00584 + \$0.0008 = **\$0.0066**.
+    3. Per month (30 days): 100,000 × 30 × \$0.0066 ≈ **\$19,900**. Image tokens are 5,544 / 5,844 = 95% of the input.
+
+    **Levers, and what each one risks:**
+
+    - **Cap the tokens per page** (`max_pixels`): 1,280 tokens gives 1,260 per page, so 2 × 1,260 + 300 = 2,820 input tokens → \$0.0036 per document → **\$10,900 per month** (−45%). Risk: the page shrinks to 0.67 of its size, so a 16-px letter (an assumed small font at 150 dpi) becomes about 11 px; small print may fail.
+    - **Crop to the region you need** (the header of an invoice, the table): fewer tokens and higher effective resolution at once. Needs a layout step.
+    - **Send only the pages that matter**: classify pages with a cheap model first.
+    - **Merge tokens / smaller tiles**: the model decides this, so it is a model choice, not a knob.
+    - **Cache**: a repeated template or system prompt with a fixed image can use prefix caching (provider-specific pricing).
+    - **Self-host** at high volume: the same cost model as on the [distillation](../distillation/#cost) page, with GPU-hours instead of tokens.
+
+    **The accuracy trade-off.** Cutting tokens is free until the smallest text drops below what the model can read; then accuracy falls fast. Do not guess: run your slice eval at 3–4 token budgets (for example 640, 1,280, 2,560 tokens per page) and plot accuracy against cost. Pick the cheapest budget that meets the target on the hardest slice, not on the average.
+
+    **API token formulas differ.** Each provider counts image tokens its own way. For example, Anthropic's documentation (checked 2026-12-31) counts one visual token per 28 × 28-pixel block, ⌈width/28⌉ × ⌈height/28⌉, and downsizes images above a per-model limit. Read the current docs of the provider you use.
+  ru: |
+    Почему это важно: токены картинок составляют основную часть счёта зрительного продукта. Lead должен оценить его за минуту и назвать рычаги.
+
+    **Формула:** цена запроса ≈ (картинок × токенов на картинку + текстовых токенов) × цена входа + выходных токенов × цена выхода.
+
+    **Разобранный пример. Каждое число здесь — допущение; замените своим.**
+
+    - Трафик: **100 000 документов в день**, по 2 страницы, 300 текстовых токенов промпта и 200 токенов выхода на документ.
+    - Цена: **\$1 за 1M входных токенов, \$4 за 1M выходных** (VLM среднего размера по API; проверьте актуальные цены).
+    - Страницы 1 240 × 1 754 (A4, 150 dpi), токены в стиле Qwen2-VL: 2 772 на страницу в полном размере.
+
+    1. Входных токенов на документ: 2 × 2 772 + 300 = 5 844. Выходных: 200.
+    2. На документ: 5 844 × \$1/10⁶ + 200 × \$4/10⁶ = \$0,00584 + \$0,0008 = **\$0,0066**.
+    3. В месяц (30 дней): 100 000 × 30 × \$0,0066 ≈ **\$19 900**. Токены картинок — 5 544 / 5 844 = 95% входа.
+
+    **Рычаги и чем рискует каждый:**
+
+    - **Ограничить токены на страницу** (`max_pixels`): 1 280 токенов дают 1 260 на страницу, то есть 2 × 1 260 + 300 = 2 820 входных токенов → \$0,0036 на документ → **\$10 900 в месяц** (−45%). Риск: страница сжимается до 0,67 своего размера, и буква в 16 px (допустим, мелкий шрифт при 150 dpi) становится примерно 11 px; мелкий шрифт может не прочитаться.
+    - **Обрезать до нужной области** (шапка счёта, таблица): меньше токенов и одновременно выше эффективное разрешение. Нужен шаг разбора макета.
+    - **Отправлять только нужные страницы**: сначала классифицировать страницы дешёвой моделью.
+    - **Слияние токенов / меньшие тайлы**: это решает модель, так что это выбор модели, а не настройка.
+    - **Кэширование**: повторяющийся шаблон или системный промпт с фиксированной картинкой может использовать prefix caching (цены зависят от провайдера).
+    - **Свой хостинг** при большом объёме: та же модель затрат, что на странице про [дистилляцию](../distillation/#cost), только GPU-часы вместо токенов.
+
+    **Trade-off точности.** Сокращать токены бесплатно, пока самый мелкий текст не станет меньше того, что модель может прочитать; дальше точность падает быстро. Не гадайте: прогоните оценку по срезам при 3–4 бюджетах токенов (например, 640, 1 280, 2 560 токенов на страницу) и постройте точность против цены. Выбирайте самый дешёвый бюджет, который проходит цель на самом трудном срезе, а не в среднем.
+
+    **Формулы токенов у API разные.** Каждый провайдер считает токены картинок по-своему. Например, документация Anthropic (проверено 2026-12-31) считает один визуальный токен на блок 28 × 28 пикселей, ⌈width/28⌉ × ⌈height/28⌉, и уменьшает картинки больше предела конкретной модели. Читайте актуальную документацию своего провайдера.
+
+# ---------- trends (Lead) ----------
+h.trends: { en: "Where the field is going", ru: "Куда движется область" }
+trends.teaser: { en: "native multimodal training, any-to-any models, longer video, and what to watch", ru: "нативное мультимодальное обучение, модели any-to-any, более длинное видео и за чем следить" }
+trends.body:
+  en: |
+    Why it matters: a Lead roadmap should plan for the next model generation, not only the current one. Keep this part short in an interview, and say which points you have verified.
+
+    - **Trained together from the start.** Chameleon trains one early-fusion model from scratch on mixed tokens. Qwen2.5-VL trains its ViT from scratch for native resolution instead of reusing a frozen CLIP. The vision side is no longer an afterthought.
+    - **Any-to-any.** Early-fusion models like Chameleon can both read and write images in one model. Expect more models that take and produce text, images and audio, and evaluate generation and understanding separately.
+    - **Longer video and absolute time.** Qwen2.5-VL reports videos up to hours with second-level event localisation, using dynamic frame rates and time-aligned M-RoPE. Token budgets, not model size, are the limit.
+    - **Fewer, smarter tokens.** Merging, pooling and window attention keep spreading; the open question is how far you can compress before small text and counting break.
+    - **Agents that use screens.** Qwen2.5-VL trains on screenshots, UI grounding and multi-step action trajectories (see [agents](../agents/)); grounding as text coordinates is what makes this possible.
+
+    What to watch in your own roadmap: price per image token, the maximum resolution per image, licence changes of open models, and whether your evaluation still checks that the image matters.
+  ru: |
+    Почему это важно: дорожная карта Lead должна учитывать следующее поколение моделей, а не только текущее. На собеседовании держите эту часть короткой и говорите, что вы проверили.
+
+    - **Обучение вместе с самого начала.** Chameleon учит одну модель с ранним слиянием с нуля на смешанных токенах. Qwen2.5-VL учит свой ViT с нуля под нативное разрешение, а не берёт замороженный CLIP. Зрительная часть больше не пристраивается в последний момент.
+    - **Any-to-any.** Модели с ранним слиянием вроде Chameleon умеют и читать, и рисовать картинки в одной модели. Ждите больше моделей, которые принимают и выдают текст, картинки и звук, и оценивайте генерацию и понимание отдельно.
+    - **Более длинное видео и абсолютное время.** Qwen2.5-VL сообщает о видео длиной до нескольких часов с локализацией событий с точностью до секунды, за счёт динамической частоты кадров и M-RoPE, привязанного ко времени. Ограничение — бюджет токенов, а не размер модели.
+    - **Меньше токенов, но умнее.** Слияние, пулинг и оконный attention распространяются дальше; открытый вопрос — насколько можно сжать, пока не сломаются мелкий текст и подсчёт.
+    - **Агенты, работающие с экраном.** Qwen2.5-VL учится на скриншотах, привязке к элементам интерфейса и многошаговых цепочках действий (см. [агентов](../agents/)); grounding в виде текстовых координат и делает это возможным.
+
+    За чем следить в своей дорожной карте: цена токена картинки, максимальное разрешение на картинку, изменения лицензий открытых моделей и проверяет ли ваша оценка до сих пор, что картинка важна.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "An image is one token." LLaVA-1.5 uses 576 tokens per 336 × 336 image, Qwen2-VL uses 2,304 for a 1,344 × 1,344 photo, and every one of them costs context, prefill compute and KV cache like a text token.
+    - "Higher resolution is free." Tokens grow with the image area, and the vision encoder's attention grows with the square of the patch count; set a token budget from the smallest text you must read.
+    - "The VLM looked at the image." It may answer from the language prior: GeminiPro scored 42.9% on MMMU with no image. Always run your eval with the image removed (MMStar's multi-modal gain).
+    - "Freeze everything and train only the projector for a new domain." That only aligns features the encoder already has; for new kinds of images use LoRA on the LLM and consider unfreezing the vision tower.
+    - "CLIP embeddings know OCR." CLIP-style encoders read large text, but at 336 px a page of small print is a few pixels per letter; reading documents needs resolution (tiling or dynamic resolution), and self-supervised encoders like DINOv2 are weaker at OCR.
+    - "Video is just images." One minute at 2 fps with 576 tokens per frame is 69,120 tokens; real models sample fewer frames, pool each frame and merge frames in time (15,360 tokens in the Qwen2-VL-style example).
+    - "A benchmark score is your use case." Benchmarks differ in resolution, answer format and leakage; evaluate on your own images, by slice, at the resolution you will serve.
+  ru: |
+    - «Картинка — это один токен». LLaVA-1.5 тратит 576 токенов на картинку 336 × 336, Qwen2-VL — 2 304 на фото 1 344 × 1 344, и каждый из них стоит контекста, вычислений на prefill и KV cache, как текстовый токен.
+    - «Высокое разрешение бесплатно». Токены растут с площадью картинки, а attention энкодера — с квадратом числа патчей; задайте бюджет токенов от самого мелкого текста, который нужно прочитать.
+    - «VLM посмотрела на картинку». Она может отвечать по языковому приору: GeminiPro набрала 42,9% на MMMU без картинки. Всегда прогоняйте оценку без картинки (multi-modal gain из MMStar).
+    - «Заморозить всё и учить только проектор для нового домена». Это лишь выравнивает признаки, которые у энкодера уже есть; для новых видов картинок используйте LoRA на LLM и подумайте о разморозке энкодера.
+    - «Эмбеддинги CLIP знают OCR». Энкодеры в стиле CLIP читают крупный текст, но при 336 px страница мелкого шрифта — это несколько пикселей на букву; для документов нужно разрешение (тайлинг или динамическое разрешение), а самообучающиеся энкодеры вроде DINOv2 в OCR слабее.
+    - «Видео — это просто картинки». Минута при 2 кадрах в секунду и 576 токенах на кадр — это 69 120 токенов; реальные модели берут меньше кадров, сжимают каждый кадр и сливают кадры по времени (15 360 токенов в примере в стиле Qwen2-VL).
+    - «Результат на бенчмарке = ваша задача». Бенчмарки различаются разрешением, форматом ответа и утечками; оценивайте на своих картинках, по срезам, на том разрешении, на котором будете сервить.

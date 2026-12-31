@@ -88,6 +88,8 @@ export const VIZ = [
   "RolloutSim",
   "SoftTargetLab",
   "KlFit",
+  "ImageTokenExplorer",
+  "VlmPrefillCalc",
 ] as const;
 
 export type Block =
