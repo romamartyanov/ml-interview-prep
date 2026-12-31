@@ -71,7 +71,7 @@ A session can stop at any moment (usage limits, the other machine taking over), 
 
 ## Resume here
 
-**Priority queue set 2026-12-30** (the owner asked me to pick the most important topics and write them one by one; this counts as the go-ahead for the "New idea" rows below). One writer at a time; each topic is fact-checked with sources and published before the next one is called done. **Owner's rule (2026-12-30): finish each topic completely (written, reviewed, fact-checked, published) and ask the owner before starting the next one.** Do not overlap the next writer with a fact-check any more.
+**Priority queue set 2026-12-30** (the owner asked me to pick the most important topics and write them one by one; this counts as the go-ahead for the "New idea" rows below). One writer at a time; each topic is fact-checked with sources and published before the next one is called done. **Owner's rule (2026-12-30): finish each topic completely (written, reviewed, fact-checked, published) and ask the owner before starting the next one.** Do not overlap the next writer with a fact-check any more. **Updated 2026-12-31:** the owner assigned rows 10–19 below to the two machines and allowed two topics at a time per machine without asking between topics; see "Who works on what" under the table.
 
 | # | slug | track/order | level | q prefix | drill | status |
 |---|---|---|---|---|---|---|
@@ -85,8 +85,22 @@ A session can stop at any moment (usage limits, the other machine taking over), 
 | 7 | agents | llm/90 | senior | agent- | agent-loop-numpy | done (fact-checked and published 2026-12-30) |
 | 8 | moe | llm/55 | senior | moe- | moe-router-numpy | done (fact-checked and published 2026-12-30) |
 | 9 | vector-search | llm/80 | mid | vs- | ann-numpy | writing (started 2026-12-30 on the Mac session) |
-| 10 | cnn-architectures | cv/15 | mid | cnn- | (optional) | queued |
-| 11 | segmentation | cv/35 | mid | seg- | (optional) | queued |
+| 10 | cnn-architectures | cv/15 | mid | cnn- | cnn-params-numpy | taken: **Linux** (2026-12-31) |
+| 11 | segmentation | cv/35 | mid | seg- | seg-metrics-numpy | taken: **Linux** (2026-12-31) |
+| 12 | data-splits-leakage | core/42 | senior | split- | splits-numpy | taken: **Linux** (2026-12-31) |
+| 13 | reasoning-models | llm/48 | senior | rsn- | rlvr-numpy | taken: **Linux** (2026-12-31) |
+| 14 | model-serving | core/60 | senior | srv- | serving-numpy | taken: **Linux** (2026-12-31) |
+| 15 | regularisation (TOPIC_MAP: "Regularisation in deep learning") | core/22 (suggested) | mid | reg- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
+| 16 | rag (TOPIC_MAP: "RAG") | llm/82 (suggested) | mid | rag- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
+| 17 | distillation (TOPIC_MAP: "Distillation and small models") | llm/52 (suggested) | senior | kd- (suggested; `dist-` is taken by distributed-training) | (Mac picks) | taken: **Mac** (2026-12-31) |
+| 18 | multimodal-llms (TOPIC_MAP: "Multimodal LLMs") | llm/57 (suggested) | senior | mm- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
+| 19 | video-generation (TOPIC_MAP: "Video generation") | gen/25 (suggested) | senior | vgen- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
+
+**Who works on what (owner's split, 2026-12-31).** Two machines write topics at the same time. The owner gave each one five topics; the table above says which machine owns each row (**Linux** = the Linux desktop session, **Mac** = the MacBook session; the Mac also still owns `vector-search`). Rules:
+- Work only on the rows your machine owns. Never touch the other machine's `concept/*` or `review/*` branches.
+- Each machine may run **two topics at a time** (owner's rule, 2026-12-31), each on its own pushed `concept/<slug>` branch as described under "Branches" above. The rest of the workflow is unchanged: sourced fact-check before publish, quality over speed.
+- When a machine finishes its five and still has usage left, it picks the next topic itself from `docs/TOPIC_MAP.md` (the owner's go-ahead, 2026-12-31). **Claim it first:** `git pull` on `main`, add a row here with `taken: <machine> (<date>)`, set the TOPIC_MAP row to "Taken (<machine>)", and push `main` before starting the writer. If the push is rejected because the other machine pushed meanwhile, pull, check the row is still free, and push again.
+- Status words in this table: `taken` (claimed, not started), `writing`, `fact-check`, `done (fact-checked and published <date>)`. Update the status on `main` when a topic is published; intermediate statuses may stay on the topic branch.
 
 **Owner's note for `training-eval` (2026-12-30):** the owner asked how to check, during pretraining / fine-tuning / post-training, that a model is actually learning — easy for classification and segmentation, hard for LLMs and image generation. `llm-evaluation` covers finished models only, so this gets its own Senior page (not merged into `debugging-training`, which stays about failures). Cover: why training loss says little for generative models; a short classification/segmentation baseline; LLM pretraining (held-out loss/perplexity per domain, small fast benchmarks at checkpoints, which benchmarks give signal early, log-likelihood vs generation evals, scaling-law extrapolation); SFT (validation loss can mislead, overfitting after a few epochs, judge win rate vs the base model on held-out prompts, format compliance, forgetting checks on general benchmarks); RLHF / DPO / GRPO (rising reward ≠ learning: reward hacking, KL to the reference, chosen/rejected log-probs and margins, response-length drift, held-out verifiable pass rate, reward-model accuracy on held-out pairs); diffusion / image generation (flat, uninformative loss; fixed-seed fixed-prompt sample grids; periodic FID / CLIP score on small sets; EMA weights; overfitting/memorisation checks); checkpoint selection and early stopping. Link `llm-evaluation`, `fine-tuning`, `diffusion`, `metrics` instead of repeating them.
 

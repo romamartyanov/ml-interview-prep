@@ -11,6 +11,7 @@ Each row has a status:
 - **Published:** has its own page on the site.
 - **Part of a page:** covered as a section of another page; may deserve its own page later.
 - **Queued:** in the Batch 4 queue.
+- **Taken (Linux / Mac):** claimed by one of the two machines; see "Who works on what" in `docs/CONTENT_WORKFLOW.md`. Do not start a taken topic on the other machine.
 - **Later:** in the original site plan but not queued yet.
 - **New idea:** proposed here for the first time.
 
@@ -31,9 +32,9 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Optimizers | SGD, momentum, Adam/AdamW, LR schedules, warmup | Mid | Published |
 | Loss functions | Cross-entropy, label smoothing, focal loss, regression losses, contrastive and ranking losses, which loss for which task | Mid | Published (`loss-functions`, 2026-12-30) |
 | Initialisation, activations, residuals | Xavier/He init, ReLU/GELU/SwiGLU, why residual connections fix deep nets, vanishing and exploding gradients | Mid | New idea |
-| Regularisation in deep learning | Dropout, weight decay, data augmentation, early stopping, double descent | Mid | New idea |
+| Regularisation in deep learning | Dropout, weight decay, data augmentation, early stopping, double descent | Mid | Taken (Mac, 2026-12-31) |
 | Metrics | Precision/recall/F1, ROC-AUC vs PR-AUC, calibration, mAP, ranking metrics | Mid | Published (`metrics`, 2026-12-26) |
-| Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | New idea |
+| Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | Taken (Linux, `data-splits-leakage`, 2026-12-31) |
 | Imbalanced and noisy data | Resampling, class weights, hard-negative mining, label noise, active learning | Senior | New idea |
 | Mixed precision and numerics | fp32/fp16/bf16/fp8 ranges, loss scaling, where NaNs come from | Senior | Part of a page |
 | Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | Published |
@@ -57,16 +58,16 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Decoding | Greedy, beam, temperature, top-k/top-p, speculative decoding | Mid | Published |
 | LoRA | Low-rank adapters, QLoRA, rank choice | Mid | Published |
 | Prompting and structured output | In-context learning, few-shot, JSON/grammar-constrained output, prompt versioning | Mid | New idea |
-| Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Queued |
-| RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Part of a page |
+| Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Taken (Mac, `vector-search`, writing since 2026-12-30) |
+| RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Taken (Mac, 2026-12-31) |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Published |
 | Pretraining data | Web crawl filtering, deduplication, data mixtures, synthetic data, contamination | Senior | New idea |
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |
-| Reasoning models | Chain of thought, RL with verifiable rewards, test-time compute, distilling reasoning | Senior | New idea |
-| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | New idea |
+| Reasoning models | Chain of thought, RL with verifiable rewards, test-time compute, distilling reasoning | Senior | Taken (Linux, `reasoning-models`, 2026-12-31) |
+| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, 2026-12-31) |
 | Model merging and continual learning | Weight averaging, task arithmetic, catastrophic forgetting, continued pretraining on new domains | Senior | New idea |
 | Quantization | Number formats, GPTQ/AWQ, fp8, what breaks | Senior | Published |
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
@@ -74,7 +75,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | Published (`llm-evaluation`, 2026-12-30) |
 | Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | Published |
 | Safety and robustness | Hallucination, prompt injection, jailbreaks, guardrails, red-teaming | Senior | New idea |
-| Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | New idea |
+| Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | Taken (Mac, 2026-12-31) |
 | Long context at scale | Context and sequence parallelism, ring attention, memory and cost for 1M-token contexts | Lead | New idea |
 | Disaggregated and multi-model serving | Separate prefill and decode pools, KV transfer, multi-LoRA serving, routing between models | Lead | Part of a page |
 | RL infrastructure for LLMs | Rollout generation vs training, async RL, reward models vs verifiers, reward hacking at scale | Lead | New idea |
@@ -90,12 +91,12 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Topic | What it covers | Level | Status |
 | --- | --- | --- | --- |
 | Convolution and receptive field | Kernels, stride, padding, dilation, receptive field growth | Mid | Published |
-| CNN architectures | ResNet, depthwise separable convs, MobileNet, EfficientNet, ConvNeXt; CNN vs ViT trade-offs | Mid | Queued (#10) |
+| CNN architectures | ResNet, depthwise separable convs, MobileNet, EfficientNet, ConvNeXt; CNN vs ViT trade-offs | Mid | Taken (Linux, `cnn-architectures`, 2026-12-31) |
 | ViT patching | Patches to tokens, position embeddings, CLS token | Mid | Published |
 | Data augmentation | Flips and crops, colour jitter, mixup, CutMix, mosaic, RandAugment, test-time augmentation | Mid | New idea |
 | IoU and NMS | IoU variants, NMS, Soft-NMS | Mid | Published |
 | Object detection | Two-stage, one-stage, anchors vs anchor-free, DETR | Mid | Published (`object-detection`, 2026-12-30) |
-| Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Queued (#11) |
+| Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Taken (Linux, `segmentation`, 2026-12-31) |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
 | Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |
 | Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2, when pretrained features are enough | Senior | New idea |
@@ -122,7 +123,7 @@ The three published pages cover the core. What remains is mostly older model fam
 | Generative fine-tuning | LoRA, DreamBooth, ControlNet, adapters | Senior | Published |
 | Autoregressive image generation | Image tokens, MaskGIT, unified text-and-image models | Senior | New idea |
 | Fast sampling | Distillation, consistency models, LCM, adversarial diffusion distillation | Senior | Part of a page |
-| Video generation | Temporal attention, video VAEs, consistency over time, compute cost | Senior | Part of a page |
+| Video generation | Temporal attention, video VAEs, consistency over time, compute cost | Senior | Taken (Mac, 2026-12-31) |
 | Evaluating generative models | FID, CLIP score, GenEval, human preference models | Senior | Part of a page |
 | Preference tuning for diffusion | Diffusion-DPO, DDPO, image reward models, reward hacking in images | Senior | Part of a page |
 | Speech and audio | ASR (Whisper), TTS, audio tokens; only if roles you target need it | Senior | New idea |
@@ -139,7 +140,7 @@ This is the area with the least coverage and the one Senior and Lead interviews 
 | Profiling and speed-ups | PyTorch profiler, data-loader bottlenecks, torch.compile, CUDA graphs, kernel fusion | Senior | New idea |
 | Data pipelines and labelling | Data versioning, labelling workflows and QA, weak supervision, synthetic data, dataset cards | Senior | New idea |
 | Training infrastructure | Experiment tracking, checkpointing and resuming, reproducibility, hyperparameter search | Senior | New idea |
-| Model serving patterns | Batch vs online, latency budgets, autoscaling, model registry, canary and shadow deploys | Senior | New idea |
+| Model serving patterns | Batch vs online, latency budgets, autoscaling, model registry, canary and shadow deploys | Senior | Taken (Linux, `model-serving`, 2026-12-31) |
 | Monitoring and drift | Data and concept drift, feedback loops, alerts, when to retrain | Senior | New idea |
 | A/B testing | Experiment design, sample size, guardrail metrics, novelty effects, offline-online gaps | Senior | New idea |
 | Cost estimation | GPU-hours, cost per token or per image, VRAM sizing, build vs buy vs API | Lead | Part of a page |
