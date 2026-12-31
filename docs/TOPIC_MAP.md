@@ -124,7 +124,7 @@ The three published pages cover the core. What remains is mostly older model fam
 | Generative fine-tuning | LoRA, DreamBooth, ControlNet, adapters | Senior | Published |
 | Autoregressive image generation | Image tokens, MaskGIT, unified text-and-image models | Senior | New idea |
 | Fast sampling | Distillation, consistency models, LCM, adversarial diffusion distillation | Senior | Part of a page |
-| Video generation | Temporal attention, video VAEs, consistency over time, compute cost | Senior | Taken (Mac, 2026-12-31) |
+| Video generation | Temporal attention, video VAEs, consistency over time, compute cost | Senior | Published (`video-generation`, 2026-12-31) |
 | Evaluating generative models | FID, CLIP score, GenEval, human preference models | Senior | Part of a page |
 | Preference tuning for diffusion | Diffusion-DPO, DDPO, image reward models, reward hacking in images | Senior | Part of a page |
 | Speech and audio | ASR (Whisper), TTS, audio tokens; only if roles you target need it | Senior | New idea |
