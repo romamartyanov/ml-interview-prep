@@ -1,0 +1,761 @@
+# Question texts for regularisation in deep learning. Structure (id, level, type): src/content/questions/regularization.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+
+# ---------------- Mid ----------------
+reg-dropout.q: { en: "How does dropout work in training and at inference? What is inverted dropout, and what does `p` mean in PyTorch?", ru: "Как работает dropout при обучении и на инференсе? Что такое inverted dropout и что означает `p` в PyTorch?" }
+reg-dropout.key_points:
+  en:
+    - "Training: each unit is zeroed with probability p, with a new random mask for every example and step"
+    - "Inverted dropout scales kept units by 1/(1 − p) in training, so the expected output equals the input"
+    - "Inference: dropout off (model.eval()), nothing else changes"
+    - "PyTorch p = probability of dropping (default 0.5); the original paper's p = probability of keeping"
+    - "Why it helps: averages many thinned sub-networks with shared weights; noise prevents units relying on exact partners"
+    - "Backward pass uses the same mask and the same scale"
+  ru:
+    - "Обучение: каждый нейрон обнуляется с вероятностью p, маска новая для каждого примера и шага"
+    - "Inverted dropout при обучении умножает оставшиеся нейроны на 1/(1 − p), и ожидание выхода равно входу"
+    - "Инференс: dropout выключен (model.eval()), больше ничего не меняется"
+    - "В PyTorch p — вероятность выкинуть (по умолчанию 0.5); в исходной статье p — вероятность сохранить"
+    - "Почему помогает: усреднение многих прореженных подсетей с общими весами; шум не даёт нейронам полагаться на конкретных соседей"
+    - "Обратный проход использует ту же маску и тот же масштаб"
+reg-dropout.answer:
+  en: |
+    In training, dropout sets each unit to 0 with probability $p$ and keeps it otherwise. The random mask is drawn again for every example and every step.
+
+    **Inverted dropout** (what PyTorch does) divides the kept units by $1 - p$ during training:
+
+    $$
+    \tilde h = \frac{m}{1-p}\,h, \quad m \sim \text{Bernoulli}(1-p), \qquad \mathbb{E}[\tilde h] = h
+    $$
+
+    So the expected output equals the output without dropout, and at inference you simply switch dropout off with `model.eval()`. Nothing else changes. The original paper (Srivastava et al., 2014) did not scale in training; it multiplied the weights by the keep probability at test time instead. The expectation is the same.
+
+    **The convention trap.** In the paper, $p$ is the probability of *keeping* a unit (0.5 for hidden units, 0.8 for inputs). In PyTorch, `nn.Dropout(p)` takes the probability of *dropping*, default 0.5. With `p = 0.2`, about 20% of units become 0 and the rest are multiplied by 1.25.
+
+    **Why it regularises.**
+    - Ensemble view: a layer with $n$ units has $2^n$ thinned sub-networks that share weights. Each step trains one; the full network at test time approximates their average.
+    - Noise view: no unit can rely on one specific partner being present, so features become more robust.
+
+    **Backward pass:** multiply the incoming gradient by the same mask, including the $1/(1-p)$ factor. Dropped units get zero gradient.
+  ru: |
+    При обучении dropout обнуляет каждый нейрон с вероятностью $p$ и иначе оставляет его. Случайная маска заново сэмплируется для каждого примера и на каждом шаге.
+
+    **Inverted dropout** (так делает PyTorch) при обучении делит оставшиеся нейроны на $1 - p$:
+
+    $$
+    \tilde h = \frac{m}{1-p}\,h, \quad m \sim \text{Bernoulli}(1-p), \qquad \mathbb{E}[\tilde h] = h
+    $$
+
+    Значит, ожидание выхода равно выходу без dropout, и на инференсе dropout просто выключают через `model.eval()`. Больше ничего не меняется. В исходной статье (Srivastava et al., 2014) при обучении масштабирования не было; вместо этого на тесте веса умножались на вероятность сохранения. Ожидание то же.
+
+    **Ловушка соглашения.** В статье $p$ — вероятность *сохранить* нейрон (0.5 для скрытых, 0.8 для входов). В PyTorch `nn.Dropout(p)` принимает вероятность *выкинуть*, по умолчанию 0.5. При `p = 0.2` около 20% нейронов становятся 0, а остальные умножаются на 1.25.
+
+    **Почему это регуляризует.**
+    - Взгляд через ансамбль: у слоя из $n$ нейронов $2^n$ прореженных подсетей с общими весами. Каждый шаг обучает одну; полная сеть на тесте приближает их среднее.
+    - Взгляд через шум: ни один нейрон не может полагаться на то, что конкретный сосед окажется на месте, и признаки становятся устойчивее.
+
+    **Обратный проход:** входящий градиент умножается на ту же маску, включая множитель $1/(1-p)$. Выкинутые нейроны получают нулевой градиент.
+reg-dropout.follow_ups:
+  en: ["What goes wrong if you forget `model.eval()` at validation, or forget `model.train()` after it?", "Why can dropout before BatchNorm hurt?"]
+  ru: ["Что сломается, если забыть `model.eval()` на валидации или `model.train()` после неё?", "Почему dropout перед BatchNorm может вредить?"]
+
+reg-l2-adamw.q: { en: "Are L2 regularisation and weight decay the same thing? Explain for SGD and for Adam, and say why AdamW exists.", ru: "L2-регуляризация и weight decay — одно и то же? Объясните для SGD и для Adam и скажите, зачем нужен AdamW." }
+reg-l2-adamw.key_points:
+  en:
+    - "L2 adds (λ/2)‖w‖² to the loss, so the gradient gets + λw"
+    - "SGD: w ← w − η(g + λw) = (1 − ηλ)w − ηg, so L2 and weight decay are identical"
+    - "Adam divides the whole gradient, including λw, by √v̂: weights with large gradients get almost no decay"
+    - "AdamW decouples: w ← w − η(adam_update + λw); the decay does not pass through √v̂"
+    - "torch.optim.Adam(weight_decay=…) is L2; torch.optim.AdamW is decoupled (default weight_decay 0.01)"
+  ru:
+    - "L2 добавляет (λ/2)‖w‖² к лоссу, и градиент получает + λw"
+    - "SGD: w ← w − η(g + λw) = (1 − ηλ)w − ηg, значит, L2 и weight decay совпадают"
+    - "Adam делит весь градиент, включая λw, на √v̂: веса с большими градиентами почти не затухают"
+    - "AdamW отделяет decay: w ← w − η(шаг_adam + λw); decay не проходит через √v̂"
+    - "torch.optim.Adam(weight_decay=…) — это L2; torch.optim.AdamW — отделённый decay (по умолчанию weight_decay 0.01)"
+reg-l2-adamw.answer:
+  en: |
+    **For SGD, yes.** L2 adds $\frac{\lambda}{2}\lVert w\rVert^2$ to the loss, so the gradient gains $\lambda w$:
+
+    $$
+    w \leftarrow w - \eta(g + \lambda w) = (1 - \eta\lambda)\,w - \eta g
+    $$
+
+    That is exactly "shrink every weight by a factor $(1 - \eta\lambda)$, then take the usual step", which is weight decay. Example: $w = 2$, $g = 0.5$, $\eta = 0.1$, $\lambda = 0.01$ gives $1.948$ both ways.
+
+    **For Adam, no.** Adam divides the gradient by $\sqrt{\hat v}$, the running size of that weight's gradients. If $\lambda w$ is added to the gradient, it is divided too. A weight whose loss gradients are large has a large $\hat v$, so its decay is tiny; a weight with small gradients is decayed strongly. The regularisation strength now depends on gradient history, not just on $\lambda$.
+
+    **AdamW** (Loshchilov & Hutter, "Decoupled Weight Decay Regularization") applies the decay to the weights directly, outside the adaptive division: $w \leftarrow w - \eta\,(\text{Adam step} + \lambda w)$ in PyTorch's form. Every weight shrinks by the same factor $(1-\eta\lambda)$ per step. The paper reports better generalisation and that the best learning rate and weight decay become less coupled.
+
+    **In PyTorch:** `torch.optim.Adam(weight_decay=...)` is the L2 version; `torch.optim.AdamW` is decoupled. A quick check with a zero loss gradient, $w = 100$, lr 0.1, decay 0.1: AdamW and SGD give 99.0; Adam with L2 gives 99.9.
+  ru: |
+    **Для SGD — да.** L2 добавляет $\frac{\lambda}{2}\lVert w\rVert^2$ к лоссу, и градиент получает $\lambda w$:
+
+    $$
+    w \leftarrow w - \eta(g + \lambda w) = (1 - \eta\lambda)\,w - \eta g
+    $$
+
+    Это ровно «уменьшить каждый вес в $(1 - \eta\lambda)$ раз и сделать обычный шаг», то есть weight decay. Пример: $w = 2$, $g = 0.5$, $\eta = 0.1$, $\lambda = 0.01$ дают $1.948$ обоими способами.
+
+    **Для Adam — нет.** Adam делит градиент на $\sqrt{\hat v}$, скользящий размер градиентов этого веса. Если прибавить $\lambda w$ к градиенту, он тоже поделится. У веса с большими градиентами лосса $\hat v$ большое, и decay крошечный; вес с маленькими градиентами затухает сильно. Сила регуляризации теперь зависит от истории градиентов, а не только от $\lambda$.
+
+    **AdamW** (Loshchilov & Hutter, «Decoupled Weight Decay Regularization») применяет decay к весам напрямую, в обход адаптивного деления: $w \leftarrow w - \eta\,(\text{шаг Adam} + \lambda w)$ в форме PyTorch. Каждый вес за шаг уменьшается в одно и то же число раз $(1-\eta\lambda)$. Статья сообщает о лучшем обобщении и о том, что лучшие learning rate и weight decay становятся менее связаны.
+
+    **В PyTorch:** `torch.optim.Adam(weight_decay=...)` — это L2; `torch.optim.AdamW` — отделённый decay. Быстрая проверка при нулевом градиенте лосса, $w = 100$, lr 0.1, decay 0.1: AdamW и SGD дают 99.0, а Adam с L2 — 99.9.
+reg-l2-adamw.follow_ups:
+  en: ["Why does Adam with L2 move the weight by about lr per step in that zero-gradient example, whatever λ is?", "If you double the learning rate in PyTorch's AdamW, what happens to the effective decay?"]
+  ru: ["Почему в примере с нулевым градиентом Adam с L2 сдвигает вес примерно на lr за шаг при любом λ?", "Если удвоить learning rate в AdamW из PyTorch, что станет с эффективным decay?"]
+
+reg-mixup-cutmix.q: { en: "What are mixup and CutMix? How are the labels built, and what does the α parameter control?", ru: "Что такое mixup и CutMix? Как строятся метки и за что отвечает параметр α?" }
+reg-mixup-cutmix.key_points:
+  en:
+    - "Mixup: x̃ = λx_i + (1 − λ)x_j, ỹ = λy_i + (1 − λ)y_j with one-hot labels, λ ~ Beta(α, α)"
+    - "Pairs come from shuffling the same mini-batch"
+    - "Small α: λ mostly near 0 or 1 (weak mixing); α = 1: uniform; large α can underfit"
+    - "CutMix: paste a box from image j into image i; label mixed by the box's area share"
+    - "Box sides W√(1 − λ), H√(1 − λ); recompute λ from the real area after clipping at the border"
+    - "CE is linear in the target, so you can mix the two losses instead of the labels; training accuracy looks low by design"
+  ru:
+    - "Mixup: x̃ = λx_i + (1 − λ)x_j, ỹ = λy_i + (1 − λ)y_j с one-hot метками, λ ~ Beta(α, α)"
+    - "Пары получают перемешиванием того же mini-batch"
+    - "Маленькое α: λ в основном около 0 или 1 (слабое смешивание); α = 1 — равномерно; большое α может привести к недообучению"
+    - "CutMix: вставить прямоугольник из картинки j в картинку i; метка смешивается по доле площади"
+    - "Стороны W√(1 − λ), H√(1 − λ); после обрезки по краю пересчитать λ по настоящей площади"
+    - "CE линейна по цели, поэтому можно смешивать два лосса вместо меток; accuracy на обучении низкая — так и задумано"
+reg-mixup-cutmix.answer:
+  en: |
+    Both build new training examples from pairs of existing ones, and mix the labels in proportion.
+
+    **Mixup** (Zhang et al., 2018) blends whole inputs and one-hot labels with the same weight:
+
+    $$
+    \tilde x = \lambda x_i + (1-\lambda)x_j,\quad \tilde y = \lambda y_i + (1-\lambda)y_j,\quad \lambda \sim \text{Beta}(\alpha,\alpha)
+    $$
+
+    The partner $j$ comes from a shuffled copy of the same mini-batch. **α sets the strength.** Small α (0.1–0.4, the range the paper found useful on ImageNet) gives a U-shaped Beta: most $\lambda$ are close to 0 or 1, so most examples are mostly one image. With $\alpha = 0.2$, about two thirds of the draws are below 0.1 or above 0.9. $\alpha = 1$ is uniform (used on CIFAR). Large α makes almost every example a 50/50 blend, and the paper reports underfitting.
+
+    **CutMix** (Yun et al., 2019) cuts a box out of image $j$ and pastes it into image $i$. The label is mixed by **area**: if the box covers a share $1 - \lambda$ of the image, $\tilde y = \lambda y_i + (1-\lambda) y_j$. The paper draws $\lambda$ uniformly (Beta(1, 1)), uses box sides $W\sqrt{1-\lambda}$ and $H\sqrt{1-\lambda}$ at a random centre, and recomputes $\lambda$ from the real area after clipping. Example: $224 \times 224$, $\lambda = 0.75$ → a $112 \times 112$ box, 25% of the area, target $(0.75, 0.25)$.
+
+    **Differences.** Mixup images look like ghostly double exposures; CutMix images stay locally natural, and the model must recognise objects from parts. Many recipes (DeiT, ConvNeXt) use both, picking one per batch.
+
+    **Practical notes.** Cross-entropy is linear in the target, so $\text{CE}(p, \tilde y) = \lambda\,\text{CE}(p, y_i) + (1-\lambda)\,\text{CE}(p, y_j)$: you can mix two losses instead of building soft labels. Training accuracy and loss look bad with these methods by design; judge by validation.
+  ru: |
+    Оба метода собирают новые обучающие примеры из пар существующих и смешивают метки в той же пропорции.
+
+    **Mixup** (Zhang et al., 2018) смешивает целые входы и one-hot метки с одним весом:
+
+    $$
+    \tilde x = \lambda x_i + (1-\lambda)x_j,\quad \tilde y = \lambda y_i + (1-\lambda)y_j,\quad \lambda \sim \text{Beta}(\alpha,\alpha)
+    $$
+
+    Пару $j$ берут из перемешанной копии того же mini-batch. **α задаёт силу.** Маленькое α (0.1–0.4 — диапазон, который в статье помогал на ImageNet) даёт U-образное Beta-распределение: большинство $\lambda$ близки к 0 или 1, и большинство примеров — почти одна картинка. При $\alpha = 0.2$ около двух третей значений меньше 0.1 или больше 0.9. $\alpha = 1$ — равномерное распределение (так делали на CIFAR). При большом α почти каждый пример — смесь 50/50, и статья сообщает о недообучении.
+
+    **CutMix** (Yun et al., 2019) вырезает прямоугольник из картинки $j$ и вставляет в картинку $i$. Метка смешивается по **площади**: если прямоугольник занимает долю $1 - \lambda$ картинки, $\tilde y = \lambda y_i + (1-\lambda) y_j$. В статье $\lambda$ берут равномерно (Beta(1, 1)), стороны прямоугольника — $W\sqrt{1-\lambda}$ и $H\sqrt{1-\lambda}$ со случайным центром, а после обрезки по краю $\lambda$ пересчитывают по настоящей площади. Пример: $224 \times 224$, $\lambda = 0.75$ → прямоугольник $112 \times 112$, 25% площади, цель $(0.75, 0.25)$.
+
+    **Различия.** Картинки mixup похожи на двойную экспозицию; картинки CutMix локально остаются естественными, и модели приходится узнавать объекты по частям. Многие рецепты (DeiT, ConvNeXt) используют оба метода и выбирают один на батч.
+
+    **Практика.** Cross-entropy линейна по цели, поэтому $\text{CE}(p, \tilde y) = \lambda\,\text{CE}(p, y_i) + (1-\lambda)\,\text{CE}(p, y_j)$: можно смешивать два лосса вместо мягких меток. Accuracy и loss на обучении с этими методами выглядят плохо — так и задумано; судите по validation.
+reg-mixup-cutmix.follow_ups:
+  en: ["Would you use CutMix for object detection as is? What breaks?", "How does mixup interact with label smoothing?"]
+  ru: ["Стали бы вы использовать CutMix в детекции как есть? Что ломается?", "Как mixup сочетается с label smoothing?"]
+
+reg-early-stop.q: { en: "How does early stopping work? What is patience, which checkpoint do you return, and on which data do you decide?", ru: "Как работает ранняя остановка? Что такое patience, какой checkpoint вы возвращаете и по каким данным решаете?" }
+reg-early-stop.key_points:
+  en:
+    - "Evaluate on validation every N steps; keep the best value and its checkpoint"
+    - "Stop after `patience` evaluations in a row without a new best; return the best checkpoint, not the last"
+    - "Patience > 1 because single points are noisy; ties do not count as improvement (common convention)"
+    - "Decide on validation, never on test; prefer the metric you care about, not only the loss"
+    - "It acts like L2: fewer steps keep weights near their initial values"
+    - "Pitfalls: validation too small or noisy; LR schedule tied to the total length; epoch-wise double descent"
+  ru:
+    - "Каждые N шагов оценка на validation; храним лучшее значение и его checkpoint"
+    - "Остановка после `patience` оценок подряд без нового лучшего; возвращаем лучший checkpoint, а не последний"
+    - "Patience > 1, потому что отдельные точки шумные; равенство не считается улучшением (частое соглашение)"
+    - "Решаем по validation, никогда по тесту; лучше по нужной метрике, а не только по loss"
+    - "Работает как L2: меньше шагов — веса ближе к начальным"
+    - "Подводные камни: маленький или шумный validation; расписание LR привязано к полной длине; double descent по эпохам"
+reg-early-stop.answer:
+  en: |
+    Evaluate on the validation set every few steps or every epoch. Keep the best value seen so far and save that checkpoint. If there is no new best for **patience** evaluations in a row, stop training and **return the best checkpoint**, not the last one.
+
+    **Example.** Validation losses 1.00, 0.90, 0.85, 0.86, 0.87 with patience 2: the best is 0.85 at epoch 2 (from 0). Epochs 3 and 4 do not improve, so training stops at epoch 4 and returns the epoch-2 weights. A common convention is that a tie is not an improvement, so the earliest of equal values is kept.
+
+    **Why patience > 1:** validation curves are noisy; one bad point often recovers. Larger patience costs extra compute; smaller patience risks stopping on noise.
+
+    **Which data:** a validation set, never the test set. Choosing the epoch on test makes the test number optimistic. Decide by the metric you actually care about if you can (accuracy, F1); the loss can keep rising while accuracy still improves, because the model grows over-confident on a few examples.
+
+    **Why it regularises:** gradient descent starts at the initial weights and moves away step by step. Stopping early keeps the weights near the start; for a quadratic loss this behaves like L2 with strength about $1/(\tau\eta)$ for $\tau$ steps (Goodfellow et al., *Deep Learning*, §7.8).
+
+    **Pitfalls:** a small validation set gives a noisy stop; with a cosine or linear-decay schedule tied to the planned length, the "best" checkpoint may simply be where the LR was still high; and in some settings test error rises and then falls again with more epochs (epoch-wise double descent).
+  ru: |
+    Каждые несколько шагов или каждую эпоху оценивайте модель на validation. Храните лучшее значение и сохраняйте этот checkpoint. Если нового лучшего нет **patience** оценок подряд, остановите обучение и **верните лучший checkpoint**, а не последний.
+
+    **Пример.** Validation loss 1.00, 0.90, 0.85, 0.86, 0.87 при patience 2: лучшее — 0.85 на эпохе 2 (считая с 0). Эпохи 3 и 4 не улучшают, обучение останавливается на эпохе 4 и возвращает веса эпохи 2. Частое соглашение: равенство не считается улучшением, поэтому из одинаковых значений остаётся самое раннее.
+
+    **Почему patience > 1:** кривые validation шумные; после одной плохой точки часто всё восстанавливается. Большое patience стоит лишних вычислений; маленькое рискует остановиться из-за шума.
+
+    **По каким данным:** по validation, никогда по тесту. Выбор эпохи по тесту делает тестовое число оптимистичным. Если можно, решайте по нужной метрике (accuracy, F1): loss может расти, пока accuracy ещё улучшается, потому что модель становится слишком уверенной на нескольких примерах.
+
+    **Почему это регуляризует:** градиентный спуск стартует с начальных весов и уходит от них шаг за шагом. Ранняя остановка держит веса рядом со стартом; для квадратичного лосса это ведёт себя как L2 с силой примерно $1/(\tau\eta)$ за $\tau$ шагов (Goodfellow et al., *Deep Learning*, §7.8).
+
+    **Подводные камни:** маленький validation даёт шумную остановку; при косинусном или линейном расписании, привязанном к плановой длине, «лучший» checkpoint может оказаться просто там, где LR был ещё высоким; а в некоторых постановках ошибка на тесте растёт и потом снова падает с ростом числа эпох (double descent по эпохам).
+reg-early-stop.follow_ups:
+  en: ["How would you early-stop a run whose learning-rate schedule depends on the total number of steps?", "Validation loss goes up but validation accuracy keeps improving. Which do you stop on?"]
+  ru: ["Как бы вы делали раннюю остановку, если расписание learning rate зависит от полного числа шагов?", "Validation loss растёт, а validation accuracy продолжает улучшаться. По чему останавливаться?"]
+
+reg-smoothing-numbers.q: { en: "Label smoothing with K = 4 classes and ε = 0.1, true class 1. Write the target. The model predicts (0.8, 0.1, 0.05, 0.05): compute the plain and the smoothed cross-entropy, and the smallest loss the smoothed target allows.", ru: "Label smoothing с K = 4 классами и ε = 0.1, правильный класс 1. Запишите цель. Модель предсказывает (0.8, 0.1, 0.05, 0.05): посчитайте обычную и сглаженную cross-entropy и наименьший loss, который допускает сглаженная цель." }
+reg-smoothing-numbers.key_points:
+  en:
+    - "PyTorch convention: q = (1 − ε)·one-hot + ε/K on every class → (0.925, 0.025, 0.025, 0.025)"
+    - "Plain CE = −ln 0.8 ≈ 0.223"
+    - "Smoothed CE = −Σ q_k ln p_k ≈ 0.206 + 0.207 = 0.414"
+    - "Minimum = entropy of q ≈ 0.349, reached when p = q, never 0"
+    - "At the optimum the logit gap is finite: ln(0.925/0.025) = ln 37 ≈ 3.61"
+  ru:
+    - "Соглашение PyTorch: q = (1 − ε)·one-hot + ε/K на каждый класс → (0.925, 0.025, 0.025, 0.025)"
+    - "Обычная CE = −ln 0.8 ≈ 0.223"
+    - "Сглаженная CE = −Σ q_k ln p_k ≈ 0.206 + 0.207 = 0.414"
+    - "Минимум = энтропия q ≈ 0.349, достигается при p = q, никогда не 0"
+    - "В оптимуме разница логитов конечна: ln(0.925/0.025) = ln 37 ≈ 3.61"
+reg-smoothing-numbers.answer:
+  en: |
+    **Target.** PyTorch's `label_smoothing` puts $\varepsilon/K$ on every class, the true one included, and $1-\varepsilon$ extra on the true class:
+
+    $$
+    q = (0.9 + 0.025,\ 0.025,\ 0.025,\ 0.025) = (0.925,\ 0.025,\ 0.025,\ 0.025)
+    $$
+
+    The row sums to $0.925 + 3 \cdot 0.025 = 1$.
+
+    **Plain cross-entropy:** $-\ln 0.8 = 0.223$.
+
+    **Smoothed cross-entropy:**
+
+    $$
+    -\big(0.925 \ln 0.8 + 0.025(\ln 0.1 + \ln 0.05 + \ln 0.05)\big) = 0.925 \cdot 0.223 + 0.025 \cdot (2.303 + 2.996 + 2.996) = 0.206 + 0.207 = 0.414
+    $$
+
+    **Smallest possible loss.** Cross-entropy $H(q, p) = H(q) + \text{KL}(q \Vert p)$ is smallest at $p = q$, where it equals the entropy of the target:
+
+    $$
+    H(q) = -(0.925 \ln 0.925 + 3 \cdot 0.025 \ln 0.025) = 0.072 + 0.277 = 0.349
+    $$
+
+    So the model can never drive the loss to 0, and it gains nothing from pushing the true-class logit to infinity. At the optimum the gap between the true logit and each other logit is $\ln(0.925 / 0.025) = \ln 37 \approx 3.61$, a finite number. That is the regularising effect: bounded logits, less over-confidence.
+
+    **Convention check:** some write-ups spread $\varepsilon/(K-1)$ over the wrong classes only ($0.9$ and $0.033$ here). The numbers differ, so say which one you use.
+  ru: |
+    **Цель.** `label_smoothing` в PyTorch кладёт $\varepsilon/K$ на каждый класс, включая правильный, и ещё $1-\varepsilon$ на правильный класс:
+
+    $$
+    q = (0.9 + 0.025,\ 0.025,\ 0.025,\ 0.025) = (0.925,\ 0.025,\ 0.025,\ 0.025)
+    $$
+
+    Сумма $0.925 + 3 \cdot 0.025 = 1$.
+
+    **Обычная cross-entropy:** $-\ln 0.8 = 0.223$.
+
+    **Сглаженная cross-entropy:**
+
+    $$
+    -\big(0.925 \ln 0.8 + 0.025(\ln 0.1 + \ln 0.05 + \ln 0.05)\big) = 0.925 \cdot 0.223 + 0.025 \cdot (2.303 + 2.996 + 2.996) = 0.206 + 0.207 = 0.414
+    $$
+
+    **Наименьший возможный loss.** Cross-entropy $H(q, p) = H(q) + \text{KL}(q \Vert p)$ минимальна при $p = q$ и тогда равна энтропии цели:
+
+    $$
+    H(q) = -(0.925 \ln 0.925 + 3 \cdot 0.025 \ln 0.025) = 0.072 + 0.277 = 0.349
+    $$
+
+    Значит, модель никогда не доведёт loss до 0 и ничего не выиграет, если будет гнать логит правильного класса в бесконечность. В оптимуме разница между логитом правильного класса и каждым другим равна $\ln(0.925 / 0.025) = \ln 37 \approx 3.61$ — конечное число. В этом и состоит регуляризация: ограниченные логиты, меньше излишней уверенности.
+
+    **Проверка соглашения:** в некоторых текстах $\varepsilon/(K-1)$ размазывают только по неправильным классам (здесь $0.9$ и $0.033$). Числа получаются другие, поэтому говорите, какой вариант используете.
+reg-smoothing-numbers.follow_ups:
+  en: ["Why can a teacher trained with label smoothing be a worse teacher for distillation?", "What does label smoothing do to calibration?"]
+  ru: ["Почему учитель, обученный с label smoothing, может хуже подходить для дистилляции?", "Что label smoothing делает с калибровкой?"]
+
+reg-aug-bug.q: { en: "You add stronger augmentation (random rotation up to 180°, horizontal flips, colour jitter) to a classifier for house-number digits. Training loss goes up, as expected, but validation accuracy drops by 6 points. What is going on, and how do you find out?", ru: "Вы добавили более сильные аугментации (случайный поворот до 180°, горизонтальные отражения, цветовой jitter) в классификатор цифр с номеров домов. Training loss вырос, как и ожидалось, но accuracy на validation упала на 6 пунктов. Что происходит и как это выяснить?" }
+reg-aug-bug.key_points:
+  en:
+    - "Some transforms change the label: a 180° rotation turns 6 into 9; flips mirror digits"
+    - "That adds label noise, so the model learns contradictory targets"
+    - "Check: look at a grid of augmented samples; the confusion matrix (6↔9, 2↔5)"
+    - "Ablate: remove one transform at a time, compare validation"
+    - "Fix: small rotations (±15°), no flips, keep only label-preserving transforms"
+    - "Also check that too strong augmentation is not simply causing underfitting"
+  ru:
+    - "Некоторые преобразования меняют метку: поворот на 180° превращает 6 в 9; отражения зеркалят цифры"
+    - "Это добавляет шум в метки, и модель учит противоречивые цели"
+    - "Проверка: посмотреть сетку аугментированных примеров; матрица ошибок (6↔9, 2↔5)"
+    - "Абляция: убирать по одному преобразованию и сравнивать validation"
+    - "Решение: маленькие повороты (±15°), без отражений, только преобразования, сохраняющие метку"
+    - "Также проверить, не вызывает ли слишком сильная аугментация просто недообучение"
+reg-aug-bug.answer:
+  en: |
+    Augmentation must not change the label. Here two transforms do:
+
+    - **Rotation up to 180°** turns a 6 into a 9 and back, and makes some other digits ambiguous.
+    - **Horizontal flips** mirror digits; a mirrored 2 looks like a 5 to many readers, and mirrored digits never occur in real house numbers.
+
+    So a share of the training examples now carries the wrong label. That is label noise the model has to fit, and it learns that "6-shaped" and "9-shaped" mean either. Colour jitter is probably harmless here, since digit identity does not depend on colour.
+
+    **How to confirm.**
+    1. Look at a grid of 50 augmented training samples with their labels. Most augmentation bugs are visible at once.
+    2. Look at the confusion matrix on validation before and after: a jump in 6↔9 confusions points straight at rotation.
+    3. Ablate: remove one transform at a time and compare validation accuracy. Run 2–3 seeds if the differences are small.
+
+    **Fix.** Keep only transforms that preserve the label for this domain: small rotations (say ±15°), small shifts and scales, colour and contrast changes, blur. No flips.
+
+    **Other possibility.** Even label-safe augmentation can be too strong for a small model or too short a run: training and validation then both get worse (underfitting). The fact that validation fell while training loss rose is consistent with both, which is why the ablation matters.
+  ru: |
+    Аугментация не должна менять метку. Здесь это делают два преобразования:
+
+    - **Поворот до 180°** превращает 6 в 9 и обратно и делает некоторые другие цифры неоднозначными.
+    - **Горизонтальные отражения** зеркалят цифры; отражённую 2 многие примут за 5, а зеркальных цифр на настоящих номерах домов не бывает.
+
+    Значит, часть обучающих примеров теперь с неверной меткой. Это шум в метках, который модели приходится выучивать, и она узнаёт, что «форма 6» и «форма 9» означают любое из двух. Цветовой jitter здесь, скорее всего, безвреден: цифра не зависит от цвета.
+
+    **Как подтвердить.**
+    1. Посмотрите на сетку из 50 аугментированных обучающих примеров с метками. Большинство багов аугментаций видно сразу.
+    2. Сравните матрицу ошибок на validation до и после: скачок путаницы 6↔9 прямо указывает на поворот.
+    3. Абляция: убирайте по одному преобразованию и сравнивайте accuracy на validation. Если разница маленькая, прогоните 2–3 seed.
+
+    **Решение.** Оставьте только преобразования, которые сохраняют метку в этой области: маленькие повороты (скажем, ±15°), небольшие сдвиги и масштабы, изменения цвета и контраста, размытие. Без отражений.
+
+    **Другая возможность.** Даже безопасная для меток аугментация может быть слишком сильной для маленькой модели или слишком короткого прогона: тогда хуже становятся и обучение, и validation (недообучение). Падение validation при росте training loss согласуется с обоими объяснениями, поэтому абляция и важна.
+reg-aug-bug.follow_ups:
+  en: ["Name two augmentations that are safe for chest X-rays and one that is not.", "How do augmentations change for object detection compared with classification?"]
+  ru: ["Назовите две аугментации, безопасные для рентгена грудной клетки, и одну небезопасную.", "Как меняются аугментации в детекции по сравнению с классификацией?"]
+
+# ---------------- Senior ----------------
+reg-wd-exclude.q: { en: "Which parameters do you exclude from weight decay, and why? What does weight decay actually do to a layer that is followed by normalisation?", ru: "Какие параметры вы исключаете из weight decay и почему? Что на самом деле делает weight decay со слоем, за которым идёт нормализация?" }
+reg-wd-exclude.key_points:
+  en:
+    - "Exclude biases and norm gains/biases (1-D tensors); often position embeddings and special tokens"
+    - "Decaying a norm gain shrinks the layer's output scale; decaying biases does not simplify the function"
+    - "Real code: nanoGPT decays tensors with dim ≥ 2 (matmuls + embeddings); timm excludes ndim ≤ 1, .bias and no_weight_decay() names"
+    - "With normalisation after a layer, its output is scale-invariant in w: L2 has no regularising effect on the function"
+    - "But effective LR ∝ η/‖w‖²: decay keeps ‖w‖ small and so raises the effective LR (van Laarhoven 2017)"
+    - "Without decay ‖w‖ grows and the effective LR drifts toward 0; best λ and η move together"
+  ru:
+    - "Исключаем bias и масштабы/bias нормализаций (1-D тензоры); часто позиционные embedding и специальные токены"
+    - "Decay масштаба нормализации уменьшает масштаб выхода слоя; decay bias не упрощает функцию"
+    - "Реальный код: nanoGPT применяет decay к тензорам с dim ≥ 2 (матрицы + embedding); timm исключает ndim ≤ 1, .bias и имена из no_weight_decay()"
+    - "С нормализацией после слоя его выход инвариантен к масштабу w: L2 не регуляризует функцию"
+    - "Но эффективный LR ∝ η/‖w‖²: decay держит ‖w‖ маленькой и поэтому повышает эффективный LR (van Laarhoven 2017)"
+    - "Без decay ‖w‖ растёт, и эффективный LR сползает к 0; лучшие λ и η сдвигаются вместе"
+reg-wd-exclude.answer:
+  en: |
+    **Exclude:**
+    - **Biases.** They shift the output; shrinking them toward 0 does not make the function smoother or simpler.
+    - **Gains and biases of LayerNorm / RMSNorm / BatchNorm.** Decaying a gain just pulls the layer's output scale toward 0, which the next layers must fight.
+    - Often **position embeddings, CLS/register tokens**; word embeddings differ between codebases.
+
+    The simple rule is "decay tensors with 2 or more dimensions". nanoGPT's `configure_optimizers` does exactly that ("all weight tensors in matmuls + embeddings decay, all biases and layernorms don't"). timm's `param_groups_weight_decay` excludes `ndim <= 1`, names ending in `.bias`, and the names in a model's `no_weight_decay()` (for ViT: `pos_embed`, `cls_token`, `reg_token`, `dist_token`).
+
+    **What decay does before a normalisation layer.** If BatchNorm or LayerNorm follows a linear layer, scaling its weights $w \to c\,w$ does not change the output. So:
+
+    - The L2 penalty does **not** regularise the function: the network can shrink $w$ for free.
+    - The gradient with respect to $w$ scales like $1/\lVert w\rVert$, and the change in **direction** per step is about $\eta / \lVert w\rVert^2$. That is the effective learning rate.
+    - Weight decay keeps $\lVert w\rVert$ small, so it keeps the effective learning rate **higher**. Without decay, $\lVert w\rVert$ grows during training and the effective learning rate slowly falls toward 0.
+
+    This is van Laarhoven's analysis ("L2 Regularization versus Batch and Weight Normalization", 2017). The practical consequence: on normalised networks weight decay mostly changes training dynamics, so tune $\lambda$ together with the learning rate, not alone.
+  ru: |
+    **Исключаем:**
+    - **Bias.** Они сдвигают выход; если тянуть их к 0, функция не становится глаже или проще.
+    - **Масштабы и bias у LayerNorm / RMSNorm / BatchNorm.** Decay масштаба просто тянет масштаб выхода слоя к 0, и следующим слоям приходится с этим бороться.
+    - Часто **позиционные embedding, CLS- и register-токены**; со словарными embedding в разных кодовых базах по-разному.
+
+    Простое правило — «decay для тензоров с 2 и более измерениями». Так делает `configure_optimizers` в nanoGPT («all weight tensors in matmuls + embeddings decay, all biases and layernorms don't»). `param_groups_weight_decay` в timm исключает `ndim <= 1`, имена, оканчивающиеся на `.bias`, и имена из `no_weight_decay()` модели (у ViT: `pos_embed`, `cls_token`, `reg_token`, `dist_token`).
+
+    **Что делает decay перед нормализацией.** Если за линейным слоем идёт BatchNorm или LayerNorm, умножение его весов $w \to c\,w$ не меняет выход. Поэтому:
+
+    - Штраф L2 **не** регуляризует функцию: сеть может уменьшить $w$ бесплатно.
+    - Градиент по $w$ масштабируется как $1/\lVert w\rVert$, и изменение **направления** за шаг примерно равно $\eta / \lVert w\rVert^2$. Это и есть эффективный learning rate.
+    - Weight decay держит $\lVert w\rVert$ маленькой и потому сохраняет эффективный learning rate **выше**. Без decay $\lVert w\rVert$ за обучение растёт, и эффективный learning rate медленно падает к 0.
+
+    Это анализ van Laarhoven («L2 Regularization versus Batch and Weight Normalization», 2017). Практический вывод: в сетях с нормализацией weight decay в основном меняет динамику обучения, поэтому $\lambda$ настраивают вместе с learning rate, а не отдельно.
+reg-wd-exclude.follow_ups:
+  en: ["Would you decay the token embedding matrix of an LLM? What are the arguments each way?", "Why does the best weight decay often shrink when you train longer?"]
+  ru: ["Стали бы вы применять decay к матрице token embedding в LLM? Какие доводы за и против?", "Почему лучший weight decay часто уменьшается при более длинном обучении?"]
+
+reg-llm-dropout.q: { en: "Many LLM pretraining runs use no dropout, yet BERT used 0.1 and fine-tuning recipes often add it back. Why? What do you use instead in pretraining?", ru: "Во многих прогонах претрейна LLM dropout нет, хотя у BERT был 0.1, а рецепты fine-tuning часто возвращают его. Почему? Что используют вместо него в претрейне?" }
+reg-llm-dropout.key_points:
+  en:
+    - "Single-epoch (or few-epoch) pretraining: each token seen about once, little to memorise"
+    - "Dropout then mainly slows learning; compute is better spent on more tokens"
+    - "Evidence: PaLM trained without dropout (0.1 for fine-tuning), one epoch; nanoGPT dropout 0.0 for pretraining"
+    - "BERT: about 40 epochs over 3.3B words, so repetition, so dropout 0.1"
+    - "Pretraining regularisers: deduplication, data quality and mix, a repetition budget, weight decay"
+    - "Fine-tuning: small data, several epochs → dropout on head, lora_dropout, low LR, few epochs, early stopping"
+  ru:
+    - "Претрейн в одну (или несколько) эпох: каждый токен виден примерно раз, запоминать почти нечего"
+    - "Dropout тогда в основном замедляет обучение; вычисления лучше потратить на новые токены"
+    - "Доказательства: PaLM без dropout (0.1 для fine-tuning), одна эпоха; nanoGPT dropout 0.0 для претрейна"
+    - "BERT: около 40 эпох по 3.3B слов, то есть повторы, поэтому dropout 0.1"
+    - "Регуляризаторы претрейна: дедупликация, качество и состав данных, бюджет повторов, weight decay"
+    - "Fine-tuning: мало данных, несколько эпох → dropout на голове, lora_dropout, маленький LR, мало эпох, ранняя остановка"
+reg-llm-dropout.answer:
+  en: |
+    **The data regime decides.** Overfitting needs repetition. Modern LLM pretraining often sees each token about once:
+
+    - PaLM: "trained without dropout, although dropout of 0.1 is used for finetuning in most cases", and exactly one epoch over 780B tokens.
+    - nanoGPT's config: `dropout = 0.0 # for pretraining 0 is good, for finetuning try 0.1+`.
+    - Released configs such as Qwen2.5-7B have `attention_dropout: 0.0`.
+
+    With no repetition, train and validation loss move together; there is no gap for dropout to close. Dropout would only add noise and slow learning, and compute spent on it is better spent on more tokens.
+
+    **BERT is the contrast.** It trained for about 40 epochs over a 3.3B-word corpus, so each sentence was seen many times, and it used dropout 0.1 on all layers.
+
+    **What regularises pretraining instead:**
+    - **Deduplication.** Lee et al. (2022) found heavy duplication in standard corpora; deduplicated training emitted memorised text about 10× less often and reached the same or better accuracy in fewer steps.
+    - **Data quality and mix.**
+    - **A repetition budget.** Muennighoff et al. (2023): up to about 4 epochs of repeated data changed loss negligibly versus unique data; beyond that, returns fell fast.
+    - **Weight decay** (often 0.1 in AdamW recipes such as GPT-3 and Llama 2), partly for optimisation reasons.
+
+    **Fine-tuning brings repetition back:** thousands of examples for several epochs. Then dropout (on the head, or `lora_dropout` around 0.05–0.1), a low learning rate, few epochs, early stopping on a broad validation set, and parameter-efficient methods all help.
+  ru: |
+    **Решает режим данных.** Для переобучения нужны повторы. Современный претрейн LLM часто видит каждый токен примерно один раз:
+
+    - PaLM: «trained without dropout, although dropout of 0.1 is used for finetuning in most cases» и ровно одна эпоха по 780B токенов.
+    - Конфиг nanoGPT: `dropout = 0.0 # for pretraining 0 is good, for finetuning try 0.1+`.
+    - В опубликованных конфигах, например у Qwen2.5-7B, `attention_dropout: 0.0`.
+
+    Без повторов training и validation loss идут вместе; разрыва, который закрывал бы dropout, нет. Dropout лишь добавил бы шум и замедлил обучение, а вычисления на него лучше потратить на новые токены.
+
+    **BERT — для контраста.** Его обучали около 40 эпох по корпусу из 3.3B слов, каждое предложение встречалось много раз, и dropout 0.1 стоял на всех слоях.
+
+    **Что регуляризует претрейн вместо этого:**
+    - **Дедупликация.** Lee et al. (2022) нашли много дублей в стандартных корпусах; обучение на очищенных данных примерно в 10 раз реже выдавало запомненный текст и достигало такой же или лучшей точности за меньшее число шагов.
+    - **Качество и состав данных.**
+    - **Бюджет повторов.** Muennighoff et al. (2023): до примерно 4 эпох повторённых данных loss менялся пренебрежимо мало по сравнению с уникальными данными; дальше отдача быстро падала.
+    - **Weight decay** (часто 0.1 в рецептах AdamW, например у GPT-3 и Llama 2), отчасти ради оптимизации.
+
+    **Fine-tuning возвращает повторы:** тысячи примеров на несколько эпох. Тогда помогают dropout (на голове или `lora_dropout` около 0.05–0.1), маленький learning rate, мало эпох, ранняя остановка по широкому validation и методы, экономные по параметрам.
+reg-llm-dropout.follow_ups:
+  en: ["You must train a 1B model for 10 epochs on a small domain corpus. What changes in your regularisation?", "How would you detect memorisation in an LLM?"]
+  ru: ["Нужно обучить модель на 1B параметров 10 эпох на маленьком доменном корпусе. Что меняется в регуляризации?", "Как бы вы обнаружили запоминание в LLM?"]
+
+reg-no-help.q: { en: "Validation accuracy is 15 points below training accuracy. A colleague added dropout 0.3, weight decay 0.1 and stronger augmentation. Training accuracy fell a lot, validation did not improve. Walk me through your diagnosis.", ru: "Accuracy на validation на 15 пунктов ниже, чем на обучении. Коллега добавил dropout 0.3, weight decay 0.1 и аугментации посильнее. Accuracy на обучении сильно упала, а validation не улучшился. Расскажите, как вы будете искать причину." }
+reg-no-help.key_points:
+  en:
+    - "Regularisation closed the gap by hurting training, not by helping validation: the gap may not be variance"
+    - "Check distribution shift: a validation split from the training distribution; if that one is fine, it is shift"
+    - "Check label noise and leakage/duplicates; check train vs val preprocessing differences"
+    - "Measure train accuracy in eval mode, without augmentation"
+    - "Check train/eval mode bugs and regularisers that clash (dropout before BN, decay on norm gains)"
+    - "Learning curve: does more data help? Back off the regularisation one knob at a time"
+  ru:
+    - "Регуляризация закрыла разрыв, ухудшив обучение, а не улучшив validation: возможно, разрыв — не variance"
+    - "Проверить сдвиг распределения: validation из обучающего распределения; если там хорошо — это сдвиг"
+    - "Проверить шум в метках и утечку/дубли; различия предобработки train и val"
+    - "Считать accuracy на обучении в режиме eval, без аугментаций"
+    - "Проверить баги режимов train/eval и конфликтующие регуляризаторы (dropout перед BN, decay на масштабах нормализации)"
+    - "Кривая обучения: помогают ли данные? Откатывать регуляризацию по одной ручке"
+reg-no-help.answer:
+  en: |
+    The pattern says a lot: training got worse, validation did not get better. Regularisation lowers *variance*. If validation did not move, the gap is probably not mostly variance.
+
+    **1. Measure it right.** Compute training accuracy in eval mode, without dropout and augmentation, on a fixed subset. The "15-point gap" may partly be a measurement artefact, and the new training number is certainly inflated by the noise.
+
+    **2. Is it distribution shift?** Split a validation set off the *training* distribution (same source, same time range). If the model does well there, the 15 points are a train–production difference: new cameras, new users, a later month. Regularisation cannot fix that; you need data from the target distribution, augmentation toward the shift, or reweighting.
+
+    **3. Is it the labels?** Label noise caps validation accuracy. Look at the validation errors by hand: if many "errors" are wrong labels, fix labels. Also check for leakage the other way: different preprocessing in training and validation (resize, normalisation constants, tokeniser version).
+
+    **4. Are the regularisers fighting?** Dropout before BatchNorm (variance shift), weight decay on norm gains, very strong augmentation that changes labels, or dropout left on during validation.
+
+    **5. Then tune properly.** Remove the three changes, add them back one at a time, and tune each on validation (log scale for weight decay, together with LR). Plot a learning curve on 25/50/100% of data: if validation still rises with data, collect data.
+  ru: |
+    Картина многое говорит: обучение стало хуже, validation не стал лучше. Регуляризация уменьшает *variance*. Если validation не сдвинулся, разрыв, вероятно, в основном не из-за variance.
+
+    **1. Правильно измерить.** Считайте accuracy на обучении в режиме eval, без dropout и аугментаций, на фиксированном подмножестве. «Разрыв в 15 пунктов» может частично быть артефактом измерения, а новое число на обучении точно занижено шумом.
+
+    **2. Это сдвиг распределения?** Отделите validation из *обучающего* распределения (тот же источник, тот же период). Если там модель хороша, 15 пунктов — это разница между обучением и продакшеном: новые камеры, новые пользователи, более поздний месяц. Регуляризация это не исправит; нужны данные из целевого распределения, аугментации в сторону сдвига или перевзвешивание.
+
+    **3. Это метки?** Шум в метках ограничивает accuracy на validation. Посмотрите ошибки на validation руками: если многие «ошибки» — неверные метки, чините метки. Проверьте и обратную утечку: разная предобработка на обучении и validation (resize, константы нормализации, версия токенизатора).
+
+    **4. Регуляризаторы мешают друг другу?** Dropout перед BatchNorm (variance shift), weight decay на масштабах нормализации, очень сильные аугментации, меняющие метки, или dropout, оставленный включённым на валидации.
+
+    **5. Потом настроить как следует.** Уберите все три изменения, возвращайте по одному и настраивайте каждое по validation (weight decay — по логарифмической шкале, вместе с LR). Постройте кривую обучения на 25/50/100% данных: если validation всё ещё растёт с данными, собирайте данные.
+reg-no-help.follow_ups:
+  en: ["How would you build a validation split that detects temporal shift?", "What would convince you that the remaining gap is label noise?"]
+  ru: ["Как бы вы собрали validation, который ловит сдвиг во времени?", "Что убедило бы вас, что оставшийся разрыв — шум в метках?"]
+
+reg-double-descent.q: { en: "What is double descent? Where is the peak, why is it there, and what does regularisation do to it?", ru: "Что такое double descent? Где пик, почему он там и что с ним делает регуляризация?" }
+reg-double-descent.key_points:
+  en:
+    - "Test error vs model size: falls, peaks near the interpolation threshold (model just fits all training points), falls again"
+    - "Below: classic U; above: many perfect fits, the method picks a smooth (e.g. minimum-norm) one"
+    - "At the threshold: about one interpolating solution, which needs huge weights and fits the noise"
+    - "Belkin et al. 2019 (random features, p = n); Nakkiran et al. 2019 for deep nets: model-, epoch- and sample-wise"
+    - "Strongest with label noise; near the peak more data can hurt"
+    - "Tuned ℓ2 regularisation can remove the peak (proved for some linear settings, Nakkiran et al. 2021)"
+  ru:
+    - "Ошибка на тесте от размера модели: падает, пик около порога интерполяции (модель ровно проходит через все точки), снова падает"
+    - "Ниже: классическая U; выше: много идеальных решений, метод выбирает гладкое (например, с минимальной нормой)"
+    - "На пороге: примерно одно интерполирующее решение, которому нужны огромные веса и которое подгоняет шум"
+    - "Belkin et al. 2019 (случайные признаки, p = n); Nakkiran et al. 2019 для глубоких сетей: по размеру, по эпохам, по числу примеров"
+    - "Сильнее всего при шуме в метках; рядом с пиком больше данных может навредить"
+    - "Настроенная ℓ2-регуляризация может убрать пик (доказано для некоторых линейных постановок, Nakkiran et al. 2021)"
+reg-double-descent.answer:
+  en: |
+    Plot test error against model size. Classical theory predicts a U. In many over-parameterised models you instead see: the error falls, rises to a **peak**, then falls again, often below the first minimum.
+
+    **Where the peak is:** near the **interpolation threshold**, the size at which the model can just fit every training point (for random-feature regression: number of features $p \approx$ number of samples $n$).
+
+    **Why there:**
+    - Below the threshold the model cannot fit everything, so it averages over the noise. Classic bias–variance applies.
+    - At the threshold there is roughly one way to pass through all noisy points, and it needs very large weights. The fit wiggles wildly between points.
+    - Above it, there are many perfect fits. The training method chooses a smooth one: the minimum-norm solution for least squares, and implicit biases of SGD in networks. As the model grows, that smoothest fit gets smoother, so test error falls again.
+
+    **Evidence.** Belkin et al. (PNAS 2019) named and showed the curve for random features, two-layer networks and trees. Nakkiran et al. ("Deep Double Descent", 2019) showed it for ResNets, CNNs and transformers, in three forms: model-wise, **epoch-wise** (over training time) and **sample-wise** (more data shifts the peak; near it more data can hurt). Effects were strongest with label noise.
+
+    **Regularisation.** A well-tuned ℓ2 penalty flattens the peak. Nakkiran et al. ("Optimal Regularization Can Mitigate Double Descent", 2021) prove that optimally tuned ridge gives monotone test error for some linear settings with isotropic data, and show it empirically for random features and networks. On the page's toy, test error at $p = n$ falls from about 9.5 (min-norm) to about 0.12 (ridge with λ chosen on validation).
+
+    **Practical message:** "the model is too big" is not automatically the cause of overfitting; being *near* the threshold without regularisation can be worse than being far above it.
+  ru: |
+    Постройте ошибку на тесте против размера модели. Классическая теория обещает U. Во многих перепараметризованных моделях вместо этого видно: ошибка падает, растёт до **пика**, потом снова падает, часто ниже первого минимума.
+
+    **Где пик:** около **порога интерполяции** — размера, при котором модель ровно может пройти через все обучающие точки (для регрессии на случайных признаках: число признаков $p \approx$ числу примеров $n$).
+
+    **Почему там:**
+    - Ниже порога модель не может подогнать всё и поэтому усредняет шум. Работает классический bias–variance.
+    - На пороге способ пройти через все зашумлённые точки примерно один, и ему нужны очень большие веса. Решение бешено колеблется между точками.
+    - Выше порога идеальных решений много. Метод обучения выбирает гладкое: решение с минимальной нормой в методе наименьших квадратов и неявные предпочтения SGD в сетях. С ростом модели самое гладкое решение становится ещё глаже, и ошибка снова падает.
+
+    **Доказательства.** Belkin et al. (PNAS 2019) дали кривой имя и показали её для случайных признаков, двухслойных сетей и деревьев. Nakkiran et al. («Deep Double Descent», 2019) показали её для ResNet, CNN и трансформеров в трёх формах: по размеру модели, **по эпохам** (по ходу обучения) и **по числу примеров** (больше данных сдвигает пик; рядом с ним больше данных может навредить). Сильнее всего эффекты проявлялись при шуме в метках.
+
+    **Регуляризация.** Хорошо настроенный ℓ2-штраф сглаживает пик. Nakkiran et al. («Optimal Regularization Can Mitigate Double Descent», 2021) доказывают, что оптимально настроенный ridge даёт монотонную ошибку на тесте для некоторых линейных постановок с изотропными данными, и показывают это эмпирически для случайных признаков и сетей. В игрушке на странице ошибка на тесте при $p = n$ падает примерно с 9.5 (min-norm) до примерно 0.12 (ridge с λ, выбранным по validation).
+
+    **Практический вывод:** «модель слишком большая» — не автоматически причина переобучения; оказаться *около* порога без регуляризации может быть хуже, чем намного выше него.
+reg-double-descent.follow_ups:
+  en: ["What is grokking, and how is it related to weight decay?", "Why does label noise make the peak stronger?"]
+  ru: ["Что такое grokking и как он связан с weight decay?", "Почему шум в метках усиливает пик?"]
+
+reg-wd-numbers.q: { en: "AdamW in PyTorch, constant LR 1e-3, weight decay 0.05, 50,000 steps. What fraction of its value does a weight with zero loss gradient keep? What if you double the LR without touching weight decay? And with a cosine schedule from 1e-3 to 0?", ru: "AdamW в PyTorch, постоянный LR 1e-3, weight decay 0.05, 50 000 шагов. Какую долю своего значения сохранит вес с нулевым градиентом лосса? А если удвоить LR, не трогая weight decay? А при косинусном расписании от 1e-3 до 0?" }
+reg-wd-numbers.key_points:
+  en:
+    - "Per-step factor in PyTorch AdamW: 1 − ηλ = 1 − 5·10⁻⁵"
+    - "(1 − 5·10⁻⁵)^50000 ≈ e^(−2.5) ≈ 0.082"
+    - "Double LR: ηλ = 10⁻⁴ → e^(−5) ≈ 0.0067; the decay strength doubled too"
+    - "Cosine to 0: average LR is half the peak → e^(−1.25) ≈ 0.29"
+    - "So weight decay and LR must be tuned together; compare total shrinkage, not the bare λ"
+  ru:
+    - "Множитель за шаг в AdamW из PyTorch: 1 − ηλ = 1 − 5·10⁻⁵"
+    - "(1 − 5·10⁻⁵)^50000 ≈ e^(−2.5) ≈ 0.082"
+    - "Удвоенный LR: ηλ = 10⁻⁴ → e^(−5) ≈ 0.0067; сила decay тоже удвоилась"
+    - "Косинус до 0: средний LR — половина пикового → e^(−1.25) ≈ 0.29"
+    - "Значит, weight decay и LR настраивают вместе; сравнивают суммарное уменьшение, а не голое λ"
+reg-wd-numbers.answer:
+  en: |
+    PyTorch's AdamW multiplies each decayed weight by $(1 - \eta\lambda)$ every step, on top of the Adam update. With a zero loss gradient only the decay acts.
+
+    **Constant LR.** $\eta\lambda = 10^{-3} \cdot 0.05 = 5 \cdot 10^{-5}$.
+
+    $$
+    (1 - 5\cdot10^{-5})^{50\,000} \approx e^{-5\cdot10^{-5} \cdot 50\,000} = e^{-2.5} \approx 0.082
+    $$
+
+    The weight keeps about 8% of its value.
+
+    **Double the LR.** $\eta\lambda = 10^{-4}$, so $e^{-5} \approx 0.0067$: under 1%. Doubling the LR also doubled the effective decay, even though "weight decay = 0.05" did not change. That is why the two are tuned together.
+
+    **Cosine from $10^{-3}$ to 0.** The shrinkage depends on $\lambda \sum_t \eta_t$. The average of a cosine decay from the peak to 0 is half the peak, so the exponent halves: $e^{-1.25} \approx 0.29$.
+
+    **Takeaways.**
+    - Report the per-step shrinkage $\eta\lambda$ (or its total over the run), not the bare $\lambda$.
+    - Weights that the loss needs are pushed back by their gradients, so they settle at a balance between the two forces; unused weights fade.
+    - Libraries that do not multiply by the LR (or papers that define $\lambda$ differently) give the same "0.05" a very different meaning.
+  ru: |
+    AdamW в PyTorch на каждом шаге умножает каждый вес с decay на $(1 - \eta\lambda)$ поверх шага Adam. При нулевом градиенте лосса действует только decay.
+
+    **Постоянный LR.** $\eta\lambda = 10^{-3} \cdot 0.05 = 5 \cdot 10^{-5}$.
+
+    $$
+    (1 - 5\cdot10^{-5})^{50\,000} \approx e^{-5\cdot10^{-5} \cdot 50\,000} = e^{-2.5} \approx 0.082
+    $$
+
+    Вес сохранит около 8% своего значения.
+
+    **Удвоенный LR.** $\eta\lambda = 10^{-4}$, значит, $e^{-5} \approx 0.0067$ — меньше 1%. Удвоение LR удвоило и эффективный decay, хотя «weight decay = 0.05» не менялся. Поэтому их и настраивают вместе.
+
+    **Косинус от $10^{-3}$ до 0.** Уменьшение зависит от $\lambda \sum_t \eta_t$. Среднее косинусного спада от пика до 0 — половина пика, поэтому показатель степени уменьшается вдвое: $e^{-1.25} \approx 0.29$.
+
+    **Выводы.**
+    - Сообщайте уменьшение за шаг $\eta\lambda$ (или суммарное за прогон), а не голое $\lambda$.
+    - Нужные лоссу веса градиенты толкают обратно, и они устанавливаются в балансе двух сил; ненужные веса исчезают.
+    - Библиотеки, которые не умножают на LR (или статьи, где $\lambda$ определена иначе), придают тому же «0.05» совсем другой смысл.
+reg-wd-numbers.follow_ups:
+  en: ["Same setting with Adam and L2 (weight_decay=0.05) instead of AdamW: roughly how much does a zero-gradient weight move per step?", "How would you keep the decay strength fixed while sweeping the learning rate?"]
+  ru: ["Та же постановка, но Adam с L2 (weight_decay=0.05) вместо AdamW: примерно на сколько за шаг сдвинется вес с нулевым градиентом?", "Как держать силу decay постоянной, перебирая learning rate?"]
+
+# ---------------- Lead ----------------
+reg-labels-vs-tuning.q: { en: "Your image classifier has 10,000 labels and 8% validation error. You have a budget for either 10,000 more labels or about one engineer-week of regularisation and tuning work. How do you decide?", ru: "У вашего классификатора картинок 10 000 меток и ошибка 8% на validation. Бюджета хватает либо на 10 000 новых меток, либо примерно на неделю работы инженера над регуляризацией и настройкой. Как вы решаете?" }
+reg-labels-vs-tuning.key_points:
+  en:
+    - "Measure first: learning curve on 25/50/100% of the data, same recipe"
+    - "Steep curve → labels; flat with a big train–val gap → regularise first; flat with a small gap → fix labels/model"
+    - "Compare cost per expected point of error, with stated assumptions"
+    - "Labels keep value across future models; tuning results often do not transfer"
+    - "Targeted labelling of failing slices beats random labelling"
+    - "Check label noise and distribution shift before buying more of the same data"
+  ru:
+    - "Сначала измерить: кривая обучения на 25/50/100% данных с тем же рецептом"
+    - "Крутая кривая → метки; плоская с большим разрывом train–val → сначала регуляризация; плоская с маленьким разрывом → чинить метки/модель"
+    - "Сравнить стоимость за ожидаемый пункт ошибки с явными допущениями"
+    - "Метки сохраняют ценность для будущих моделей; результаты настройки часто не переносятся"
+    - "Прицельная разметка проблемных срезов лучше случайной"
+    - "Проверить шум в метках и сдвиг распределения, прежде чем покупать ещё таких же данных"
+reg-labels-vs-tuning.answer:
+  en: |
+    I would decide with a measurement, not a preference.
+
+    **1. Learning curve.** Train the current recipe on 25%, 50% and 100% of the labels and plot validation error against data size on a log axis. Also note the train–validation gap.
+
+    - **Still falling steeply** (e.g. 12% → 9.5% → 8%): more labels will help. Extrapolate cautiously: maybe about 7% at 20,000.
+    - **Flat with a large gap:** variance; regularisation and augmentation are cheap to try first, and may be enough.
+    - **Flat with a small gap:** bias, label noise or a hard task. Neither more of the same labels nor regularisation helps much; fix labels, features or the model.
+
+    **2. Cost per point, with assumptions stated.** For example (assumed numbers): 10,000 labels at \$0.30 plus 10% QA ≈ \$3,300 for about −1 point; an engineer-week plus GPU time ≈ \$4,400 for perhaps −0.3 to −0.5 point if the recipe is already reasonable. At those assumptions labels win. If the curve were flat, the same money would buy almost nothing.
+
+    **3. Other factors.**
+    - Labels keep their value for the next model; tuning results often do not transfer.
+    - **Targeted** labels (slices where the model fails, rare classes) usually beat random ones.
+    - Calendar time: labelling takes weeks; tuning can start today.
+    - Before buying more of the same data, check label noise in the current set and whether validation matches production.
+
+    **Often the answer is both, in order:** a cheap regularisation pass (a few days) while the first labelling batch is in progress, then re-measure the curve.
+  ru: |
+    Я бы решал измерением, а не предпочтением.
+
+    **1. Кривая обучения.** Обучите текущий рецепт на 25%, 50% и 100% меток и постройте ошибку на validation против объёма данных по логарифмической оси. Отметьте и разрыв train–validation.
+
+    - **Всё ещё круто падает** (например, 12% → 9.5% → 8%): новые метки помогут. Осторожная экстраполяция: возможно, около 7% на 20 000.
+    - **Плоская с большим разрывом:** variance; регуляризацию и аугментации дешевле попробовать сначала, и их может хватить.
+    - **Плоская с маленьким разрывом:** bias, шум в метках или трудная задача. Ни новые такие же метки, ни регуляризация сильно не помогут; чините метки, признаки или модель.
+
+    **2. Стоимость за пункт с явными допущениями.** Например (числа — допущения): 10 000 меток по \$0.30 плюс 10% на проверку ≈ \$3 300 примерно за −1 пункт; неделя инженера плюс GPU ≈ \$4 400 за, возможно, −0.3…−0.5 пункта, если рецепт уже разумный. При таких допущениях выигрывают метки. Если бы кривая была плоской, те же деньги не дали бы почти ничего.
+
+    **3. Другие факторы.**
+    - Метки сохраняют ценность для следующей модели; результаты настройки часто не переносятся.
+    - **Прицельная** разметка (срезы, где модель ошибается, редкие классы) обычно лучше случайной.
+    - Календарное время: разметка занимает недели; настройку можно начать сегодня.
+    - Прежде чем покупать ещё таких же данных, проверьте шум в текущих метках и соответствует ли validation продакшену.
+
+    **Часто ответ — и то и другое по очереди:** дешёвый проход по регуляризации (несколько дней), пока идёт первая партия разметки, а потом снова измерить кривую.
+reg-labels-vs-tuning.follow_ups:
+  en: ["How many points do you need on the learning curve before you trust the extrapolation?", "How would you choose which 10,000 images to label?"]
+  ru: ["Сколько точек на кривой обучения нужно, чтобы доверять экстраполяции?", "Как бы вы выбирали, какие 10 000 картинок размечать?"]
+
+reg-small-data.q: { en: "Design the regularisation plan for fine-tuning a pretrained vision transformer on 3,000 labelled images across 20 classes. What do you set, what do you tune, and how do you validate?", ru: "Спроектируйте план регуляризации для fine-tuning предобученного vision transformer на 3 000 размеченных картинок в 20 классах. Что вы зададите, что будете настраивать и как проверять?" }
+reg-small-data.key_points:
+  en:
+    - "Stay close to the pretrained weights: low LR, short schedule, possibly freeze early blocks or use LoRA/linear probe first"
+    - "Label-preserving augmentation (RandAugment-style), mixup/CutMix at moderate strength, label smoothing 0.1"
+    - "Weight decay only on matrices, drop-path small; tune LR and weight decay jointly on a log scale"
+    - "Stratified validation (or k-fold) because 3,000 is small; several seeds; early stopping on the target metric"
+    - "Baselines: linear probe, then full fine-tune; compare on the same splits"
+    - "Look at errors: label noise and class imbalance often matter more than another regulariser"
+  ru:
+    - "Оставаться близко к предобученным весам: маленький LR, короткое расписание, возможно, заморозить ранние блоки или сначала LoRA/linear probe"
+    - "Аугментации, сохраняющие метку (в стиле RandAugment), mixup/CutMix умеренной силы, label smoothing 0.1"
+    - "Weight decay только на матрицах, небольшой drop-path; LR и weight decay настраивать вместе по логарифмической шкале"
+    - "Стратифицированный validation (или k-fold), потому что 3 000 — мало; несколько seed; ранняя остановка по целевой метрике"
+    - "Базовые варианты: linear probe, потом полный fine-tuning; сравнение на одних и тех же разбиениях"
+    - "Смотреть на ошибки: шум в метках и дисбаланс классов часто важнее ещё одного регуляризатора"
+reg-small-data.answer:
+  en: |
+    With 150 images per class the main risk is overfitting, and the strongest regulariser is the pretrained model itself. The plan is to stay close to it and add cheap noise.
+
+    **Baselines first.**
+    1. **Linear probe:** freeze the backbone, train only the classifier head. Cheap, hard to overfit, a floor for everything else.
+    2. **Full fine-tune** (or LoRA) with a low learning rate and a short schedule. If it does not beat the probe on validation, the extra freedom is overfitting.
+
+    **Fixed choices.**
+    - AdamW with weight decay only on matrices (biases, norm parameters, position embedding and class token excluded).
+    - Label-preserving augmentation: random resized crop and flip if the classes allow it, a RandAugment-style policy at moderate strength.
+    - Label smoothing 0.1; mixup / CutMix at moderate strength; small drop-path (around 0.1).
+    - Warm-up, then cosine decay; early stopping on the validation metric, keeping the best checkpoint.
+
+    **Tuned (in this order).** Learning rate and weight decay jointly on a log grid; number of epochs (through early stopping); augmentation strength; freeze depth or LoRA rank if full fine-tuning overfits.
+
+    **Validation.** 3,000 images give a noisy validation number. Use a stratified split (or 5-fold cross-validation for the final choice), run 2–3 seeds per candidate, and report the spread. Keep a test set untouched.
+
+    **Look at the data.** Check the confusion matrix and the worst errors: with 20 classes and little data, label noise, near-duplicate classes and imbalance often cost more than any regulariser. Fixing 100 wrong labels can be worth more than a week of tuning.
+  ru: |
+    При 150 картинках на класс главный риск — переобучение, а самый сильный регуляризатор — сама предобученная модель. План: держаться к ней близко и добавить дешёвый шум.
+
+    **Сначала базовые варианты.**
+    1. **Linear probe:** заморозить backbone, обучать только классификационную голову. Дёшево, трудно переобучить, нижняя планка для всего остального.
+    2. **Полный fine-tuning** (или LoRA) с маленьким learning rate и коротким расписанием. Если он не обгоняет probe на validation, лишняя свобода уходит в переобучение.
+
+    **Фиксированные решения.**
+    - AdamW с weight decay только на матрицах (bias, параметры нормализаций, позиционный embedding и class token исключены).
+    - Аугментации, сохраняющие метку: random resized crop и отражение, если классы позволяют, политика в стиле RandAugment умеренной силы.
+    - Label smoothing 0.1; mixup / CutMix умеренной силы; небольшой drop-path (около 0.1).
+    - Warm-up, потом косинусный спад; ранняя остановка по метрике на validation с сохранением лучшего checkpoint.
+
+    **Настраиваемое (в таком порядке).** Learning rate и weight decay вместе по логарифмической сетке; число эпох (через раннюю остановку); сила аугментаций; глубина заморозки или ранг LoRA, если полный fine-tuning переобучается.
+
+    **Проверка.** 3 000 картинок дают шумное число на validation. Используйте стратифицированное разбиение (или 5-fold кросс-валидацию для финального выбора), прогоняйте 2–3 seed на кандидата и сообщайте разброс. Тест держите нетронутым.
+
+    **Смотрите на данные.** Проверьте матрицу ошибок и худшие ошибки: при 20 классах и малом объёме данных шум в метках, почти одинаковые классы и дисбаланс часто стоят дороже любого регуляризатора. Исправить 100 неверных меток может быть полезнее недели настройки.
+reg-small-data.follow_ups:
+  en: ["The fine-tuned model is 2 points better than the linear probe on validation but worse on a new batch of images from production. What now?", "When would you choose LoRA over full fine-tuning here?"]
+  ru: ["Модель после fine-tuning на 2 пункта лучше linear probe на validation, но хуже на новой партии картинок из продакшена. Что дальше?", "Когда здесь вы бы выбрали LoRA вместо полного fine-tuning?"]
+
+reg-shift.q: { en: "A heavily regularised model shows a small train–validation gap and good validation accuracy, but its accuracy drops sharply two months after launch. The team proposes even more regularisation. What do you say, and what do you set up?", ru: "У сильно регуляризованной модели маленький разрыв train–validation и хорошая accuracy на validation, но через два месяца после запуска accuracy резко падает. Команда предлагает ещё больше регуляризации. Что вы ответите и что настроите?" }
+reg-shift.key_points:
+  en:
+    - "A small train–val gap means the model generalises within the training distribution; the drop after launch suggests distribution shift"
+    - "Regularisation reduces variance; it does not teach the model about new inputs"
+    - "Confirm: compare input statistics and prediction distributions now vs training; label a fresh sample"
+    - "Fix: data from the new distribution, time-based validation splits, retraining plan"
+    - "Monitor: input drift, confidence distribution, per-class prediction rates, a stream of fresh labels"
+    - "Augment toward a known shift, but measure on real shifted data"
+  ru:
+    - "Маленький разрыв train–val значит, что модель обобщает внутри обучающего распределения; падение после запуска указывает на сдвиг распределения"
+    - "Регуляризация уменьшает variance; она не учит модель новым входам"
+    - "Подтвердить: сравнить статистики входа и распределение предсказаний сейчас и при обучении; разметить свежую выборку"
+    - "Решение: данные из нового распределения, разбиения validation по времени, план переобучения"
+    - "Мониторинг: дрейф входа, распределение уверенности, доля предсказаний по классам, поток свежей разметки"
+    - "Аугментировать в сторону известного сдвига, но измерять на настоящих сдвинутых данных"
+reg-shift.answer:
+  en: |
+    **More regularisation is the wrong tool.** A small train–validation gap means the model generalises well *within the distribution it was trained on*. A sharp drop months after launch, with no change to the model, points to **distribution shift**: the inputs (or the meaning of the labels) changed. Regularisation reduces variance; it cannot teach the model about inputs it has never seen. Extra regularisation may even lower accuracy on the old data without helping on the new.
+
+    **Confirm the diagnosis.**
+    - Compare input statistics from the last weeks with the training data: for images brightness, resolution, source device; for text length, language, unknown-token share; for tabular data the feature distributions.
+    - Compare the model's outputs: confidence distribution, share of predictions per class.
+    - Label a fresh sample of production traffic (a few hundred items) and measure accuracy directly, sliced by source and time.
+
+    **Fix.**
+    - Add data from the new distribution to training; retrain with the same recipe, retuned on a validation set that reflects the new data.
+    - Change validation to a **time-based** split (train on older data, validate on newer), so future evaluations see shift before launch.
+    - If the form of the shift is known (a new camera, compression, lighting), augment toward it, but measure on real shifted data.
+
+    **Set up for next time.**
+    - Monitoring of input drift and output distributions with alert thresholds.
+    - A small, continuous labelling stream on production samples, so accuracy is measured, not guessed.
+    - A retraining cadence or trigger, and an owner for the decision.
+  ru: |
+    **Ещё больше регуляризации — не тот инструмент.** Маленький разрыв train–validation значит, что модель хорошо обобщает *внутри распределения, на котором её обучали*. Резкое падение через месяцы после запуска без изменений в модели указывает на **сдвиг распределения**: изменились входы (или смысл меток). Регуляризация уменьшает variance; она не может научить модель входам, которых та не видела. Дополнительная регуляризация может даже снизить accuracy на старых данных, не помогая на новых.
+
+    **Подтвердить диагноз.**
+    - Сравните статистики входа за последние недели с обучающими данными: для картинок — яркость, разрешение, устройство-источник; для текста — длина, язык, доля незнакомых токенов; для табличных данных — распределения признаков.
+    - Сравните выходы модели: распределение уверенности, долю предсказаний по классам.
+    - Разметьте свежую выборку продакшен-трафика (несколько сотен примеров) и измерьте accuracy напрямую, с разбивкой по источнику и времени.
+
+    **Решение.**
+    - Добавьте в обучение данные из нового распределения; переобучите модель с тем же рецептом, заново настроенным на validation, который отражает новые данные.
+    - Перейдите на разбиение validation **по времени** (обучение на старых данных, проверка на новых), чтобы будущие оценки видели сдвиг до запуска.
+    - Если форма сдвига известна (новая камера, сжатие, освещение), аугментируйте в её сторону, но измеряйте на настоящих сдвинутых данных.
+
+    **Подготовка на будущее.**
+    - Мониторинг дрейфа входа и распределения выходов с порогами для тревоги.
+    - Небольшой постоянный поток разметки продакшен-примеров, чтобы accuracy измерялась, а не угадывалась.
+    - Расписание или триггер переобучения и ответственный за это решение.
+reg-shift.follow_ups:
+  en: ["How would you tell a change in the inputs from a change in what the labels mean?", "How do you choose alert thresholds for input drift without drowning in false alarms?"]
+  ru: ["Как отличить изменение входов от изменения смысла меток?", "Как выбрать пороги тревоги для дрейфа входа, чтобы не утонуть в ложных срабатываниях?"]
