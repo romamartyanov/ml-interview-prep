@@ -84,6 +84,8 @@ export const VIZ = [
   "SplitSchemes",
   "RagPipelineLab",
   "RagCostCalc",
+  "ServingLab",
+  "RolloutSim",
 ] as const;
 
 export type Block =
