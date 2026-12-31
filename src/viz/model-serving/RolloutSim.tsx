@@ -345,7 +345,9 @@ function Table({ t, lanes, focus, name, when, clicks }: {
   const cols = narrow ? "repeat(5, minmax(0, 1fr))" : "minmax(0, 1.3fr) repeat(5, minmax(0, 1fr))";
   const row = (head: boolean) => ({
     display: "grid", gridTemplateColumns: cols, gap: narrow ? "2px 6px" : 8, alignItems: "baseline", padding: "5px 2px",
-    borderTop: head ? "none" : "1px solid var(--border)", ...(head ? { fontSize: 11.5, color: "var(--muted)" } : {}),
+    borderTop: head ? "none" : "1px solid var(--border)",
+    // long headers (e.g. Russian) must wrap inside their narrow column at 375px
+    ...(head ? ({ fontSize: 11.5, color: "var(--muted)", hyphens: "auto", overflowWrap: "anywhere" } as const) : {}),
   }) as const;
   const num = { textAlign: "right", fontVariantNumeric: "tabular-nums" } as const;
   return (
