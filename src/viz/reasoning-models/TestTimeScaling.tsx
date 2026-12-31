@@ -5,6 +5,7 @@ import {
   MIXES, N_GRID, POLISH_BONUS, POLISH_SHARE, PRICE_PER_M, costPerCorrect, costPerQuestion, majoritySplit, marginalCost, peak,
   pluralityThreshold, problemSet, ttsCurves, type Mix,
 } from "./logic";
+import { useWidth } from "../distributed-training/useWidth";
 import { Badge, Chart, Range, Swatch, Tour, kTok, n0, pct, pct1, stepFromUrl, usd } from "./ui";
 
 type Method = "single" | "majority" | "rm" | "pass";
@@ -35,6 +36,9 @@ export default function TestTimeScaling({ t }: { t: Record<string, string> }) {
   const [tour, setTour] = useState<number | null>(0);
   // Animate marker moves only after the reader changes something (not on load, when the width is measured and ?step= applies).
   const [touched, setTouched] = useState(false);
+  // On narrow screens the table puts the method name on its own line above the three numbers.
+  const [tref, tw] = useWidth<HTMLDivElement>(560, 200);
+  const narrow = tw < 460;
 
   useEffect(() => {
     const i = stepFromUrl(STEPS.length);
@@ -149,9 +153,9 @@ export default function TestTimeScaling({ t }: { t: Record<string, string> }) {
           aria={fmt(t["aria"], { n, s1: pct(c.single), m: pct(accAt("majority", n)), r: pct(accAt("rm", n)), p: pct(accAt("pass", n)) })} />
 
         {/* legend + numbers at the chosen N */}
-        <div role="table" aria-label={fmt(t["table_aria"], { n })} style={{ marginTop: 8, fontSize: 13 }}>
-          <div role="row" style={rowStyle(true)}>
-            <span role="columnheader">{fmt(t["col.method"], { n })}</span>
+        <div ref={tref} role="table" aria-label={fmt(t["table_aria"], { n })} style={{ marginTop: 8, fontSize: 13 }}>
+          <div role="row" style={rowStyle(true, narrow)}>
+            <span role="columnheader" style={narrow ? { gridColumn: "1 / -1" } : undefined}>{fmt(t["col.method"], { n })}</span>
             <span role="columnheader" style={num}>{t["col.acc"]}</span>
             <span role="columnheader" style={num}>{t["col.per"]}</span>
             <span role="columnheader" style={num}>{fmt(t["col.last"], { a: Math.max(1, n / 2), b: n })}</span>
@@ -163,8 +167,8 @@ export default function TestTimeScaling({ t }: { t: Record<string, string> }) {
             const d = prev === null ? null : a - prev;
             const marg = prev === null ? Infinity : marginalCost(n / 2, prev, n, a, tok);
             return (
-              <div role="row" key={m} style={{ ...rowStyle(false), opacity: focus && focus !== m && m !== "single" ? 0.55 : 1 }}>
-                <span role="cell" style={{ display: "flex", gap: 6, alignItems: "baseline", minWidth: 0 }}>
+              <div role="row" key={m} style={{ ...rowStyle(false, narrow), opacity: focus && focus !== m && m !== "single" ? 0.55 : 1 }}>
+                <span role="cell" style={{ display: "flex", gap: 6, alignItems: "baseline", minWidth: 0, gridColumn: narrow ? "1 / -1" : undefined }}>
                   <Swatch color={color} dash={dash} />
                   <span style={{ minWidth: 0 }}>{t[`m.${m}`]}</span>
                 </span>
@@ -194,8 +198,9 @@ export default function TestTimeScaling({ t }: { t: Record<string, string> }) {
 }
 
 const num = { textAlign: "right", fontVariantNumeric: "tabular-nums" } as const;
-const rowStyle = (head: boolean) => ({
-  display: "grid", gridTemplateColumns: "minmax(0, 1.7fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1.25fr)", gap: 8,
+const rowStyle = (head: boolean, narrow: boolean) => ({
+  display: "grid", gap: narrow ? "2px 8px" : 8,
+  gridTemplateColumns: narrow ? "minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.2fr)" : "minmax(0, 1.7fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1.25fr)",
   alignItems: "baseline", padding: "4px 2px", borderTop: head ? "none" : "1px solid var(--border)",
   ...(head ? { fontSize: 11.5, color: "var(--muted)" } : {}),
 }) as const;
