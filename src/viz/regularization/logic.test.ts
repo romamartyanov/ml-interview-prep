@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BASE, DD_N, DD_PS, PRESETS, cholSolve, ddCurve, ddData, ddOne, dropout, earlyStop, featRow, fitFeatures, initNet, lossGrad,
-  makeFeats, mean, mse, rng, sgdDecoupledStep, sgdL2Step, summary, train, trainData, type Net,
+  makeFeats, mean, mse, rng, sgdDecoupledStep, sgdL2Step, summary, train, trainData, valData, type Net,
 } from "./logic";
 
 describe("inverted dropout", () => {
@@ -128,6 +128,13 @@ describe("overfitting lab: the presets tell the story the captions claim", () =>
     for (const k of Object.keys(runs)) if (k !== "combo") expect(runs.combo.val).toBeLessThan(runs[k].val);
   });
 
+  it("combo caption: the realised label noise is below σ² on the validation set and above it on the 80 training points", () => {
+    const noiseMse = (d: { x: number[]; y: number[] }) => mean(d.x.map((x, i) => (Math.sin(Math.PI * x) - d.y[i]) ** 2));
+    expect(noiseMse(valData(0.3))).toBeLessThan(0.09);
+    expect(noiseMse(trainData(80, 0.3))).toBeGreaterThan(0.09);
+    expect(runs.combo.val).toBeLessThan(runs.combo.train);
+  });
+
   it("weight decay shrinks the weights", () => {
     const a = train(PRESETS[0].cfg), b = train(PRESETS[1].cfg);
     expect(b.wNorm).toBeLessThan(0.5 * a.wNorm);
@@ -162,6 +169,17 @@ describe("double descent (random ReLU features)", () => {
 
   it("the min-norm solution interpolates the training data when p is comfortably above n", () => {
     for (const p of [50, 100, 200]) for (const s of [0, 1, 2]) expect(ddOne(p, s).trainMinNorm).toBeLessThan(1e-8);
+  });
+
+  it("at p = n every draw has 1–3 dead ReLU features, so the min-norm fit cannot quite interpolate (as the captions say)", () => {
+    for (let s = 0; s < 8; s++) {
+      const f = makeFeats(DD_N, 1000 + s), d = ddData(DD_N, 3000 + s);
+      const Phi = d.x.map((x) => featRow(f, x));
+      const dead = Array.from({ length: DD_N }, (_, k) => Phi.every((r) => r[k] === 0)).filter(Boolean).length;
+      expect(dead).toBeGreaterThanOrEqual(1);
+      expect(dead).toBeLessThanOrEqual(3);
+      expect(ddOne(DD_N, s).trainMinNorm).toBeGreaterThan(1e-6);
+    }
   });
 
   const curve = ddCurve();
