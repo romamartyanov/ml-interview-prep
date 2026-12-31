@@ -1,0 +1,110 @@
+# Text of the cnn-blocks-numpy drill. Code and tests: src/content/drills/cnn-blocks-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "CNN blocks in numpy: cost counting, BN folding, RepVGG merge, compound scaling", ru: "Блоки CNN на numpy: подсчёт стоимости, свёртка BN в conv, слияние RepVGG, compound scaling" }
+body:
+  en: |
+    Five small functions behind the classic CNN interview questions. Use **numpy and the Python standard library only**. You do not have to write a convolution: the tests bring their own.
+
+    Why count parameters and MACs? Interviewers ask "how many weights does this layer have?" and "why is ResNet-50 built from bottlenecks?". When you design a network, the same counts tell you whether it fits the memory and the latency budget. A *MAC* is one multiply-add. One MAC is two FLOPs, but many papers write "FLOPs" and mean MACs, so check which one a number counts.
+
+    Conv weights follow PyTorch: `(C_out, C_in / groups, k_h, k_w)`.
+
+    1. `conv_cost(c_in, c_out, k, h_out, w_out, groups=1, bias=False)` → `{"params": ..., "macs": ...}` (ints).
+       - A $k \times k$ conv has $k^2 \cdot c_{in} \cdot c_{out}$ weights. Every weight is used once per output pixel, so MACs = weights × $h_{out} \cdot w_{out}$.
+       - Example: a 3×3 conv, 64 → 64 channels, at 56×56. Weights: 9 · 64 · 64 = 36,864. MACs: 36,864 · 3,136 = 115,605,504.
+       - `groups = g` splits the channels into $g$ groups. Each output channel sees only $c_{in}/g$ input channels, so the weights and MACs drop $g$ times. If `c_in` or `c_out` does not divide by `g`, raise `ValueError`.
+       - *Depthwise* conv: `groups = c_in = c_out`. Each channel gets its own 3×3 filter: 9 · 32 = 288 weights at 32 channels, instead of 9,216 for a full 3×3 conv.
+       - `bias=True` adds `c_out` parameters. Do not count its additions as MACs.
+    2. `block_cost(kind, c, h, w, t=6, se_ratio=None)` → `{"params", "macs", "layers"}`. One block at stride 1, with `c` channels in and out, on an `h × w` map. No conv biases and no BN parameters (BN adds only 2 trainable numbers per channel). Build it from `conv_cost`. `layers` is the list of layers in order, each `{"name": str, "params": int, "macs": int}`; the totals are their sums.
+       - `"basic"` (ResNet-18/34): 3×3 `c → c`, then 3×3 `c → c`.
+       - `"bottleneck"` (ResNet-50 and deeper): 1×1 `c → c/4`, 3×3 at `c/4`, 1×1 `c/4 → c`. The expensive 3×3 runs on 4× fewer channels, so it costs $4^2 = 16$ times less. At `c = 256`: 16,384 + 36,864 + 16,384 = 69,632 parameters. A basic block at the same width has 1,179,648, about 17× more.
+       - `"inverted"` (the inverted residual of MobileNetV2): the opposite shape, narrow at the ends and wide in the middle. A 1×1 conv expands `c → t·c`, a depthwise 3×3 works on the wide map, and a 1×1 conv projects back to `c`. The skip connection joins the narrow ends. With `t = 1` there is no expansion layer, as in MobileNetV2's first block. Work out `c = 24, t = 6` by hand before you code it.
+       - `se_ratio = r` adds squeeze-and-excitation (SE). SE averages each channel of a $C$-channel map into one number, then two FC layers with biases, $C \to C/r$ (ReLU) and $C/r \to C$ (sigmoid), give one weight per channel. The FCs run on one vector per image, so their MACs are **not** multiplied by `h · w`. Ignore the pooling, the sigmoid and the channel scaling. For `basic` and `bottleneck`, SE works on the block output ($C = c$) and comes after the last conv. For `inverted`, it works on the depthwise output ($C = t \cdot c$) and sits between the depthwise and the projection. Hidden size: `C // r`.
+       - Careful: here `r` is a reduction, as in the SE paper (its default is 16). Some code bases pass a fraction instead (0.25 means one quarter), so check which one you are reading.
+       - An unknown `kind` raises `ValueError`.
+    3. `fold_bn(w, b, gamma, beta, mean, var, eps=1e-5)` → `(w2, b2)`. Merge a conv and the BatchNorm after it into one conv.
+       - In eval mode BN uses fixed running statistics. So for each output channel it is a plain affine map: $y = a \cdot z + (\beta - a \mu)$, with $a = \gamma / \sqrt{\sigma^2 + \varepsilon}$.
+       - A conv is linear. Multiplying output channel $o$ by $a_o$ is the same as multiplying the filter `w[o]` by $a_o$. Put $z = w * x + b$ into the BN formula and read off the new weights and bias. `b = None` means a zero bias.
+       - Hint: the scale has shape `(C_out,)`. Reshape it so that it multiplies the **first** axis of `w`. This also works for a depthwise conv. Do not change the inputs.
+       - Why: at inference the BN layer disappears, which saves one pass over memory per layer. Export tools usually do this for you. It does not work in training mode, because there BN uses the statistics of each new batch.
+       - Use `eps`. A channel with a tiny running variance gets a very different scale without it.
+    4. `repvgg_merge(k3, bn3, k1, bn1, bn_id=None)` → `(k, b)`. RepVGG (Ding et al., 2021) trains each layer as three parallel branches: 3×3 conv + BN, 1×1 conv + BN, and identity + BN. The branches help training, as in ResNet. For inference, it merges them into **one 3×3 conv per layer**, so the deployed model is a plain stack of 3×3 convs and ReLUs. That runs fast on GPUs.
+       - `k3` is `(C_out, C_in, 3, 3)` and `k1` is `(C_out, C_in, 1, 1)`. The branch convs have no bias. Each `bn` is a tuple `(gamma, beta, mean, var, eps)`.
+       - Steps: fold each BN into its branch (use your `fold_bn`). Turn the 1×1 kernel into a 3×3 one by putting it in the **centre**, with zeros around it. Write the identity as a 3×3 kernel too. Then add the kernels and add the biases.
+       - Identity as a kernel: output channel $i$ copies input channel $i$. So the kernel has a 1 at the centre of `[i, i]` and zeros everywhere else.
+       - Why it is exact: a conv is linear in its kernel, and all branches see the same input with the same centre (3×3 with padding 1, 1×1 with no padding, identity). The ReLU comes after the sum, so the merge happens before any non-linearity.
+       - The identity branch exists only when `C_in == C_out` (and stride 1). If `bn_id` is given while `C_in != C_out`, raise `ValueError`. The stride-2 layer at the start of each stage has no identity branch; the same merge works there.
+    5. `compound_scale(phi, alpha=1.2, beta=1.1, gamma=1.15, base_depth=16, base_width=32, base_res=224)` → a dict with `depth_mult`, `width_mult`, `res_mult`, `flops_mult` (floats) and `depth`, `width`, `resolution` (ints).
+       - EfficientNet (Tan & Le, 2019) grows depth (layers), width (channels) and resolution (pixels) together with one knob $\varphi$: $d = \alpha^\varphi$, $w = \beta^\varphi$, $r = \gamma^\varphi$.
+       - Why FLOPs grow as $d \cdot w^2 \cdot r^2$: a conv costs $k^2 \cdot C_{in} \cdot C_{out} \cdot H \cdot W$. Twice the width doubles both $C_{in}$ and $C_{out}$, so 4× the cost. Twice the image side doubles both $H$ and $W$, again 4×. Twice the layers is only 2×.
+       - The paper fixed $\varphi = 1$ and ran a small grid search on the B0 network, under the rule $\alpha \beta^2 \gamma^2 \approx 2$. So each step of $\varphi$ roughly doubles the FLOPs. With its values: 1.2 · 1.1² · 1.15² = 1.2 · 1.21 · 1.3225 ≈ 1.9203.
+       - Rounding (keep it simple): `depth = ceil(base_depth · d)`, because you cannot have part of a layer. `resolution` = the nearest integer to `base_res · r`. Width: take $x$ = `base_width · w`, round it to the nearest multiple of 8 (halves go up, at least 8), and if the result is below $0.9x$, add 8. So the width never drops by more than 10%. Examples: 35.2 → 32, 38.72 → 40, 19 → 24.
+       - Real EfficientNet code rounds the depth of each stage separately. The released B1–B7 also use their own rounded values (B1: width ×1.0, depth ×1.1, 240 px). So your numbers will not match that table exactly.
+
+    **Stretch (Senior):** (a) A depthwise 3×3 does only 9 MACs per output value. A 1×1 conv with 256 input channels does 256. Yet on GPUs depthwise layers often take a larger share of the time than their MACs suggest. Why? Think about how many MACs each does per byte it reads. (b) Can you fold a BN that comes **before** a conv with zero padding? What goes wrong at the border pixels?
+  ru: |
+    Пять небольших функций, на которых держатся классические вопросы по CNN на собеседованиях. Используйте **только numpy и стандартную библиотеку Python**. Свёртку писать не нужно: у тестов есть своя.
+
+    Зачем считать параметры и MACs? Интервьюер спрашивает «сколько весов в этом слое?» и «почему ResNet-50 собран из bottleneck-блоков?». Когда вы проектируете сеть, те же числа показывают, влезает ли она в бюджет памяти и задержки. *MAC* — одно умножение со сложением (multiply-add). Один MAC — это два FLOP, но многие статьи пишут «FLOPs», а считают MACs. Проверяйте, что именно посчитано.
+
+    Веса свёртки — как в PyTorch: `(C_out, C_in / groups, k_h, k_w)`.
+
+    1. `conv_cost(c_in, c_out, k, h_out, w_out, groups=1, bias=False)` → `{"params": ..., "macs": ...}` (целые числа).
+       - У свёртки $k \times k$ ровно $k^2 \cdot c_{in} \cdot c_{out}$ весов. Каждый вес используется один раз на каждый выходной пиксель, поэтому MACs = веса × $h_{out} \cdot w_{out}$.
+       - Пример: свёртка 3×3, 64 → 64 канала, карта 56×56. Весов: 9 · 64 · 64 = 36 864. MACs: 36 864 · 3 136 = 115 605 504.
+       - `groups = g` делит каналы на $g$ групп. Каждый выходной канал видит только $c_{in}/g$ входных, поэтому веса и MACs уменьшаются в $g$ раз. Если `c_in` или `c_out` не делится на `g`, бросьте `ValueError`.
+       - *Depthwise*-свёртка: `groups = c_in = c_out`. У каждого канала свой фильтр 3×3: при 32 каналах это 9 · 32 = 288 весов вместо 9 216 у полной свёртки 3×3.
+       - `bias=True` добавляет `c_out` параметров. Его сложения в MACs не считайте.
+    2. `block_cost(kind, c, h, w, t=6, se_ratio=None)` → `{"params", "macs", "layers"}`. Один блок со stride 1: `c` каналов на входе и на выходе, карта `h × w`. Без bias у свёрток и без параметров BN (BN добавляет всего 2 обучаемых числа на канал). Соберите блок из `conv_cost`. `layers` — список слоёв по порядку, каждый `{"name": str, "params": int, "macs": int}`; итоги — их суммы.
+       - `"basic"` (ResNet-18/34): 3×3 `c → c`, потом 3×3 `c → c`.
+       - `"bottleneck"` (ResNet-50 и глубже): 1×1 `c → c/4`, 3×3 на `c/4`, 1×1 `c/4 → c`. Дорогая 3×3 работает на вчетверо меньшем числе каналов, поэтому стоит в $4^2 = 16$ раз дешевле. При `c = 256`: 16 384 + 36 864 + 16 384 = 69 632 параметра. У basic-блока той же ширины их 1 179 648, примерно в 17 раз больше.
+       - `"inverted"` (inverted residual из MobileNetV2): обратная форма — узко по краям и широко в середине. Свёртка 1×1 расширяет `c → t·c`, depthwise 3×3 работает на широкой карте, свёртка 1×1 сжимает обратно в `c`. Skip-соединение связывает узкие концы. При `t = 1` слоя расширения нет, как в первом блоке MobileNetV2. Посчитайте `c = 24, t = 6` руками до того, как писать код.
+       - `se_ratio = r` добавляет squeeze-and-excitation (SE). SE усредняет каждый канал карты из $C$ каналов в одно число. Потом два FC-слоя с bias, $C \to C/r$ (ReLU) и $C/r \to C$ (sigmoid), дают по одному весу на канал. FC работают на одном векторе на картинку, поэтому их MACs **не** умножаются на `h · w`. Пулинг, sigmoid и умножение каналов не считайте. Для `basic` и `bottleneck` SE работает на выходе блока ($C = c$) и стоит после последней свёртки. Для `inverted` — на выходе depthwise ($C = t \cdot c$), между depthwise и проекцией. Скрытый размер: `C // r`.
+       - Осторожно: здесь `r` — во сколько раз сжимаем, как в статье про SE (по умолчанию там 16). В некоторых библиотеках вместо этого передают долю (0.25 — четверть). Проверяйте, что именно читаете.
+       - Неизвестный `kind` — `ValueError`.
+    3. `fold_bn(w, b, gamma, beta, mean, var, eps=1e-5)` → `(w2, b2)`. Слейте свёртку и BatchNorm после неё в одну свёртку.
+       - В режиме eval BN использует фиксированную накопленную статистику (running statistics). Поэтому для каждого выходного канала это просто аффинное отображение: $y = a \cdot z + (\beta - a \mu)$, где $a = \gamma / \sqrt{\sigma^2 + \varepsilon}$.
+       - Свёртка линейна. Умножить выходной канал $o$ на $a_o$ — то же самое, что умножить фильтр `w[o]` на $a_o$. Подставьте $z = w * x + b$ в формулу BN и выпишите новые веса и bias. `b = None` значит нулевой bias.
+       - Подсказка: у масштаба форма `(C_out,)`. Сделайте reshape, чтобы он умножал **первую** ось `w`. Так работает и для depthwise-свёртки. Входы не меняйте.
+       - Зачем: на инференсе слой BN исчезает, и на каждом слое на один проход по памяти меньше. Инструменты экспорта обычно делают это сами. В режиме обучения так нельзя: там BN берёт статистику каждого нового батча.
+       - Используйте `eps`. Без него канал с крошечной накопленной дисперсией получит совсем другой масштаб.
+    4. `repvgg_merge(k3, bn3, k1, bn1, bn_id=None)` → `(k, b)`. RepVGG (Ding et al., 2021) обучает каждый слой как три параллельные ветки: свёртка 3×3 + BN, свёртка 1×1 + BN и identity + BN. Ветки помогают обучению, как в ResNet. Для инференса их сливают в **одну свёртку 3×3 на слой**. Получается простая стопка свёрток 3×3 и ReLU, и на GPU она работает быстро.
+       - `k3` — `(C_out, C_in, 3, 3)`, `k1` — `(C_out, C_in, 1, 1)`. У свёрток в ветках нет bias. Каждый `bn` — кортеж `(gamma, beta, mean, var, eps)`.
+       - Шаги: сверните BN в каждую ветку (через ваш `fold_bn`). Превратите ядро 1×1 в 3×3: поставьте его в **центр**, вокруг нули. Запишите identity тоже как ядро 3×3. Потом сложите ядра и сложите bias.
+       - Identity как ядро: выходной канал $i$ копирует входной канал $i$. Значит, в ядре 1 в центре `[i, i]` и нули везде остальном.
+       - Почему это точно: свёртка линейна по ядру, и все ветки видят один и тот же вход с одним и тем же центром (3×3 с паддингом 1, 1×1 без паддинга, identity). ReLU стоит после суммы, поэтому слияние происходит до нелинейности.
+       - Ветка identity есть только при `C_in == C_out` (и stride 1). Если `bn_id` передан при `C_in != C_out`, бросьте `ValueError`. У слоя со stride 2 в начале каждой стадии ветки identity нет; то же слияние работает и там.
+    5. `compound_scale(phi, alpha=1.2, beta=1.1, gamma=1.15, base_depth=16, base_width=32, base_res=224)` → словарь с `depth_mult`, `width_mult`, `res_mult`, `flops_mult` (float) и `depth`, `width`, `resolution` (int).
+       - EfficientNet (Tan & Le, 2019) увеличивает глубину (слои), ширину (каналы) и разрешение (пиксели) вместе, одной ручкой $\varphi$: $d = \alpha^\varphi$, $w = \beta^\varphi$, $r = \gamma^\varphi$.
+       - Почему FLOPs растут как $d \cdot w^2 \cdot r^2$: свёртка стоит $k^2 \cdot C_{in} \cdot C_{out} \cdot H \cdot W$. Вдвое шире — удваиваются и $C_{in}$, и $C_{out}$, стоимость ×4. Вдвое больше сторона картинки — удваиваются и $H$, и $W$, снова ×4. Вдвое больше слоёв — всего ×2.
+       - В статье зафиксировали $\varphi = 1$ и сделали небольшой перебор по сетке (grid search) на сети B0, с правилом $\alpha \beta^2 \gamma^2 \approx 2$. Значит, каждый шаг $\varphi$ примерно удваивает FLOPs. С их значениями: 1.2 · 1.1² · 1.15² = 1.2 · 1.21 · 1.3225 ≈ 1.9203.
+       - Округление (держим простым): `depth = ceil(base_depth · d)`, потому что части слоя не бывает. `resolution` — ближайшее целое к `base_res · r`. Ширина: возьмите $x$ = `base_width · w`, округлите до ближайшего кратного 8 (половина — вверх, минимум 8), и если результат меньше $0.9x$, прибавьте 8. Так ширина никогда не падает больше чем на 10%. Примеры: 35.2 → 32, 38.72 → 40, 19 → 24.
+       - Настоящий код EfficientNet округляет глубину каждой стадии отдельно. А выпущенные B1–B7 используют свои округлённые значения (B1: ширина ×1.0, глубина ×1.1, 240 px). Поэтому с той таблицей ваши числа точно не совпадут.
+
+    **Со звёздочкой (Senior):** (а) Depthwise 3×3 делает всего 9 MACs на одно выходное значение. Свёртка 1×1 с 256 входными каналами — 256. Но на GPU depthwise-слои часто занимают большую долю времени, чем обещают их MACs. Почему? Подумайте, сколько MACs каждая делает на прочитанный байт. (б) Можно ли свернуть BN, который стоит **перед** свёрткой с нулевым паддингом? Что пойдёт не так на краевых пикселях?
+
+test.test_conv_cost_resnet: { en: "conv_cost: 3×3 conv 64→64 at 56×56 → 36,864 params, 115,605,504 MACs", ru: "conv_cost: свёртка 3×3 64→64 на 56×56 → 36 864 параметра, 115 605 504 MACs" }
+test.test_conv_cost_depthwise: { en: "conv_cost, depthwise (groups = C): 3×3 at C = 32 → 288 params, 32× fewer than a full 3×3 conv", ru: "conv_cost, depthwise (groups = C): 3×3 при C = 32 → 288 параметров, в 32 раза меньше полной свёртки 3×3" }
+test.test_conv_cost_grouped: { en: "conv_cost, grouped: 3×3 64→128 with groups = 4 → 18,432 params; g groups divide the cost by g", ru: "conv_cost, групповая: 3×3 64→128 при groups = 4 → 18 432 параметра; g групп делят стоимость на g" }
+test.test_conv_cost_bias: { en: "conv_cost, bias=True adds c_out params and no MACs (36,864 → 36,928; depthwise 288 → 320)", ru: "conv_cost, bias=True добавляет c_out параметров и ноль MACs (36 864 → 36 928; depthwise 288 → 320)" }
+test.test_conv_cost_invalid: { en: "conv_cost raises ValueError when c_in or c_out is not divisible by groups", ru: "conv_cost бросает ValueError, если c_in или c_out не делится на groups" }
+test.test_block_bottleneck: { en: "block_cost bottleneck, c = 256 at 56×56: 16,384 + 36,864 + 16,384 = 69,632 params, MACs = params × 56 × 56", ru: "block_cost bottleneck, c = 256 на 56×56: 16 384 + 36 864 + 16 384 = 69 632 параметра, MACs = параметры × 56 × 56" }
+test.test_block_basic: { en: "block_cost basic, c = 256: two 3×3 convs = 1,179,648 params, about 17× a bottleneck of the same width", ru: "block_cost basic, c = 256: две свёртки 3×3 = 1 179 648 параметров, примерно 17× от bottleneck той же ширины" }
+test.test_block_inverted: { en: "block_cost inverted, c = 24, t = 6: expand 24→144 (3,456) + depthwise 3×3 (1,296) + project 144→24 (3,456)", ru: "block_cost inverted, c = 24, t = 6: расширение 24→144 (3 456) + depthwise 3×3 (1 296) + проекция 144→24 (3 456)" }
+test.test_block_inverted_t1: { en: "block_cost inverted with t = 1 has no expansion layer: depthwise 3×3 + project only", ru: "block_cost inverted при t = 1 без слоя расширения: только depthwise 3×3 + проекция" }
+test.test_block_se: { en: "SE adds 2·C²/r + C/r + C params and 2·C²/r MACs (once per image), after the block's last 3×3 / depthwise output", ru: "SE добавляет 2·C²/r + C/r + C параметров и 2·C²/r MACs (один раз на картинку), после последней 3×3 / после depthwise" }
+test.test_block_invalid: { en: "block_cost raises ValueError for an unknown block kind", ru: "block_cost бросает ValueError для неизвестного типа блока" }
+test.test_fold_bn_matches: { en: "fold_bn: conv + BN in eval mode = the folded conv on random input (with and without conv bias)", ru: "fold_bn: свёртка + BN в режиме eval = свёрнутая свёртка на случайном входе (с bias у свёртки и без)" }
+test.test_fold_bn_eps: { en: "fold_bn uses eps: default 1e-5, and the eps you pass (small running variance makes a wrong eps visible)", ru: "fold_bn учитывает eps: по умолчанию 1e-5 и переданный (при маленькой дисперсии неверный eps сразу виден)" }
+test.test_fold_bn_depthwise: { en: "fold_bn works for a depthwise conv (weights (C, 1, 3, 3)): the scale goes per OUTPUT channel", ru: "fold_bn работает для depthwise-свёртки (веса (C, 1, 3, 3)): масштаб — по ВЫХОДНЫМ каналам" }
+test.test_fold_bn_by_hand: { en: "fold_bn by hand: w = 2, b = 1, γ = 3, β = 0.5, μ = 2, σ² = 4 − ε → w' = 3, b' = −1", ru: "fold_bn вручную: w = 2, b = 1, γ = 3, β = 0.5, μ = 2, σ² = 4 − ε → w' = 3, b' = −1" }
+test.test_repvgg_by_hand: { en: "repvgg_merge by hand: identity branch with γ = 2 → 2 at the centre of channel i → i; a 1×1 kernel lands in the centre", ru: "repvgg_merge вручную: ветка identity с γ = 2 → 2 в центре канала i → i; ядро 1×1 попадает в центр" }
+test.test_repvgg_identity: { en: "repvgg_merge, c_in = c_out = 4: one 3×3 conv (padding 1) = 3×3+BN + 1×1+BN + identity+BN on random input", ru: "repvgg_merge, c_in = c_out = 4: одна свёртка 3×3 (паддинг 1) = 3×3+BN + 1×1+BN + identity+BN на случайном входе" }
+test.test_repvgg_no_identity: { en: "repvgg_merge, c_in = 3 → c_out = 5 (no identity branch): merged conv = 3×3+BN + 1×1+BN", ru: "repvgg_merge, c_in = 3 → c_out = 5 (без ветки identity): слитая свёртка = 3×3+BN + 1×1+BN" }
+test.test_repvgg_stride2: { en: "repvgg_merge also works for a stride-2 layer (no identity): 3×3 pad 1 vs 1×1 pad 0 stay aligned", ru: "repvgg_merge работает и для слоя со stride 2 (без identity): 3×3 с паддингом 1 и 1×1 без паддинга совпадают по центру" }
+test.test_repvgg_invalid: { en: "repvgg_merge raises ValueError if an identity BN is given while c_in ≠ c_out", ru: "repvgg_merge бросает ValueError, если передан BN для identity при c_in ≠ c_out" }
+test.test_compound_constants: { en: "compound_scale: EfficientNet's α = 1.2, β = 1.1, γ = 1.15 give α·β²·γ² ≈ 1.9203 (FLOPs about ×2 per φ step)", ru: "compound_scale: α = 1.2, β = 1.1, γ = 1.15 из EfficientNet дают α·β²·γ² ≈ 1.9203 (FLOPs примерно ×2 на шаг φ)" }
+test.test_compound_phi0: { en: "compound_scale with φ = 0 changes nothing: all multipliers 1, depth / width / resolution = the base values", ru: "compound_scale при φ = 0 ничего не меняет: все множители 1, глубина / ширина / разрешение = базовые" }
+test.test_compound_flops: { en: "FLOPs multiplier = d·w²·r² (not d·w·r): φ = 3 → ≈ 7.08; also for other φ and constants", ru: "множитель FLOPs = d·w²·r² (а не d·w·r): φ = 3 → ≈ 7.08; и для других φ и констант" }
+test.test_compound_rounding: { en: "rounding: depth = ceil, resolution = nearest integer, width = nearest multiple of 8 that is ≥ 8 and not >10% below", ru: "округление: глубина — вверх (ceil), разрешение — до ближайшего целого, ширина — до ближайшего кратного 8, не меньше 8 и не ниже более чем на 10%" }
