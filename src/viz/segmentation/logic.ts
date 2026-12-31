@@ -743,7 +743,7 @@ export type Method =
   | { kind: "alpha" };
 
 export interface FourK {
-  pixels: number; // pixels pushed through the network (refined points counted as pixels: an upper bound)
+  pixels: number; // pixels pushed through the network (a refined point counts as one pixel: a rough unit that ignores the cost of its fine features)
   computeX: number; // compute relative to one 512 × 512 pass (compute ∝ H·W)
   biggestPass: number; // pixels in the largest single forward pass (activation memory grows with it)
   bytes: number; // fp32 output tensors held at once, see `terms`
