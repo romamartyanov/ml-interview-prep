@@ -1,4 +1,3 @@
-import { useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { fmt } from "../../i18n/locales";
 import {
@@ -35,7 +34,6 @@ const pause = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /** t = strings from src/i18n/viz/distillation.yaml under "soft." */
 export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
-  const reduce = useReducedMotion();
   const nf = numFmt(t);
   const f2 = (v: number) => nf.fixed(v, 2), f3 = (v: number) => nf.fixed(v, 3), pc = (v: number) => nf.pct(v, 1);
   const [cfg, setCfg] = useState<Cfg>(BASE);
@@ -139,10 +137,12 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
     }
     if (!res) return t["cap.wait"];
     const a = (v: View) => pc(accOf(v));
+    const signed = (d: number) => (d >= 0 ? "+" : "") + nf.fixed(100 * d, 1);
     const base = {
       seed, T: toyT, hard: a("hard"), th: a("teacherHard"), soft: a("soft"), st: a("softTransfer"), teacher: a("teacher"),
       wrong: res.te.labelNoise, fixed: res.te.teacherFixes, nl: TOY.nLabelled, nu: TOY.nTransfer, nt: TOY.nTest,
       view: t[`view.${cfg.view}`], acc: a(cfg.view),
+      d1: signed(accOf("soft") - accOf("teacherHard")), d2: signed(accOf("softTransfer") - accOf("soft")),
     };
     if (tour === null) return fmt(t["cap.toyfree"], base);
     return fmt(t[`cap.${STEPS[tour].key}`], base);
@@ -164,12 +164,11 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
   const cx = (T: number) => padL + ((T - 1) / (T_GRID[T_GRID.length - 1] - 1)) * (W - padL - padR - 8);
   const cy = (v: number) => cTop + cH * (1 - (Math.log10(Math.max(v, 1e-12)) - lmin) / (lmax - lmin));
   const path = (k: "raw" | "scaled") => curve.map((c, i) => `${i ? "L" : "M"}${cx(c.T).toFixed(1)},${cy(c[k]).toFixed(1)}`).join("");
-  const tr = reduce ? undefined : "height .2s ease, y .2s ease";
 
   // ---------- Part B geometry ----------
   const side = Math.max(260, Math.min(bw, 420));
   const lim = 2.3, px = (x: number) => ((x + lim) / (2 * lim)) * side, py = (v: number) => ((lim - v) / (2 * lim)) * side;
-  const cell = side / CELLS;
+  const edge = (j: number) => Math.round((j * side) / CELLS); // whole-pixel cell edges: no overlaps, no gaps
 
   const tourBox = (
     <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px", background: "var(--surface-2)" }}>
@@ -268,11 +267,11 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
                   {bars.map((b, j) => (
                     <rect key={b.k} x={x0 + j * (barW + 2)} y={by(b.v)} width={barW} height={Math.max(b.v > 0 ? 1 : 0, by(0) - by(b.v))}
                       fill={b.fill} stroke={b.stroke} strokeWidth={b.k === "hard" ? 1.3 : 0} strokeDasharray={b.k === "hard" ? "3 2" : undefined}
-                      style={{ transition: tr }} />
+                      />
                   ))}
                   <text x={padL + i * gw + gw / 2} y={by(0) + 14} textAnchor="middle" fill="var(--text)" fontWeight={i === y ? 650 : 400}>{cls(i)}</text>
                   {pt[i] >= 0.005 && pt[i] < 0.1 && gw >= 44 && (
-                    <text x={x0 + barW + 2 + barW / 2} y={by(pt[i]) - 3} textAnchor="middle" fill="var(--muted)" fontSize={9}>{nf.fixed(100 * pt[i], 0)}</text>
+                    <text x={x0 + barW + 2 + barW / 2} y={by(pt[i]) - 3} textAnchor="middle" fill="var(--muted)" fontSize={9}>{nf.fixed(100 * pt[i], 0)}%</text>
                   )}
                 </g>
               );
@@ -304,7 +303,7 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
             {CLASSES.map((c, i) => {
               const x0 = padL + i * gw + (gw - 2 * barW - 2) / 2;
               const bar = (v: number, j: number, fill: string, op: number) => (
-                <rect x={x0 + j * (barW + 2)} y={Math.min(gy(v), gMid)} width={barW} height={Math.max(0.8, Math.abs(gy(v) - gMid))} fill={fill} opacity={op} style={{ transition: tr }} />
+                <rect x={x0 + j * (barW + 2)} y={Math.min(gy(v), gMid)} width={barW} height={Math.max(0.8, Math.abs(gy(v) - gMid))} fill={fill} opacity={op} />
               );
               return (
                 <g key={c}>
@@ -329,7 +328,7 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
             {Array.from({ length: Math.floor(lmax) - Math.ceil(lmin) + 1 }, (_, i) => Math.ceil(lmin) + i).map((e) => (
               <g key={e}>
                 <line x1={padL} x2={W - padR} y1={cy(10 ** e)} y2={cy(10 ** e)} stroke="var(--border)" strokeDasharray="2 3" />
-                <text x={padL - 5} y={cy(10 ** e) + 3.5} textAnchor="end" fill="var(--muted)">{e >= 0 ? String(10 ** e) : `1e${e}`}</text>
+                <text x={padL - 5} y={cy(10 ** e) + 3.5} textAnchor="end" fill="var(--muted)">{e >= 0 ? String(10 ** e) : nf.fixed(10 ** e, -e)}</text>
               </g>
             ))}
             {T_GRID.map((T) => <text key={T} x={cx(T)} y={cTop + cH + 16} textAnchor="middle" fill="var(--muted)">{T}</text>)}
@@ -388,8 +387,9 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
                   for (let j = 1; j < K; j++) if (probs[i * K + j] > probs[i * K + best]) best = j;
                   const conf = probs[i * K + best];
                   return (
-                    <rect key={i} x={(i % CELLS) * cell} y={Math.floor(i / CELLS) * cell} width={cell + 0.5} height={cell + 0.5}
-                      fill={classFill(best)} opacity={0.12 + 0.43 * Math.max(0, (conf - 1 / K) / (1 - 1 / K))} />
+                    <rect key={i} x={edge(i % CELLS)} y={edge(Math.floor(i / CELLS))} width={edge((i % CELLS) + 1) - edge(i % CELLS)}
+                      height={edge(Math.floor(i / CELLS) + 1) - edge(Math.floor(i / CELLS))} shapeRendering="crispEdges"
+                      fill={classFill(best)} fillOpacity={0.1 + 0.34 * Math.max(0, (conf - 1 / K) / (1 - 1 / K))} />
                   );
                 })}
                 {cfg.view === "softTransfer" && Array.from({ length: res.te.d.transfer.n }, (_, i) => (
@@ -415,7 +415,7 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
                         <span>{t[`view.${v}`]}</span><strong style={{ fontVariantNumeric: "tabular-nums" }}>{pc(a)}%</strong>
                       </div>
                       <div style={{ height: 7, background: "var(--surface-2)", borderRadius: 4, marginTop: 3 }}>
-                        <div style={{ height: 7, width: `${Math.max(0, (a - 0.5) / 0.5) * 100}%`, background: v === "teacher" ? "var(--muted)" : "var(--accent)", borderRadius: 4, transition: reduce ? undefined : "width .3s ease" }} />
+                        <div style={{ height: 7, width: `${Math.max(0, (a - 0.5) / 0.5) * 100}%`, background: v === "teacher" ? "var(--muted)" : "var(--accent)", borderRadius: 4 }} />
                       </div>
                     </button>
                   );
@@ -445,8 +445,8 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
 /** A data point: the shape and colour show its (possibly wrong) label; a red ring marks a wrong label. */
 function Mark({ x, y, c, s, wrong }: { x: number; y: number; c: number; s: number; wrong: boolean }) {
   const fill = classFill(c);
-  const shape = c === 0 ? <circle cx={x} cy={y} r={s} fill={fill} stroke="var(--surface)" strokeWidth={1} />
-    : c === 1 ? <rect x={x - s * 0.85} y={y - s * 0.85} width={s * 1.7} height={s * 1.7} fill={fill} stroke="var(--surface)" strokeWidth={1} />
-    : <path d={`M${x},${y - s * 1.1} L${x + s},${y + s * 0.75} L${x - s},${y + s * 0.75} Z`} fill={fill} stroke="var(--surface)" strokeWidth={1} />;
+  const shape = c === 0 ? <circle cx={x} cy={y} r={s} fill={fill} stroke="var(--text)" strokeWidth={0.8} strokeOpacity={0.75} />
+    : c === 1 ? <rect x={x - s * 0.85} y={y - s * 0.85} width={s * 1.7} height={s * 1.7} fill={fill} stroke="var(--text)" strokeWidth={0.8} strokeOpacity={0.75} />
+    : <path d={`M${x},${y - s * 1.1} L${x + s},${y + s * 0.75} L${x - s},${y + s * 0.75} Z`} fill={fill} stroke="var(--text)" strokeWidth={0.8} strokeOpacity={0.75} />;
   return <g>{shape}{wrong && <circle cx={x} cy={y} r={s + 2.2} fill="none" stroke="var(--bad)" strokeWidth={1.4} />}</g>;
 }

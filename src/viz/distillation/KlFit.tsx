@@ -1,4 +1,3 @@
-import { useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { fmt } from "../../i18n/locales";
 import { KL_PRESETS, V, discGauss, fitKL, forwardKL, massWhereTeacherLow, mixture, moments, reverseKL, teacherMassCovered, type Fit } from "./logic";
@@ -27,7 +26,6 @@ function fitsFor(preset: string) {
 
 /** t = strings from src/i18n/viz/distillation.yaml under "kl." */
 export default function KlFit({ t }: { t: Record<string, string> }) {
-  const reduce = useReducedMotion();
   const nf = numFmt(t);
   const f1 = (v: number) => nf.fixed(v, 1), f2 = (v: number) => nf.fixed(v, 2), f3 = (v: number) => nf.fixed(v, 3), pc = (v: number) => nf.pct(v, 0);
   const [cfg, setCfg] = useState<Cfg>(BASE);
@@ -126,8 +124,7 @@ export default function KlFit({ t }: { t: Record<string, string> }) {
             </g>
           ))}
           {p.map((v, i) => (
-            <rect key={i} x={padL + i * bw + 0.5} y={y(v)} width={Math.max(1, bw - 1)} height={Math.max(0, y(0) - y(v))} fill="var(--muted)" opacity={0.45}
-              style={{ transition: reduce ? undefined : "height .2s ease, y .2s ease" }}>
+            <rect key={i} x={padL + i * bw + 0.5} y={y(v)} width={Math.max(1, bw - 1)} height={Math.max(0, y(0) - y(v))} fill="var(--muted)" opacity={0.45}>
               <title>{fmt(t["tip"], { i, p: nf.fixed(v, 4), f: nf.fixed(qF[i], 4), r: nf.fixed(qR[i], 4), u: nf.fixed(qU[i], 4) })}</title>
             </rect>
           ))}
