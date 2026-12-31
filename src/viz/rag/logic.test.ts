@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   COST_DEFAULT, LAB_DEFAULT, PAGES, QUESTIONS, STEPS, TOY_BUDGET, answerShare, avgPrompt, bm25Idf, bm25Scores, buildChunks,
-  chunkCount, chunkSpans, concept, dot, embed, fitDense, goldSpan, holdsAnswer, mrr, ndcgAtK, rankBy, ragCost, ranksFor,
+  chunkCount, chunkSpans, concept, dot, embed, fitDense, goldOverlap, goldSpan, holdsAnswer, mrr, ndcgAtK, rankBy, ragCost, ranksFor,
   recallAtK, recallFor, reciprocalRank, rrf, runPipeline, terms, words,
 } from "./logic";
 
@@ -201,6 +201,22 @@ describe("the toy corpus and the guided tour", () => {
     const rk = ranksFor(res.para, "q2");
     expect(ok(rk.dense)).toBe(true);
     expect(ok(rk.bm25)).toBe(false);
+  });
+
+  it("step 5 caption: the q2 answer chunk shares no term with the question (BM25 score 0); dense also misses a non-code question", () => {
+    const r = res.para, p = r.perQ.find((x) => x.q.id === "q2")!;
+    const rel = r.chunks.filter((c) => holdsAnswer(c, p.q.page, p.gold));
+    for (const c of rel) expect(terms(p.q.text).filter((t) => c.terms.includes(t))).toEqual([]);
+    const missed = r.perQ.filter((x) => !x.hit).map((x) => x.q.kind);
+    expect(missed).toContain("code");
+    expect(missed.some((k) => k !== "code")).toBe(true);
+  });
+
+  it("step 2 caption: the SSO answer reaches the top 3 only in pieces, and most questions miss", () => {
+    const r = res.small, p = r.perQ.find((x) => x.q.id === "q4")!;
+    expect(p.hit).toBe(false);
+    expect(p.top.some((i) => goldOverlap(r.chunks[i], p.q.page, p.gold) > 0)).toBe(true);
+    expect(r.recall).toBeLessThan(0.5);
   });
 
   it("step 6: hybrid (RRF) gets both, and its recall@3 is at least that of either retriever alone", () => {
