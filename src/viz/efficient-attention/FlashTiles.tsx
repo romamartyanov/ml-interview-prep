@@ -26,6 +26,8 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
   const [step, setStep] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [deep, setDeep] = useState<number | null>(null);
+  // Fill transitions start with the first user action, so a deep link paints its step at once.
+  const [anim, setAnim] = useState(false);
 
   // ?step=N (+ ?br=4, ?bc=4, ?causal=1, ?order=fa1, ?row=3) for screenshots and the fact-checker.
   useEffect(() => {
@@ -52,7 +54,7 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
     if (deep !== null) { setStep(Math.min(deep, last)); setDeep(null); }
   }, [deep, last]);
   // Changing a setting restarts the walk.
-  const restart = (f: () => void) => { setPlaying(false); f(); setStep(0); };
+  const restart = (f: () => void) => { setAnim(true); setPlaying(false); f(); setStep(0); };
 
   useEffect(() => {
     if (!playing) return;
@@ -112,10 +114,10 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
   const fill: Record<string, string> = {
     now: "var(--accent)", done: "var(--accent-soft)", todo: "var(--surface)", mask: "var(--surface-2)", skip: "url(#ea-hatch)",
   };
-  const trans = reduce ? undefined : { transition: "fill 0.25s ease" };
+  const trans = reduce || !anim ? undefined : { transition: "fill 0.25s ease" };
   const inSram = (r: number, c: number) => cur && s <= T && Math.floor(r / br) === cur.i && Math.floor(c / bc) === cur.j;
 
-  const go = (n: number) => { setPlaying(false); setStep(Math.max(0, Math.min(last, n))); };
+  const go = (n: number) => { setAnim(true); setPlaying(false); setStep(Math.max(0, Math.min(last, n))); };
   const seg = <V extends string | number | boolean>(vals: readonly V[], v: V, set: (x: V) => void, label: (x: V) => string, aria: string) => (
     <span className="seg" role="group" aria-label={aria}>
       {vals.map((x) => <button key={String(x)} aria-pressed={x === v} onClick={() => restart(() => set(x))}>{label(x)}</button>)}
@@ -139,7 +141,7 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
         <span>{t["row"]}</span>
         <span className="seg" role="group" aria-label={t["row_aria"]}>
           {Array.from({ length: TOY_N }, (_, r) => (
-            <button key={r} aria-pressed={r === row} onClick={() => setRow(r)}>{r}</button>
+            <button key={r} aria-pressed={r === row} onClick={() => { setAnim(true); setRow(r); }}>{r}</button>
           ))}
         </span>
       </div>
@@ -153,7 +155,7 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
       <div className="controls">
         <button className="btn" onClick={() => go(s - 1)} disabled={s === 0}>{t["prev"]}</button>
         <button className="btn" onClick={() => go(s + 1)} disabled={s === last}>{t["next"]}</button>
-        <button className="btn" onClick={() => (s >= last ? go(0) : setPlaying((p) => !p))}>{playing ? t["pause"] : t["play"]}</button>
+        <button className="btn" onClick={() => { setAnim(true); if (s >= last) go(0); else setPlaying((p) => !p); }}>{playing ? t["pause"] : t["play"]}</button>
         <button className="btn" onClick={() => go(0)}>{t["reset"]}</button>
       </div>
       <p aria-live="polite" style={{ margin: "6px 0 10px", fontSize: 14, lineHeight: 1.55 }}>{say}</p>
@@ -227,41 +229,6 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
         </figure>
 
         <div style={{ flex: "1 1 280px", minWidth: 0 }}>
-          <p style={{ fontSize: 13, color: "var(--muted)", margin: "0 0 4px" }}>{fmt(t[order === "fa1" ? "trace.title.fa1" : "trace.title"], { row })}</p>
-          <div className="table-wrap">
-            <table style={{ fontSize: 12.5, borderCollapse: "collapse", width: "100%", fontVariantNumeric: "tabular-nums" }}>
-              <thead><tr>
-                <th style={{ textAlign: "left" }}>{t["trace.step"]}</th>
-                <th style={{ textAlign: "right" }}>{t["trace.tmax"]}</th>
-                <th style={{ textAlign: "right" }}>m</th>
-                <th style={{ textAlign: "right" }}>{t["trace.alpha"]}</th>
-                <th style={{ textAlign: "right" }}>ℓ</th>
-                <th style={{ textAlign: "left" }}>{order === "fa1" ? "O" : "Õ"}</th>
-              </tr></thead>
-              <tbody>
-                <tr style={{ color: "var(--muted)" }}><td>0</td><td style={{ textAlign: "right" }}>—</td><td style={{ textAlign: "right" }}>−∞</td>
-                  <td style={{ textAlign: "right" }}>—</td><td style={{ textAlign: "right" }}>0</td><td>[0, 0, 0, 0]</td></tr>
-                {evs.map((e) => (
-                  <tr key={e.step} style={{ background: e.step === s ? "var(--accent-soft)" : undefined }}>
-                    <td>{e.step} <span style={{ color: "var(--muted)" }}>(k{e.keys[0]}–{e.keys[e.keys.length - 1]})</span></td>
-                    <td style={{ textAlign: "right" }}>{f3(Math.max(...e.s))}</td>
-                    <td style={{ textAlign: "right", fontWeight: e.mNew > e.mOld && e.mOld !== -Infinity ? 700 : 400 }}>{f3(e.mNew)}</td>
-                    <td style={{ textAlign: "right", color: e.alpha < 1 && e.mOld !== -Infinity ? "var(--warn)" : undefined }}>
-                      {e.mOld === -Infinity ? "—" : f3(e.alpha)}</td>
-                    <td style={{ textAlign: "right" }}>{f3(e.lNew)}</td>
-                    <td style={{ whiteSpace: "nowrap" }}>{vec(showAcc(e.accNew, e.lNew))}</td>
-                  </tr>
-                ))}
-                {s === last && (
-                  <tr style={{ background: "var(--accent-soft)" }}>
-                    <td colSpan={5}>{t["trace.final"]}</td><td style={{ whiteSpace: "nowrap" }}>{vec(run.O[row])}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "4px 0 10px" }}>{t[order === "fa1" ? "trace.note.fa1" : "trace.note"]}</p>
-
           <div className="stat-row">
             <div className="stat" style={{ flex: "1 1 120px", minWidth: 0 }}>
               <div className="k">{t["stat.tiles"]}</div>
@@ -285,9 +252,44 @@ export default function FlashTiles({ t }: { t: Record<string, string> }) {
         </div>
       </div>
 
+      <p style={{ fontSize: 13, color: "var(--muted)", margin: "14px 0 4px" }}>{fmt(t[order === "fa1" ? "trace.title.fa1" : "trace.title"], { row })}</p>
+      <div className="table-wrap">
+        <table style={{ fontSize: 12.5, borderCollapse: "collapse", width: "100%", fontVariantNumeric: "tabular-nums" }}>
+          <thead><tr>
+            <th style={{ textAlign: "left" }}>{t["trace.step"]}</th>
+            <th style={{ textAlign: "right" }}>{t["trace.tmax"]}</th>
+            <th style={{ textAlign: "right" }}>m</th>
+            <th style={{ textAlign: "right" }}>{t["trace.alpha"]}</th>
+            <th style={{ textAlign: "right" }}>ℓ</th>
+            <th style={{ textAlign: "left" }}>{order === "fa1" ? "O" : "Õ"}</th>
+          </tr></thead>
+          <tbody>
+            <tr style={{ color: "var(--muted)" }}><td>0</td><td style={{ textAlign: "right" }}>—</td><td style={{ textAlign: "right" }}>−∞</td>
+              <td style={{ textAlign: "right" }}>—</td><td style={{ textAlign: "right" }}>0</td><td>[0, 0, 0, 0]</td></tr>
+            {evs.map((e) => (
+              <tr key={e.step} style={{ background: e.step === s ? "var(--accent-soft)" : undefined }}>
+                <td style={{ whiteSpace: "nowrap" }}>{e.step} <span style={{ color: "var(--muted)" }}>(k{e.keys[0]}–{e.keys[e.keys.length - 1]})</span></td>
+                <td style={{ textAlign: "right" }}>{f3(Math.max(...e.s))}</td>
+                <td style={{ textAlign: "right", fontWeight: e.mNew > e.mOld && e.mOld !== -Infinity ? 700 : 400 }}>{f3(e.mNew)}</td>
+                <td style={{ textAlign: "right", color: e.alpha < 1 && e.mOld !== -Infinity ? "var(--warn)" : undefined }}>
+                  {e.mOld === -Infinity ? "—" : f3(e.alpha)}</td>
+                <td style={{ textAlign: "right" }}>{f3(e.lNew)}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{vec(showAcc(e.accNew, e.lNew))}</td>
+              </tr>
+            ))}
+            {s === last && (
+              <tr style={{ background: "var(--accent-soft)" }}>
+                <td colSpan={5}>{t["trace.final"]}</td><td style={{ whiteSpace: "nowrap" }}>{vec(run.O[row])}</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "4px 0 10px" }}>{t[order === "fa1" ? "trace.note.fa1" : "trace.note"]}</p>
+
       <p style={{ fontSize: 13, margin: "12px 0 0" }}>
         {fmt(t["real"], {
-          N: realN.toLocaleString("en-US"), d: realD, b: realB, naive: big(realNaive.reads + realNaive.writes),
+          N: String(realN), d: realD, b: realB, naive: big(realNaive.reads + realNaive.writes),
           tiled: big(realTiled.reads + realTiled.writes), ratio: realRatio.toFixed(1), order: t[`order.${order}`],
           mask: t[causal ? "mask.causal" : "mask.none"],
         })}
