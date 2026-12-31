@@ -104,7 +104,7 @@ A session can stop at any moment (usage limits, the other machine taking over), 
 | 16 | rag (TOPIC_MAP: "RAG") | llm/82 | mid | rag- | rag-retrieval-numpy | done (fact-checked and published 2026-12-31) |
 | 17 | distillation (TOPIC_MAP: "Distillation and small models") | llm/52 | senior | kd- (`dist-` is taken by distributed-training) | distill-numpy | done (fact-checked and published 2026-12-31) |
 | 18 | multimodal-llms (TOPIC_MAP: "Multimodal LLMs") | llm/57 (suggested) | senior | mm- (suggested) | vlm-tokens-numpy | done (fact-checked and published 2026-12-31) |
-| 19 | video-generation (TOPIC_MAP: "Video generation") | gen/25 (suggested) | senior | vgen- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
+| 19 | video-generation (TOPIC_MAP: "Video generation") | gen/25 (suggested) | senior | vgen- (suggested) | video-tokens-numpy | writing: **Mac** (2026-12-31) |
 
 **Who works on what (owner's split, 2026-12-31).** Two machines write topics at the same time. The owner gave each one five topics; the table above says which machine owns each row (**Linux** = the Linux desktop session, **Mac** = the MacBook session; the Mac also still owns `vector-search`). Rules:
 - Work only on the rows your machine owns. Never touch the other machine's `concept/*` or `review/*` branches.
