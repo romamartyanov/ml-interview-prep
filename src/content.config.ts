@@ -90,6 +90,8 @@ export const VIZ = [
   "KlFit",
   "ImageTokenExplorer",
   "VlmPrefillCalc",
+  "FlashTiles",
+  "ArchPlanner",
 ] as const;
 
 export type Block =
