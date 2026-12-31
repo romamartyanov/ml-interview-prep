@@ -1,0 +1,1071 @@
+# Text of the vector-search concept page. Page structure: src/content/concepts/llm/vector-search.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Sources (opened 2026-12-30): Jégou, Douze, Schmid, PQ, IEEE TPAMI 2011 (inria-00514462); Malkov & Yashunin, HNSW,
+# arXiv 1603.09320; FAISS wiki "Guidelines to choose an index", "Faiss indexes", "Faiss on the GPU", "GPU Faiss with cuVS";
+# hnswlib README and ALGO_PARAMS.md; DiskANN (NeurIPS 2019); FreshDiskANN (arXiv 2105.09613); Filtered-DiskANN (WWW 2023);
+# ACORN (arXiv 2403.04871); ScaNN (ICML 2020, arXiv 1908.10396); Ge et al. OPQ (CVPR 2013); Cormack, Clarke, Büttcher,
+# RRF (SIGIR 2009); Kusupati et al., Matryoshka (arXiv 2205.13147); CAGRA (ICDE 2024, arXiv 2308.15136);
+# E5 model card (intfloat/e5-base-v2); OpenAI embedding post (25 Jan 2024); pgvector README (1.0.0); Qdrant docs (indexing,
+# quantization); Elasticsearch docs (dense_vector, filtered kNN); OpenSearch docs (methods and engines); Weaviate docs (hybrid);
+# Milvus docs (index types); ann-benchmarks README; big-ann-benchmarks NeurIPS'23 page.
+
+title: { en: "Vector search", ru: "Векторный поиск" }
+summary:
+  en: "Embeddings, exact search and ANN indexes (IVF, HNSW, PQ): how they find nearest neighbours, what recall vs latency means, and how much memory each option costs."
+  ru: "Эмбеддинги, точный поиск и ANN-индексы (IVF, HNSW, PQ): как они находят ближайших соседей, что значит recall против задержки и сколько памяти стоит каждый вариант."
+
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    An **embedding model** turns a text or an image into a vector of a few hundred numbers. It is trained so that similar meaning gives nearby vectors. "How do I reset my password?" and "I forgot my login" land close together, even though they share no words. How such models are trained (contrastive loss) is on the [contrastive learning and CLIP](../../cv/contrastive-clip/) page.
+
+    **Vector search** answers one question: given a query vector, which $k$ stored vectors are closest to it? RAG systems, semantic search, recommendations, image search and duplicate detection all run on it.
+
+    The simple way is **exact search** (also called brute force or flat search). Compare the query with every stored vector and keep the $k$ best. With $n$ vectors of dimension $d$ that is $n \cdot d$ multiply-adds per query, $O(nd)$. For 1 million vectors of 768 numbers, that is 768 million multiply-adds for every query, and 3 GB to read.
+
+    **Approximate nearest-neighbour (ANN) indexes** avoid comparing with everything. They organise the vectors in advance, so a query looks at a small part of them:
+
+    - **IVF** splits the vectors into clusters and searches only the few clusters closest to the query.
+    - **HNSW** links each vector to its neighbours in a graph and walks the graph towards the query.
+    - **Product quantization (PQ)** compresses each vector to a few bytes, so a distance is a few table look-ups.
+
+    The price: sometimes the index misses a true neighbour. You trade a little **recall** for orders of magnitude less work.
+
+    Four numbers describe any index. Keep them in mind for every choice on this page:
+
+    1. **recall@k**: the share of the true $k$ nearest neighbours that the index returns;
+    2. **latency** (time per query) or **QPS** (queries per second);
+    3. **memory**;
+    4. **build and update time**.
+
+    Background: the [k-NN section](../../core/classic-ml/#knn) of the classic ML page explains why "near" gets tricky in many dimensions (the curse of dimensionality), what brute force costs and why KD-trees only help in low dimensions.
+  ru: |
+    **Модель эмбеддингов** превращает текст или картинку в вектор из нескольких сотен чисел. Её обучают так, чтобы похожий смысл давал близкие векторы. «Как сбросить пароль?» и «Я забыл логин» окажутся рядом, хотя общих слов у них нет. Как такие модели обучают (contrastive loss), рассказано на странице [contrastive learning и CLIP](../../cv/contrastive-clip/).
+
+    **Векторный поиск** отвечает на один вопрос: какие $k$ сохранённых векторов ближе всего к вектору запроса? На нём работают RAG-системы, семантический поиск, рекомендации, поиск по картинкам и поиск дубликатов.
+
+    Простой способ — **точный поиск** (exact search, его же называют brute force или flat). Сравниваем запрос с каждым сохранённым вектором и оставляем $k$ лучших. Для $n$ векторов размерности $d$ это $n \cdot d$ умножений-сложений на запрос, $O(nd)$. Для 1 миллиона векторов по 768 чисел — 768 миллионов умножений-сложений на каждый запрос и 3 GB чтения памяти.
+
+    **Индексы приближённого поиска ближайших соседей (approximate nearest neighbours, ANN)** не сравнивают запрос со всеми. Они заранее упорядочивают векторы, и запрос смотрит лишь на малую их часть:
+
+    - **IVF** делит векторы на кластеры и ищет только в нескольких кластерах, ближайших к запросу.
+    - **HNSW** связывает каждый вектор с его соседями в граф и идёт по графу к запросу.
+    - **Product quantization (PQ)** сжимает каждый вектор до нескольких байт, и расстояние считается за несколько обращений к таблице.
+
+    Цена: иногда индекс пропускает настоящего соседа. Вы меняете немного **recall** на работу, меньшую на порядки.
+
+    Любой индекс описывают четыре числа. Держите их в голове при каждом выборе на этой странице:
+
+    1. **recall@k** — доля настоящих $k$ ближайших соседей, которую вернул индекс;
+    2. **задержка** (latency, время на запрос) или **QPS** (запросов в секунду);
+    3. **память**;
+    4. **время построения и обновления**.
+
+    Фон: в [разделе про k-NN](../../core/classic-ml/#knn) на странице классического ML объяснено, почему «близко» становится непростым понятием в многомерном пространстве (проклятие размерности), сколько стоит полный перебор и почему KD-деревья помогают только в малых размерностях.
+
+h.see: { en: "See it", ru: "Посмотреть вживую" }
+see.body:
+  en: |
+    Below, a few hundred 2D points stand in for embeddings. Follow the tour: exact search first, then IVF cells and the border problem, then the HNSW layers and the greedy walk down them. Then click anywhere to move the query and try your own settings.
+  ru: |
+    Ниже несколько сотен точек в 2D изображают эмбеддинги. Пройдите разбор по шагам: сначала точный поиск, потом ячейки IVF и проблема границ, потом слои HNSW и жадный спуск по ним. Затем кликайте в любое место, чтобы передвинуть запрос, и пробуйте свои настройки.
+
+h.metric: { en: "Similarity: L2, inner product and cosine", ru: "Похожесть: L2, скалярное произведение и косинус" }
+metric.body:
+  en: |
+    Three ways to say how close two vectors $a$ and $b$ are:
+
+    <div class="table-wrap">
+
+    | Name | Formula | Best match | Depends on vector length? |
+    |---|---|---|---|
+    | L2 (Euclidean) distance | $\|a - b\|^2 = \sum_i (a_i - b_i)^2$ | smallest | yes |
+    | Inner product (dot product) | $a \cdot b = \sum_i a_i b_i$ | largest | yes |
+    | Cosine similarity | $\cos(a, b) = \dfrac{a \cdot b}{\|a\|\,\|b\|}$ | largest | no |
+
+    </div>
+
+    **For unit vectors all three give the same ranking.** If $\|a\| = \|b\| = 1$, expand the square:
+
+    $$
+    \|a - b\|^2 = \|a\|^2 + \|b\|^2 - 2\,a \cdot b = 2 - 2\cos(a, b)
+    $$
+
+    In words: for normalised vectors the L2 distance is a fixed decreasing function of the cosine. The smallest distance is always the largest cosine. That is why you can L2-normalise every vector once, store it, and then use any index built for inner product or L2.
+
+    **When they differ: long vectors.** Without normalisation, inner product rewards length. Take the query $q = (1, 0)$, the point $x_1 = (0.9, 0)$ and the point $x_2 = (3, 3)$:
+
+    - L2: $\|q - x_1\|^2 = 0.01$ and $\|q - x_2\|^2 = 4 + 9 = 13$, so $x_1$ wins.
+    - Inner product: $q \cdot x_1 = 0.9$ and $q \cdot x_2 = 3$, so $x_2$ wins.
+    - Cosine: $1$ against $3 / \sqrt{18} \approx 0.71$, so $x_1$ wins.
+
+    Search by unnormalised inner product is called **maximum inner product search (MIPS)**. It appears when the vector length carries meaning. In recommendation models, for example, a user vector times an item vector is the predicted score, and the item vector's length can encode popularity. MIPS is harder for indexes: the inner product is not a distance (a vector is not always its own best match, and there is no triangle inequality). A known trick turns MIPS into L2 search. Let $\Phi$ be the largest vector norm in the database. Append $\sqrt{\Phi^2 - \|x\|^2}$ to every database vector and 0 to the query. Then $\|q' - x'\|^2 = \|q\|^2 + \Phi^2 - 2\,q \cdot x$, so the smallest L2 distance is the largest inner product.
+
+    **Use the metric the model was trained with.** Read the model card. Most text embedding models are trained with cosine similarity, and many cards tell you to normalise the outputs. Some models also need an instruction prefix. The E5 model card, for example, says to add `"query: "` and `"passage: "` to the input texts, "otherwise you will see a performance degradation". A metric or prefix mismatch does not crash anything. Results just get quietly worse.
+  ru: |
+    Три способа сказать, насколько близки два вектора $a$ и $b$:
+
+    <div class="table-wrap">
+
+    | Название | Формула | Лучшее совпадение | Зависит от длины вектора? |
+    |---|---|---|---|
+    | Расстояние L2 (евклидово) | $\|a - b\|^2 = \sum_i (a_i - b_i)^2$ | наименьшее | да |
+    | Скалярное произведение (inner product, dot product) | $a \cdot b = \sum_i a_i b_i$ | наибольшее | да |
+    | Косинусная близость (cosine similarity) | $\cos(a, b) = \dfrac{a \cdot b}{\|a\|\,\|b\|}$ | наибольшая | нет |
+
+    </div>
+
+    **Для единичных векторов все три дают одинаковый порядок.** Если $\|a\| = \|b\| = 1$, раскроем квадрат:
+
+    $$
+    \|a - b\|^2 = \|a\|^2 + \|b\|^2 - 2\,a \cdot b = 2 - 2\cos(a, b)
+    $$
+
+    Словами: для нормализованных векторов расстояние L2 — это фиксированная убывающая функция косинуса. Наименьшее расстояние — всегда наибольший косинус. Поэтому можно один раз L2-нормализовать каждый вектор, сохранить его и дальше использовать любой индекс для скалярного произведения или L2.
+
+    **Когда они расходятся: длинные векторы.** Без нормализации скалярное произведение поощряет длину. Возьмём запрос $q = (1, 0)$, точку $x_1 = (0.9, 0)$ и точку $x_2 = (3, 3)$:
+
+    - L2: $\|q - x_1\|^2 = 0.01$ и $\|q - x_2\|^2 = 4 + 9 = 13$, побеждает $x_1$.
+    - Скалярное произведение: $q \cdot x_1 = 0.9$ и $q \cdot x_2 = 3$, побеждает $x_2$.
+    - Косинус: $1$ против $3 / \sqrt{18} \approx 0.71$, побеждает $x_1$.
+
+    Поиск по ненормализованному скалярному произведению называют **поиском максимального скалярного произведения (maximum inner product search, MIPS)**. Он нужен, когда длина вектора несёт смысл. Например, в рекомендательных моделях вектор пользователя, умноженный на вектор товара, — это предсказанная оценка, и длина вектора товара может кодировать популярность. Для индексов MIPS сложнее: скалярное произведение — не расстояние (вектор не всегда лучшее совпадение для самого себя, и нет неравенства треугольника). Есть известный приём, который сводит MIPS к поиску по L2. Пусть $\Phi$ — наибольшая норма вектора в базе. Допишите к каждому вектору базы число $\sqrt{\Phi^2 - \|x\|^2}$, а к запросу — 0. Тогда $\|q' - x'\|^2 = \|q\|^2 + \Phi^2 - 2\,q \cdot x$, и наименьшее расстояние L2 — это наибольшее скалярное произведение.
+
+    **Используйте метрику, с которой обучали модель.** Читайте карточку модели (model card). Большинство текстовых моделей эмбеддингов обучены с косинусной близостью, и многие карточки велят нормализовать выходы. Некоторым моделям нужен ещё и префикс-инструкция. Например, карточка E5 велит добавлять `"query: "` и `"passage: "` к входным текстам, иначе качество упадёт («otherwise you will see a performance degradation»). Несовпадение метрики или префикса ничего не роняет. Результаты просто тихо становятся хуже.
+
+h.exact: { en: "Exact search, and what it costs", ru: "Точный поиск и его цена" }
+exact.body:
+  en: |
+    Exact search is one matrix product plus a top-k. Stack the $n$ stored vectors into a matrix $X$ of shape $n \times d$, normalised if you use cosine. For a batch of $b$ queries $Q$ ($b \times d$):
+
+    $$
+    S = Q\,X^\top \quad (b \times n), \qquad \text{result}_j = \operatorname{top-}k\big(S_{j,:}\big)
+    $$
+
+    In words: one matrix multiply gives every query–vector score. Then each row keeps its $k$ largest entries. A matrix multiply is what BLAS libraries on a CPU and tensor cores on a GPU do fastest. For the top-k you do not need a full sort: `np.argpartition` finds the $k$ best in $O(n)$, and then you sort only those $k$.
+
+    **Worked costs: 1M vectors × 768 dimensions.**
+
+    - **Memory:** $10^6 \times 768 \times 4$ bytes (float32) = 3,072,000,000 bytes = **3.07 GB** (2.86 GiB). In fp16, 1.54 GB.
+    - **Work per query:** $10^6 \times 768 = 7.68 \times 10^8$ multiply-adds, about 1.5 GFLOP.
+    - **One query on a CPU is limited by memory reads.** Each stored number is read once and used once. At roughly 50 GB/s of memory bandwidth, reading 3.07 GB takes about 60 ms per query.
+    - **Batching fixes that.** With 1,000 queries at once, every vector read is reused 1,000 times, and the job becomes a large matrix multiply: $7.68 \times 10^{11}$ multiply-adds. A data-centre GPU does that in roughly ten milliseconds or less.
+
+    **When brute force is fine.** Roughly: up to a few million vectors on a CPU at modest QPS, and up to a few tens of millions on one GPU, if the vectors fit in its memory. An 80 GB GPU holds about 50M vectors of 768 numbers in fp16 ($50 \times 10^6 \times 768 \times 2$ B = 76.8 GB), with little room left. Brute force has recall 1, needs no training, and handles deletes and filters trivially. Always keep it as your **ground truth**: you measure every ANN index against it.
+  ru: |
+    Точный поиск — это одно матричное умножение плюс top-k. Сложите $n$ сохранённых векторов в матрицу $X$ размера $n \times d$ (нормализованных, если метрика — косинус). Для batch из $b$ запросов $Q$ ($b \times d$):
+
+    $$
+    S = Q\,X^\top \quad (b \times n), \qquad \text{result}_j = \operatorname{top-}k\big(S_{j,:}\big)
+    $$
+
+    Словами: одно матричное умножение даёт оценку для каждой пары «запрос — вектор». Потом в каждой строке остаются $k$ наибольших элементов. Матричное умножение — то, что быстрее всего делают библиотеки BLAS на CPU и tensor cores на GPU. Для top-k полная сортировка не нужна: `np.argpartition` находит $k$ лучших за $O(n)$, и сортировать остаётся только эти $k$.
+
+    **Цена на примере: 1 млн векторов × 768 измерений.**
+
+    - **Память:** $10^6 \times 768 \times 4$ байта (float32) = 3 072 000 000 байт = **3.07 GB** (2.86 GiB). В fp16 — 1.54 GB.
+    - **Работа на запрос:** $10^6 \times 768 = 7.68 \times 10^8$ умножений-сложений, около 1.5 GFLOP.
+    - **Один запрос на CPU упирается в чтение памяти.** Каждое сохранённое число читается один раз и используется один раз. При пропускной способности памяти примерно 50 GB/s чтение 3.07 GB занимает около 60 мс на запрос.
+    - **Batching это исправляет.** Если запросов сразу 1 000, каждый прочитанный вектор используется 1 000 раз, и задача превращается в большое матричное умножение: $7.68 \times 10^{11}$ умножений-сложений. GPU для дата-центров делает это примерно за десяток миллисекунд или быстрее.
+
+    **Когда полного перебора достаточно.** Примерно так: до нескольких миллионов векторов на CPU при умеренном QPS и до нескольких десятков миллионов на одной GPU, если векторы влезают в её память. GPU на 80 GB вмещает около 50 млн векторов по 768 чисел в fp16 ($50 \times 10^6 \times 768 \times 2$ B = 76.8 GB), почти без запаса. У полного перебора recall равен 1, ему не нужно обучение, а удаления и фильтры он поддерживает тривиально. Всегда держите его как **эталон (ground truth)**: относительно него вы меряете любой ANN-индекс.
+
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    Exact search from scratch, then the same jobs with FAISS, a widely used vector-search library.
+
+    ```python
+    import numpy as np
+
+    def normalize(X):                          # cosine = dot product after this
+        return X / np.linalg.norm(X, axis=-1, keepdims=True)
+
+    def exact_search(X, q, k):                 # X: (n, d) unit rows, q: (d,) unit vector
+        s = X @ q                              # (n,) all cosine scores in one product
+        top = np.argpartition(-s, k - 1)[:k]   # the k best in O(n), in any order
+        return top[np.argsort(-s[top])]        # sort only those k, best first
+
+    S = Q @ X.T                                # a batch of queries: one matrix multiply, (b, n)
+    ```
+
+    ```python
+    import faiss                               # pip install faiss-cpu
+
+    d = X.shape[1]
+    faiss.normalize_L2(X); faiss.normalize_L2(Q)   # in place; float32, C-contiguous arrays
+
+    flat = faiss.IndexFlatIP(d)                # exact search: the ground truth
+    flat.add(X)
+    D_true, I_true = flat.search(Q, 10)        # I: (b, 10) ids, D: (b, 10) scores
+
+    ivf = faiss.IndexIVFFlat(faiss.IndexFlatIP(d), d, 4096, faiss.METRIC_INNER_PRODUCT)
+    ivf.train(X_sample)                        # k-means for the 4,096 centroids
+    ivf.add(X)
+    ivf.nprobe = 16                            # cells to scan per query
+
+    hnsw = faiss.IndexHNSWFlat(d, 32, faiss.METRIC_INNER_PRODUCT)   # M = 32
+    hnsw.hnsw.efConstruction = 200
+    hnsw.add(X)                                # no training step
+    hnsw.hnsw.efSearch = 64
+
+    ivfpq = faiss.IndexIVFPQ(faiss.IndexFlatL2(d), d, 4096, 96, 8)  # 96 sub-vectors × 8 bits
+    ivfpq.train(X_sample); ivfpq.add(X)        # on unit vectors, L2 order = cosine order
+
+    _, I = hnsw.search(Q, 10)
+    recall = np.mean([len(set(a) & set(b)) / 10 for a, b in zip(I, I_true)])
+    ```
+
+    Three things to notice:
+
+    - `argpartition(-s, k - 1)` puts the $k$ largest scores first in any order. Sorting only those $k$ keeps the cost $O(n + k \log k)$.
+    - IVF and IVF-PQ need a `train` step (k-means) before `add`. HNSW does not: it builds the graph as you add.
+    - The last line is the most important habit: measure recall of the ANN index against the flat index on real queries.
+  ru: |
+    Точный поиск с нуля, а потом те же задачи через FAISS — широко используемую библиотеку векторного поиска.
+
+    ```python
+    import numpy as np
+
+    def normalize(X):                          # после этого косинус = скалярное произведение
+        return X / np.linalg.norm(X, axis=-1, keepdims=True)
+
+    def exact_search(X, q, k):                 # X: (n, d) единичные строки, q: (d,) единичный вектор
+        s = X @ q                              # (n,) все косинусы одним умножением
+        top = np.argpartition(-s, k - 1)[:k]   # k лучших за O(n), в любом порядке
+        return top[np.argsort(-s[top])]        # сортируем только эти k, лучший первым
+
+    S = Q @ X.T                                # batch запросов: одно матричное умножение, (b, n)
+    ```
+
+    ```python
+    import faiss                               # pip install faiss-cpu
+
+    d = X.shape[1]
+    faiss.normalize_L2(X); faiss.normalize_L2(Q)   # на месте; массивы float32, C-contiguous
+
+    flat = faiss.IndexFlatIP(d)                # точный поиск: эталон
+    flat.add(X)
+    D_true, I_true = flat.search(Q, 10)        # I: (b, 10) id, D: (b, 10) оценки
+
+    ivf = faiss.IndexIVFFlat(faiss.IndexFlatIP(d), d, 4096, faiss.METRIC_INNER_PRODUCT)
+    ivf.train(X_sample)                        # k-means для 4 096 центроидов
+    ivf.add(X)
+    ivf.nprobe = 16                            # сколько ячеек смотреть на запрос
+
+    hnsw = faiss.IndexHNSWFlat(d, 32, faiss.METRIC_INNER_PRODUCT)   # M = 32
+    hnsw.hnsw.efConstruction = 200
+    hnsw.add(X)                                # шага обучения нет
+    hnsw.hnsw.efSearch = 64
+
+    ivfpq = faiss.IndexIVFPQ(faiss.IndexFlatL2(d), d, 4096, 96, 8)  # 96 подвекторов × 8 бит
+    ivfpq.train(X_sample); ivfpq.add(X)        # на единичных векторах порядок L2 = порядок косинуса
+
+    _, I = hnsw.search(Q, 10)
+    recall = np.mean([len(set(a) & set(b)) / 10 for a, b in zip(I, I_true)])
+    ```
+
+    На что обратить внимание:
+
+    - `argpartition(-s, k - 1)` ставит $k$ наибольших оценок вперёд в любом порядке. Сортировка только этих $k$ оставляет цену $O(n + k \log k)$.
+    - IVF и IVF-PQ требуют шага `train` (k-means) до `add`. HNSW — нет: граф строится по мере добавления.
+    - Последняя строка — самая важная привычка: мерить recall ANN-индекса относительно flat-индекса на реальных запросах.
+
+h.ivf: { en: "IVF: search only the nearby clusters", ru: "IVF: ищем только в ближних кластерах" }
+ivf.body:
+  en: |
+    **IVF** (inverted file) comes from the same paper as PQ (Jégou, Douze and Schmid, 2011). It works like a library index: first find the right shelf, then look only there.
+
+    1. **Train:** run k-means on a sample of the vectors to get `nlist` centroids. This is the *coarse quantizer*. Each centroid owns a cell: the region of space closer to it than to any other centroid.
+    2. **Add:** put each vector into the list of its nearest centroid. This is the *inverted list* of that cell. Each vector is stored once.
+    3. **Search:** compare the query with all `nlist` centroids. Scan the lists of the `nprobe` closest cells exactly, and return the best $k$ from them.
+
+    **Cost per query**, if the lists have about equal size:
+
+    $$
+    \text{distances} \approx \text{nlist} + \frac{\text{nprobe}}{\text{nlist}} \cdot n
+    $$
+
+    In words: the centroid comparisons, plus the share of the database that sits in the probed cells. Example: $n$ = 1M, nlist = 4,096 and nprobe = 16. The lists hold about $10^6 / 4096 \approx 244$ vectors each, so a query computes $4096 + 16 \times 244 \approx 8{,}000$ distances instead of 1,000,000, about 125× fewer.
+
+    **Why recall is below 1: borders.** The query's true nearest neighbour can sit just across a cell border, in a cell whose centroid is not among the `nprobe` closest. The explorer above shows such a case. More probes catch more of them:
+
+    - `nprobe` up → recall up, speed down. At `nprobe = nlist` you scan everything, and IVF becomes exact search.
+    - `nlist` up → smaller cells, fewer vectors per probe, but more border cases and more centroids to compare. You need a larger `nprobe` for the same recall.
+
+    IVF is simple, memory-light (the vectors plus an id each) and easy to combine with compression. Its weak spots are the training step and data that drift away from the trained centroids.
+  ru: |
+    **IVF** (inverted file, инвертированный файл) — из той же статьи, что и PQ (Jégou, Douze, Schmid, 2011). Он работает как каталог в библиотеке: сначала найти нужную полку, потом искать только на ней.
+
+    1. **Обучение:** k-means на выборке векторов даёт `nlist` центроидов. Это *грубый квантизатор* (coarse quantizer). Каждому центроиду принадлежит ячейка: область пространства, которая ближе к нему, чем к любому другому центроиду.
+    2. **Добавление:** каждый вектор кладётся в список своего ближайшего центроида. Это *инвертированный список* (inverted list) ячейки. Каждый вектор хранится один раз.
+    3. **Поиск:** запрос сравнивается со всеми `nlist` центроидами. Списки `nprobe` ближайших ячеек просматриваются точно, и из них возвращаются $k$ лучших.
+
+    **Цена запроса**, если списки примерно одного размера:
+
+    $$
+    \text{distances} \approx \text{nlist} + \frac{\text{nprobe}}{\text{nlist}} \cdot n
+    $$
+
+    Словами: сравнения с центроидами плюс та доля базы, что лежит в проверенных ячейках. Пример: $n$ = 1 млн, nlist = 4 096, nprobe = 16. В каждом списке около $10^6 / 4096 \approx 244$ векторов, поэтому запрос считает $4096 + 16 \times 244 \approx 8\,000$ расстояний вместо 1 000 000, примерно в 125 раз меньше.
+
+    **Почему recall меньше 1: границы.** Настоящий ближайший сосед запроса может лежать сразу за границей ячейки, в ячейке, чей центроид не попал в `nprobe` ближайших. В обозревателе выше есть такой пример. Больше проверенных ячеек — больше таких случаев поймано:
+
+    - `nprobe` больше → recall выше, скорость ниже. При `nprobe = nlist` просматривается всё, и IVF превращается в точный поиск.
+    - `nlist` больше → ячейки мельче, в каждой проверке меньше векторов, но больше случаев у границ и больше центроидов для сравнения. Для того же recall нужен больший `nprobe`.
+
+    IVF прост, экономен по памяти (векторы плюс по одному id) и легко сочетается со сжатием. Его слабые места — шаг обучения и данные, которые со временем уходят от обученных центроидов.
+
+ivfdeep.teaser: { en: "choosing nlist and nprobe: FAISS's guidance, training data, and an HNSW coarse quantizer", ru: "как выбрать nlist и nprobe: рекомендации FAISS, данные для обучения и HNSW как грубый квантизатор" }
+ivfdeep.body:
+  en: |
+    Interviewers ask "how would you set nlist?", and a guess is a weak answer. Here is the published rule of thumb and how to tune from it.
+
+    **FAISS's guidance** (FAISS wiki, "Guidelines to choose an index"): below 1M vectors, use IVF with K centroids, "Where K is 4\*sqrt(N) to 16\*sqrt(N), with N the size of the dataset." For larger sets it suggests IVF65536 for 1M–10M vectors, IVF262144 ($2^{18}$) for 10M–100M and IVF1048576 ($2^{20}$) for 100M–1B, each with an HNSW index (`_HNSW32`) to find the nearest centroids. For training it says: "You will need between 30\*K and 256\*K vectors for training (the more the better)."
+
+    Worked example for $N$ = 1M: $4\sqrt{N} = 4{,}000$ and $16\sqrt{N} = 16{,}000$, so nlist = 4,096 is a reasonable start. Training then needs $30 \times 4096 \approx 123{,}000$ to $256 \times 4096 \approx 1{,}05$ million vectors, so for 1M vectors you can simply train on all of them.
+
+    **Why an HNSW coarse quantizer at large nlist.** With $2^{20}$ centroids, comparing the query with every centroid costs about a million distances, as much as brute force over 1M vectors. An HNSW index over the centroids finds the closest ones in a small fraction of that.
+
+    **Tuning nprobe.** Fix nlist, then sweep nprobe (1, 2, 4, 8, …) on a few thousand real queries, measuring recall@k against exact search and latency. Pick the smallest nprobe that meets your recall target. Recall usually climbs fast at first and then flattens, so the last few points of recall are the expensive ones.
+
+    **Unbalanced lists.** k-means on real data gives cells of very different sizes. A query that lands in a huge cell is slow, which hurts p99 latency. Check the list-size distribution after training. If the data later drift (new topics, a new language), new vectors pile into a few cells and both recall and latency get worse. Retrain the centroids and rebuild periodically.
+  ru: |
+    Интервьюеры спрашивают «как вы выберете nlist?», и догадка — слабый ответ. Вот опубликованное эмпирическое правило и как от него настраиваться.
+
+    **Рекомендация FAISS** (вики FAISS, «Guidelines to choose an index»): до 1 млн векторов берите IVF с K центроидами, где K от 4√N до 16√N, а N — размер датасета («Where K is 4\*sqrt(N) to 16\*sqrt(N), with N the size of the dataset»). Для больших наборов там предлагают IVF65536 для 1–10 млн векторов, IVF262144 ($2^{18}$) для 10–100 млн и IVF1048576 ($2^{20}$) для 100 млн – 1 млрд, каждый раз с индексом HNSW (`_HNSW32`) для поиска ближайших центроидов. Про обучение там сказано: нужно от 30·K до 256·K векторов, и чем больше, тем лучше («You will need between 30\*K and 256\*K vectors for training (the more the better)»).
+
+    Пример для $N$ = 1 млн: $4\sqrt{N} = 4\,000$ и $16\sqrt{N} = 16\,000$, поэтому nlist = 4 096 — разумный старт. Обучению тогда нужно от $30 \times 4096 \approx 123\,000$ до $256 \times 4096 \approx 1{,}05$ млн векторов, так что для 1 млн векторов можно просто обучаться на всех.
+
+    **Зачем HNSW как грубый квантизатор при большом nlist.** При $2^{20}$ центроидах сравнить запрос с каждым — это около миллиона расстояний, столько же, сколько полный перебор по 1 млн векторов. Индекс HNSW по центроидам находит ближайшие за малую долю этой работы.
+
+    **Настройка nprobe.** Зафиксируйте nlist и переберите nprobe (1, 2, 4, 8, …) на нескольких тысячах реальных запросов, измеряя recall@k относительно точного поиска и задержку. Возьмите наименьший nprobe, который даёт нужный recall. Обычно recall сначала быстро растёт, а потом выходит на плато, поэтому последние пункты recall самые дорогие.
+
+    **Несбалансированные списки.** k-means на реальных данных даёт ячейки очень разного размера. Запрос, попавший в огромную ячейку, медленный, и это портит задержку p99. Проверьте распределение размеров списков после обучения. Если данные потом сдвигаются (новые темы, новый язык), новые векторы скапливаются в нескольких ячейках, и ухудшаются и recall, и задержка. Периодически переобучайте центроиды и перестраивайте индекс.
+
+h.hnsw: { en: "HNSW: walk a layered graph", ru: "HNSW: прогулка по графу из слоёв" }
+hnsw.body:
+  en: |
+    **HNSW** (Hierarchical Navigable Small World graphs, Malkov and Yashunin) links every vector to some of its nearest neighbours. Search walks along the links towards the query. The trick that makes it fast is a hierarchy of layers, a bit like an express road network on top of local streets.
+
+    - **Layer 0** holds every vector, each linked to nearby vectors.
+    - **Higher layers** hold fewer and fewer vectors. Each vector gets a random top layer $l = \lfloor -\ln(U) \cdot m_L \rfloor$ with $U$ uniform in (0, 1). The paper suggests $m_L = 1/\ln M$, so roughly 1 in $M$ vectors reaches layer 1, 1 in $M^2$ reaches layer 2, and so on. On sparse upper layers the links are long and cross the space in a few hops.
+
+    **Search** (Algorithm 5 in the paper):
+
+    1. Start at the **entry point** on the top layer.
+    2. On each upper layer, search **greedily**: move to the linked node closest to the query while that gets closer. Then drop to the same node on the layer below.
+    3. On layer 0, run a **beam search** with a list of the `efSearch` best candidates found so far (called `ef`). Expand the closest unexpanded candidate, compute distances to its neighbours, keep the best `ef`. Stop when no candidate can improve the list. Return the best $k$ (so `ef` must be at least $k$).
+
+    **Parameters:**
+
+    - **M**: links per node. The paper allows up to $M$ links per node on upper layers and up to $M_{max0} = 2M$ on layer 0, and calls $2M$ "a good choice". hnswlib's docs say "M=12-48 is ok for the most of the use cases". Larger M: better recall at high-recall settings and on high-dimensional data, but more memory and slower build.
+    - **efConstruction**: the beam width used while inserting a vector. It must be large enough that the neighbours found are good (the paper: recall close to 1 during construction, "0.95 is enough"). Larger: better graph, slower build.
+    - **efSearch**: the beam width at query time. This is the knob you tune online: larger `ef` → higher recall, slower queries.
+
+    **Trade-offs.** HNSW gives high recall at low latency, often the best among in-memory indexes on recall-vs-speed benchmarks. In return:
+
+    - **The whole index sits in RAM**: the full vectors plus the links.
+    - **Build is slow**: each insert is itself a search with `efConstruction`.
+    - **Deletes are hard**: removing a node can cut paths through the graph. Libraries mark deleted nodes instead and skip them in results.
+  ru: |
+    **HNSW** (Hierarchical Navigable Small World graphs, Malkov и Yashunin) связывает каждый вектор с несколькими ближайшими соседями. Поиск идёт по связям к запросу. Скорость даёт иерархия слоёв — примерно как сеть скоростных трасс поверх местных улиц.
+
+    - **Слой 0** содержит все векторы, каждый связан с ближними.
+    - **Верхние слои** содержат всё меньше векторов. Каждому вектору случайно назначается верхний слой $l = \lfloor -\ln(U) \cdot m_L \rfloor$, где $U$ равномерно в (0, 1). Статья предлагает $m_L = 1/\ln M$, поэтому примерно 1 из $M$ векторов попадает на слой 1, 1 из $M^2$ — на слой 2, и так далее. На редких верхних слоях связи длинные и пересекают пространство за несколько шагов.
+
+    **Поиск** (Algorithm 5 в статье):
+
+    1. Начинаем с **точки входа** (entry point) на верхнем слое.
+    2. На каждом верхнем слое ищем **жадно** (greedy): переходим к связанному узлу, ближайшему к запросу, пока это приближает. Затем спускаемся в тот же узел на слой ниже.
+    3. На слое 0 запускаем **поиск с пучком** (beam search) со списком из `efSearch` лучших найденных кандидатов (его называют `ef`). Раскрываем ближайшего нераскрытого кандидата, считаем расстояния до его соседей, оставляем `ef` лучших. Останавливаемся, когда ни один кандидат не может улучшить список. Возвращаем $k$ лучших (поэтому `ef` должен быть не меньше $k$).
+
+    **Параметры:**
+
+    - **M** — число связей на узел. Статья разрешает до $M$ связей на узел на верхних слоях и до $M_{max0} = 2M$ на слое 0 и называет $2M$ «хорошим выбором». В документации hnswlib сказано, что M = 12–48 подходит для большинства случаев («M=12-48 is ok for the most of the use cases»). Больше M — лучше recall в режиме высокого recall и на данных большой размерности, но больше памяти и медленнее построение.
+    - **efConstruction** — ширина пучка при вставке вектора. Она должна быть достаточно большой, чтобы найденные соседи были хорошими (в статье: recall при построении близок к 1, «0.95 is enough»). Больше — лучше граф, медленнее построение.
+    - **efSearch** — ширина пучка при запросе. Это ручка, которую крутят в проде: больше `ef` → выше recall, медленнее запросы.
+
+    **Компромиссы.** HNSW даёт высокий recall при низкой задержке, на бенчмарках recall против скорости часто лучший среди индексов в памяти. Взамен:
+
+    - **Весь индекс лежит в RAM**: полные векторы плюс связи.
+    - **Построение медленное**: каждая вставка — сама по себе поиск с `efConstruction`.
+    - **Удалять трудно**: удаление узла может разрезать пути в графе. Поэтому библиотеки помечают удалённые узлы и пропускают их в результатах.
+
+hnswdeep.teaser: { en: "the memory of the links, worked out; build cost; deletes and why recall decays", ru: "память на связи с расчётом; цена построения; удаления и почему recall деградирует" }
+hnswdeep.body:
+  en: |
+    HNSW is the default in many vector databases, so a Senior candidate should be able to size it and know how it ages.
+
+    **Memory of the links, worked out.** FAISS's guideline gives "(d \* 4 + M \* 2 \* 4) bytes per vector": the float32 vector plus $2M$ links of 4 bytes on layer 0. For $d$ = 768 and $M$ = 32:
+
+    - vector: $768 \times 4$ = 3,072 B;
+    - links: $2 \times 32 \times 4$ = 256 B;
+    - total 3,328 B per vector, so the links add 8%.
+
+    The share grows when the vectors shrink. With int8 vectors (768 B) the same links are 25% of the index. With 64-byte PQ codes they are 80%: graphs and heavy compression do not mix cheaply. The paper's own estimate for the links alone (upper layers included) is about 60–450 bytes per vector for typical $M$ of 6 to 48. hnswlib's docs say "roughly M \* 8-10 bytes per stored element".
+
+    **Neighbour selection.** When a new node picks its $M$ links, HNSW does not simply take the $M$ closest nodes. Its heuristic (Algorithm 4) keeps a candidate only if it is closer to the new node than to any link already chosen. This spreads the links in different directions. The paper reports that it helps most on clustered and low-dimensional data, where plain nearest links make the search get stuck at cluster borders.
+
+    **Build cost.** Each insert runs a search with `efConstruction` on every layer the node belongs to, then updates the neighbours' link lists. So the build costs roughly $n$ searches and is much slower than adding to IVF. Builds parallelise well over threads. As a reference point, the paper built a reasonable index for 10M SIFT vectors (128 dimensions) with efConstruction = 100 in about 3 minutes on a 4-socket, 40-core server.
+
+    **Deletes.** The original paper lists "support for element updates and removal" as future work. In practice, hnswlib's `mark_deleted` "marks the element as deleted, so it will be omitted from search results". The node stays in the graph and still routes searches. With `allow_replace_deleted=True`, new elements can reuse deleted slots, which "allows to save memory". The catch: the FreshDiskANN paper (Singh et al., 2021) measured HNSW, Vamana and NSG under repeated delete-and-reinsert cycles of the same 5% of SIFT1M. All of them showed "a consistently deteriorating trend in search performance": the graph got sparser and less navigable. So with heavy churn, monitor recall and rebuild periodically.
+  ru: |
+    HNSW — индекс по умолчанию во многих векторных базах, поэтому Senior-кандидат должен уметь оценить его размер и знать, как он стареет.
+
+    **Память на связи, с расчётом.** Руководство FAISS даёт формулу «(d \* 4 + M \* 2 \* 4) байт на вектор»: вектор в float32 плюс $2M$ связей по 4 байта на слое 0. Для $d$ = 768 и $M$ = 32:
+
+    - вектор: $768 \times 4$ = 3 072 B;
+    - связи: $2 \times 32 \times 4$ = 256 B;
+    - всего 3 328 B на вектор, связи добавляют 8%.
+
+    Доля растёт, когда векторы уменьшаются. С векторами int8 (768 B) те же связи — уже 25% индекса. С кодами PQ по 64 байта — 80%: графы и сильное сжатие плохо сочетаются по памяти. Собственная оценка статьи только для связей (с верхними слоями) — около 60–450 байт на вектор при типичных $M$ от 6 до 48. В документации hnswlib сказано «примерно M \* 8–10 байт на элемент» («roughly M \* 8-10 bytes per stored element»).
+
+    **Выбор соседей.** Когда новый узел выбирает свои $M$ связей, HNSW не берёт просто $M$ ближайших. Его эвристика (Algorithm 4) оставляет кандидата, только если он ближе к новому узлу, чем к любой уже выбранной связи. Так связи расходятся в разные стороны. Статья сообщает, что это помогает сильнее всего на кластеризованных данных и данных малой размерности, где связи «только к ближайшим» заставляют поиск застревать на границах кластеров.
+
+    **Цена построения.** Каждая вставка запускает поиск с `efConstruction` на каждом слое, где есть узел, а потом обновляет списки связей соседей. Поэтому построение стоит примерно $n$ поисков и гораздо медленнее добавления в IVF. Построение хорошо распараллеливается по потокам. Для ориентира: в статье разумный индекс для 10 млн векторов SIFT (128 измерений) с efConstruction = 100 строился около 3 минут на 4-сокетном 40-ядерном сервере.
+
+    **Удаления.** В исходной статье поддержка обновления и удаления элементов («support for element updates and removal») указана как будущая работа. На практике `mark_deleted` в hnswlib помечает элемент удалённым, и он пропускается в результатах поиска («omitted from search results»). Узел остаётся в графе и по-прежнему участвует в маршрутах поиска. С `allow_replace_deleted=True` новые элементы могут занимать места удалённых, что «позволяет экономить память». Подвох: в статье FreshDiskANN (Singh и др., 2021) HNSW, Vamana и NSG проверяли повторяющимися циклами «удалить и вставить заново» одни и те же 5% SIFT1M. У всех было устойчивое ухудшение качества поиска («a consistently deteriorating trend in search performance»): граф становился реже и хуже проходимым. Поэтому при сильной текучке данных мониторьте recall и периодически перестраивайте индекс.
+
+h.pq: { en: "Product quantization: a vector in a few bytes", ru: "Product quantization: вектор в нескольких байтах" }
+pq.body:
+  en: |
+    **Product quantization** (PQ; Jégou, Douze and Schmid, 2011) compresses vectors so much that a billion of them fit in RAM, and it makes distances cheap.
+
+    **Encoding:**
+
+    1. Split each $d$-dimensional vector into $m$ sub-vectors of length $d/m$.
+    2. For each of the $m$ sub-spaces, run k-means with 256 centroids. These are the $m$ *codebooks*.
+    3. Replace each sub-vector by the index (0–255) of its nearest centroid: one byte.
+
+    So a vector becomes **$m$ bytes**. The paper calls $k^* = 256$ centroids and $m = 8$ "often a reasonable choice" for its 128-dimensional SIFT vectors.
+
+    **Compression, worked out.** A 768-dimensional float32 vector is $768 \times 4$ = 3,072 bytes. With $m$ = 96 (sub-vectors of 8 numbers) the code is 96 bytes: **32× smaller**. With $m$ = 64 it is 64 bytes, 48× smaller. The codebooks are tiny: $256 \times 768 \times 4$ B ≈ 0.79 MB in total, whatever $m$ is.
+
+    **Asymmetric distance computation (ADC).** The query is not compressed; only the database is. For each query, build a table once:
+
+    $$
+    T_{j,c} = \|q_j - c_{j,c}\|^2 \qquad (j = 1..m,\ c = 0..255)
+    $$
+
+    In words: the squared distance from the query's $j$-th sub-vector to each centroid of sub-space $j$. The table has $m \times 256$ entries and costs $256 \times d$ multiply-adds to build, as much as 256 full distances. Then the distance to any stored vector is $m$ look-ups and adds:
+
+    $$
+    \tilde d(q, x) = \sum_{j=1}^{m} T_{j,\ \text{code}_j(x)}
+    $$
+
+    For $m$ = 96, scanning 1M codes takes 96M look-up-adds and reads 96 MB, against 768M multiply-adds and 3.07 GB for exact search.
+
+    **PQ distances are approximate.** $\tilde d$ is exactly the distance from $q$ to the *decoded* vector (the centroids glued back together), not to the real $x$. Close candidates can swap places. That is why systems usually take a shortlist from PQ (say the top 100–1,000) and **rescore** it with the full vectors. The paper does the same: its re-ranking step reorders the shortlist with exact L2 distances.
+  ru: |
+    **Product quantization** (PQ; Jégou, Douze, Schmid, 2011) сжимает векторы так сильно, что миллиард их помещается в RAM, и делает расстояния дешёвыми.
+
+    **Кодирование:**
+
+    1. Разбейте каждый $d$-мерный вектор на $m$ подвекторов длины $d/m$.
+    2. В каждом из $m$ подпространств запустите k-means с 256 центроидами. Это $m$ *кодовых книг* (codebooks).
+    3. Замените каждый подвектор индексом (0–255) ближайшего центроида: один байт.
+
+    Так вектор превращается в **$m$ байт**. Статья называет $k^* = 256$ центроидов и $m = 8$ «часто разумным выбором» («often a reasonable choice») для своих 128-мерных векторов SIFT.
+
+    **Сжатие, с расчётом.** 768-мерный вектор float32 — это $768 \times 4$ = 3 072 байта. При $m$ = 96 (подвекторы по 8 чисел) код занимает 96 байт: **в 32 раза меньше**. При $m$ = 64 — 64 байта, в 48 раз меньше. Кодовые книги крошечные: всего $256 \times 768 \times 4$ B ≈ 0.79 MB при любом $m$.
+
+    **Асимметричное вычисление расстояний (asymmetric distance computation, ADC).** Запрос не сжимается, сжата только база. Для каждого запроса один раз строится таблица:
+
+    $$
+    T_{j,c} = \|q_j - c_{j,c}\|^2 \qquad (j = 1..m,\ c = 0..255)
+    $$
+
+    Словами: квадрат расстояния от $j$-го подвектора запроса до каждого центроида подпространства $j$. В таблице $m \times 256$ элементов, и её построение стоит $256 \times d$ умножений-сложений — как 256 полных расстояний. Дальше расстояние до любого сохранённого вектора — это $m$ обращений к таблице и сложений:
+
+    $$
+    \tilde d(q, x) = \sum_{j=1}^{m} T_{j,\ \text{code}_j(x)}
+    $$
+
+    При $m$ = 96 перебор 1 млн кодов — это 96 млн обращений-сложений и 96 MB чтения против 768 млн умножений-сложений и 3.07 GB у точного поиска.
+
+    **Расстояния PQ приближённые.** $\tilde d$ — это точное расстояние от $q$ до *декодированного* вектора (склеенных обратно центроидов), а не до настоящего $x$. Близкие кандидаты могут поменяться местами. Поэтому системы обычно берут у PQ короткий список (скажем, top 100–1 000) и **пересчитывают** его (rescoring) по полным векторам. В статье делают так же: шаг переранжирования (re-ranking) переупорядочивает короткий список по точным расстояниям L2.
+
+pqdeep.teaser: { en: "IVF-PQ on residuals, the cost of ids, OPQ, and how m trades memory for recall", ru: "IVF-PQ на остатках, цена id, OPQ и как m меняет память на recall" }
+pqdeep.body:
+  en: |
+    IVF-PQ is the classic way to put hundreds of millions of vectors on one machine, so expect to explain how it is built and what it really costs.
+
+    **IVF-PQ encodes residuals** (the paper's IVFADC). First assign each vector to its IVF cell $c$. Then encode the *residual* $r = x - c$ with PQ, not $x$ itself. Residuals are small and look alike across cells, so the same 256 centroids per sub-space describe them more precisely: "encoding the residual is more precise than encoding the vector itself". At query time the look-up table is built for the query's residual $q - c$ in each probed cell, so a query builds one table per probed cell.
+
+    **Ids cost memory too.** Each entry of an inverted list holds a vector id next to the code. The paper's entry is an identifier of 8–32 bits plus the code. FAISS stores 64-bit ids: its `IndexIVFPQ` takes `ceil(M * nbits/8) + 8` bytes per vector. For $m$ = 64 that is 72 bytes, not 64. On 100M vectors the ids alone are 0.8 GB. (The [CLIP page](../../cv/contrastive-clip/#product) quotes 6.4 GB for 100M images at 64 bytes: that is the codes only.)
+
+    **OPQ** (Ge, He, Ke and Sun, CVPR 2013) learns a rotation of the space before PQ. Plain PQ splits the dimensions in a fixed order, and some sub-spaces can end up with much more variance than others. The learned rotation balances them, which lowers the quantization error for the same code size. FAISS describes OPQ as "a linear transformation of the vectors to make them easier to compress".
+
+    **Choosing m.** More sub-quantizers mean more bytes and better distances. In the experiment below, recall@10 of a pure PQ scan rises steeply from $m$ = 4 to $m$ = 16. Rules that hold in practice: $d$ must divide by $m$; sub-vectors of 4–16 numbers are common; and if recall is still short, add rescoring before adding bytes. Some fast implementations use 4-bit codes (16 centroids per sub-space) so the look-up table fits in SIMD registers. FAISS's guidelines mention OPQ with 4-bit PQ, giving "M/2 bytes per vector".
+  ru: |
+    IVF-PQ — классический способ уместить сотни миллионов векторов на одной машине, поэтому будьте готовы объяснить, как он устроен и сколько стоит на самом деле.
+
+    **IVF-PQ кодирует остатки** (в статье — IVFADC). Сначала каждый вектор попадает в свою ячейку IVF $c$. Потом PQ кодирует не сам $x$, а *остаток* (residual) $r = x - c$. Остатки маленькие и похожи друг на друга в разных ячейках, поэтому те же 256 центроидов на подпространство описывают их точнее: кодировать остаток точнее, чем сам вектор («encoding the residual is more precise than encoding the vector itself»). При запросе таблица строится для остатка запроса $q - c$ в каждой проверяемой ячейке, то есть одна таблица на проверяемую ячейку.
+
+    **Id тоже стоят памяти.** Каждая запись инвертированного списка хранит id вектора рядом с кодом. В статье запись — идентификатор на 8–32 бита плюс код. FAISS хранит 64-битные id: его `IndexIVFPQ` занимает `ceil(M * nbits/8) + 8` байт на вектор. При $m$ = 64 это 72 байта, а не 64. На 100 млн векторов одни id — это 0.8 GB. (На [странице про CLIP](../../cv/contrastive-clip/#product) указано 6.4 GB для 100 млн картинок по 64 байта: это только коды.)
+
+    **OPQ** (Ge, He, Ke, Sun, CVPR 2013) обучает поворот пространства перед PQ. Обычный PQ делит измерения в фиксированном порядке, и в одних подпространствах может оказаться гораздо больше разброса, чем в других. Обученный поворот выравнивает их, и ошибка квантизации при том же размере кода падает. FAISS описывает OPQ как линейное преобразование векторов, которое облегчает их сжатие («a linear transformation of the vectors to make them easier to compress»).
+
+    **Как выбрать m.** Больше подквантизаторов — больше байт и точнее расстояния. В эксперименте ниже recall@10 у чистого перебора PQ круто растёт от $m$ = 4 до $m$ = 16. Правила, которые работают на практике: $d$ должно делиться на $m$; подвекторы по 4–16 чисел — обычное дело; а если recall всё ещё не хватает, сначала добавьте rescoring, а потом уже байты. Некоторые быстрые реализации используют 4-битные коды (16 центроидов на подпространство), чтобы таблица поиска помещалась в регистры SIMD. Руководство FAISS упоминает OPQ с 4-битным PQ, что даёт «M/2 байт на вектор» («M/2 bytes per vector»).
+
+h.sq: { en: "Scalar and binary quantization", ru: "Скалярная и бинарная квантизация" }
+sq.body:
+  en: |
+    Two simpler ways to shrink vectors, close relatives of [quantizing model weights](../quantization/#quant): map each number to a small grid.
+
+    - **fp16 or bf16:** 2 bytes per number instead of 4. Almost no loss for embeddings. 768 dimensions → 1,536 B.
+    - **int8 scalar quantization:** each dimension gets its own range (a minimum and a maximum learned from the data), and each number becomes one of 256 levels in that range. 4× smaller: 768 B. Distances can be computed with fast integer instructions. Recall usually drops a little.
+    - **Binary quantization:** keep only the sign of each number, 1 bit per dimension. 32× smaller: 768 dimensions → 96 B. The distance is the **Hamming distance**: XOR the two bit strings and count the ones (popcount). For 768 bits that is 12 XORs and 12 popcounts on 64-bit words, very fast. The loss is large, so binary works as a first filter, not on its own.
+
+    **Rescoring brings the recall back.** Take a larger shortlist with the compressed vectors, then recompute the distances for that shortlist with the full-precision vectors and keep the top $k$. pgvector's README shows exactly this pattern: take the top 20 by Hamming distance on binary codes, then "re-rank by the original vectors" with cosine and return 5. Qdrant's docs say binary quantization "is only efficient for high-dimensional vectors", and they rescore binary results by default.
+
+    The full vectors for rescoring must live somewhere, but not necessarily in RAM. A shortlist of a few hundred vectors per query can be read from SSD.
+  ru: |
+    Два более простых способа уменьшить векторы — близкие родственники [квантизации весов модели](../quantization/#quant): каждое число переводится на маленькую сетку.
+
+    - **fp16 или bf16:** 2 байта на число вместо 4. Для эмбеддингов потерь почти нет. 768 измерений → 1 536 B.
+    - **Скалярная квантизация int8:** у каждого измерения свой диапазон (минимум и максимум, найденные по данным), и каждое число становится одним из 256 уровней в этом диапазоне. В 4 раза меньше: 768 B. Расстояния можно считать быстрыми целочисленными инструкциями. Recall обычно немного падает.
+    - **Бинарная квантизация:** от каждого числа остаётся только знак, 1 бит на измерение. В 32 раза меньше: 768 измерений → 96 B. Расстояние — **расстояние Хэмминга** (Hamming distance): XOR двух строк битов и подсчёт единиц (popcount). Для 768 бит это 12 операций XOR и 12 popcount на 64-битных словах, очень быстро. Потери большие, поэтому бинарный вариант работает как первый фильтр, а не сам по себе.
+
+    **Rescoring возвращает recall.** Возьмите по сжатым векторам список подлиннее, потом пересчитайте для него расстояния по полным векторам и оставьте top $k$. В README pgvector показан именно такой шаблон: взять top 20 по расстоянию Хэмминга на бинарных кодах, потом переранжировать по исходным векторам («re-rank by the original vectors») по косинусу и вернуть 5. В документации Qdrant сказано, что бинарная квантизация эффективна только для векторов большой размерности («only efficient for high-dimensional vectors»), и результаты бинарного поиска там по умолчанию пересчитываются.
+
+    Полные векторы для rescoring где-то должны лежать, но не обязательно в RAM. Короткий список из нескольких сотен векторов на запрос можно прочитать с SSD.
+
+h.other: { en: "Other index families", ru: "Другие семейства индексов" }
+other.body:
+  en: |
+    Two older ideas still come up in interviews:
+
+    - **KD-trees and ball trees** split the space with a tree. They are exact and fast in low dimensions (up to about 10–20) and lose their advantage in high dimensions, where a query must visit most branches. Details are on the [classic ML page](../../core/classic-ml/#knn).
+    - **Locality-sensitive hashing (LSH)** uses random projections so that close vectors tend to land in the same hash bucket. It has clean theoretical guarantees and was the classic ANN method. On dense embeddings, graph and quantization indexes usually reach the same recall with much less work, so LSH is now rare in production vector search. FAISS keeps an `IndexLSH` (binary codes from random rotations).
+  ru: |
+    Две идеи постарше всё ещё всплывают на собеседованиях:
+
+    - **KD-деревья и ball tree** делят пространство деревом. Они точные и быстрые в малых размерностях (примерно до 10–20) и теряют преимущество в больших, где запросу приходится обходить большинство ветвей. Подробности — на [странице про классический ML](../../core/classic-ml/#knn).
+    - **Locality-sensitive hashing (LSH)** использует случайные проекции, чтобы близкие векторы чаще попадали в одну корзину хэша. У него чистые теоретические гарантии, и это был классический метод ANN. На плотных эмбеддингах графовые и квантизационные индексы обычно дают тот же recall за гораздо меньшую работу, поэтому в продакшен-векторном поиске LSH теперь редкость. В FAISS есть `IndexLSH` (бинарные коды через случайные повороты).
+
+otherdeep.teaser: { en: "DiskANN for SSD-resident billion-scale graphs, and ScaNN's anisotropic quantization", ru: "DiskANN — граф на SSD для миллиардов векторов, и анизотропная квантизация ScaNN" }
+otherdeep.body:
+  en: |
+    Two well-known designs go beyond "everything in RAM". Name them only with what their papers claim.
+
+    **DiskANN** (Subramanya et al., NeurIPS 2019) keeps the graph on an SSD. Its graph algorithm, **Vamana**, builds a graph with a small diameter, so a search needs few hops, and each hop is an SSD read. The system design: "The graph index along with the full-precision vectors of the dataset are stored on the disk, while compressed vectors are cached in memory." The compressed vectors are PQ codes, "e.g., 32 bytes per data point", used to steer the search. A node's links and its full vector sit in the same 4 KB disk sector, so the final ranking uses exact distances with no extra reads. The headline result: a billion-point index on "a single workstation with just 64GB RAM and an inexpensive solid-state drive", with "> 5000 queries a second with < 3ms mean latency and 95%+ 1-recall@1" on SIFT1B, using 16 cores. Follow-ups add streaming updates (FreshDiskANN) and label filters (Filtered-DiskANN).
+
+    **ScaNN** (Guo et al., ICML 2020, Google) targets maximum inner product search. Classic quantization minimises the reconstruction error of each vector, in every direction equally. The paper argues that for inner-product search the error *parallel* to the data point matters more than the error orthogonal to it, because the top results are the points with the largest inner products. Its *anisotropic* loss penalises the parallel component of the residual more heavily. The paper reports state-of-the-art results on ann-benchmarks.com at the time.
+  ru: |
+    Две известные конструкции выходят за рамки «всё в RAM». Называйте их только с тем, что утверждают их статьи.
+
+    **DiskANN** (Subramanya и др., NeurIPS 2019) держит граф на SSD. Его графовый алгоритм **Vamana** строит граф с малым диаметром, поэтому поиску нужно мало шагов, а каждый шаг — это чтение с SSD. Устройство системы: граф и полные векторы датасета лежат на диске, а сжатые векторы — в памяти («The graph index along with the full-precision vectors of the dataset are stored on the disk, while compressed vectors are cached in memory»). Сжатые векторы — это коды PQ, «например, 32 байта на точку» («e.g., 32 bytes per data point»), по ним направляется поиск. Связи узла и его полный вектор лежат в одном 4-килобайтном секторе диска, поэтому итоговое ранжирование идёт по точным расстояниям без лишних чтений. Главный результат: индекс на миллиард точек на одной рабочей станции всего с 64 GB RAM и недорогим SSD; на SIFT1B — больше 5 000 запросов в секунду при средней задержке меньше 3 мс и 1-recall@1 выше 95%, на 16 ядрах. Продолжения добавляют потоковые обновления (FreshDiskANN) и фильтры по меткам (Filtered-DiskANN).
+
+    **ScaNN** (Guo и др., ICML 2020, Google) нацелен на поиск максимального скалярного произведения. Классическая квантизация минимизирует ошибку восстановления каждого вектора одинаково во всех направлениях. Статья утверждает, что для поиска по скалярному произведению ошибка, *параллельная* точке данных, важнее ортогональной, потому что лучшие результаты — точки с наибольшим скалярным произведением. Её *анизотропный* лосс сильнее штрафует параллельную компоненту остатка. Статья сообщает о лучших на тот момент результатах на ann-benchmarks.com.
+
+h.measure: { en: "Measuring an index", ru: "Как измерять индекс" }
+measure.body:
+  en: |
+    **recall@k** compares the index with exact search on the same vectors:
+
+    $$
+    \text{recall@}k = \frac{|\,\text{ANN top-}k \;\cap\; \text{exact top-}k\,|}{k}
+    $$
+
+    In words: of the $k$ true nearest neighbours, how many did the index return? Order inside the top $k$ does not matter. Average it over many queries. Papers sometimes write "1-recall@1" (did the true nearest neighbour come first?) or "10-recall@10"; the definition is the same idea.
+
+    **How to measure it properly:**
+
+    1. Take a sample of **real queries**, a few thousand, from logs if you have them. Random database vectors used as queries give optimistic numbers.
+    2. Run **exact search** for them (a flat index, a GPU, a batch job) and store the true top-$k$. This is the ground truth.
+    3. Run the ANN index at several settings (nprobe, ef) and record recall@k, latency and memory for each.
+
+    **The full scorecard**, not just recall:
+
+    - **Latency**: p50 and p99 (the median and the slowest 1%), measured at the target QPS and with your real filters. A single number from an idle machine hides queueing.
+    - **Throughput (QPS)** at that latency, per machine.
+    - **Memory**: the whole index, not just the raw vectors.
+    - **Build time**, and update speed if data change.
+
+    **Reading recall–QPS curves.** ann-benchmarks.com plots recall against queries per second. Each line is one algorithm, and each point on it is one parameter setting. Up and to the right is better. Compare algorithms at **your** target recall (for example 0.9 or 0.95), not at their best point. Remember the setup: the ann-benchmarks README says "All benchmarks are single-CPU", on its standard datasets (SIFT, GloVe, GIST and others). big-ann-benchmarks ran competitions at larger scale. Its NeurIPS'23 edition had filtered, out-of-distribution, sparse and streaming tracks and ranked entries by QPS at 90% recall. The out-of-distribution track exists because "the database and query index have different distributions": text queries against image vectors, as in your own cross-modal search. So benchmark winners are a shortlist, and the final choice comes from a test on your data.
+  ru: |
+    **recall@k** сравнивает индекс с точным поиском по тем же векторам:
+
+    $$
+    \text{recall@}k = \frac{|\,\text{ANN top-}k \;\cap\; \text{exact top-}k\,|}{k}
+    $$
+
+    Словами: сколько из $k$ настоящих ближайших соседей вернул индекс? Порядок внутри top $k$ не важен. Усредняйте по многим запросам. В статьях иногда пишут «1-recall@1» (пришёл ли настоящий ближайший сосед первым?) или «10-recall@10»; идея определения та же.
+
+    **Как мерить правильно:**
+
+    1. Возьмите выборку **реальных запросов**, несколько тысяч, из логов, если они есть. Случайные векторы базы в роли запросов дают слишком оптимистичные цифры.
+    2. Запустите для них **точный поиск** (flat-индекс, GPU, batch-задача) и сохраните настоящий top-$k$. Это эталон (ground truth).
+    3. Запустите ANN-индекс при нескольких настройках (nprobe, ef) и запишите для каждой recall@k, задержку и память.
+
+    **Полная карточка оценки**, а не только recall:
+
+    - **Задержка**: p50 и p99 (медиана и самый медленный 1%), измеренные при целевом QPS и с вашими реальными фильтрами. Одно число с простаивающей машины скрывает очереди.
+    - **Пропускная способность (QPS)** при этой задержке, на одну машину.
+    - **Память**: весь индекс, а не только сырые векторы.
+    - **Время построения** и скорость обновлений, если данные меняются.
+
+    **Как читать кривые recall–QPS.** ann-benchmarks.com рисует recall против числа запросов в секунду. Каждая линия — один алгоритм, каждая точка на ней — одна настройка параметров. Лучше — выше и правее. Сравнивайте алгоритмы при **вашем** целевом recall (например, 0.9 или 0.95), а не в их лучшей точке. Помните про условия: в README ann-benchmarks сказано, что все замеры на одном CPU («All benchmarks are single-CPU»), на стандартных датасетах (SIFT, GloVe, GIST и других). big-ann-benchmarks проводил соревнования большего масштаба. В выпуске NeurIPS'23 были треки с фильтрами, со сдвигом распределения (out-of-distribution), разреженный и потоковый, а участников ранжировали по QPS при recall 90%. Трек со сдвигом распределения появился потому, что у базы и запросов разные распределения («the database and query index have different distributions»): текстовые запросы против векторов картинок, как в вашем собственном кросс-модальном поиске. Поэтому победители бенчмарков — это короткий список кандидатов, а окончательный выбор делает тест на ваших данных.
+measure.after:
+  en: |
+    **ANN recall is not retrieval quality.** The two are easy to mix up in an interview:
+
+    - **ANN recall** asks: did the index return the same neighbours as exact search *with the same embeddings*? It measures the index.
+    - **Retrieval relevance** asks: are the returned documents relevant to the question, judged by people or labelled data? It measures the embeddings, chunking, filters and ranking together. Metrics such as recall@k against gold chunks, MRR and nDCG are on the [LLM evaluation page](../llm-evaluation/#rag).
+
+    An index with 0.99 recall on a weak embedding model faithfully returns the wrong documents. Exact search does not fix a bad model. The other way round, an index at 0.9 recall may cost little relevance when the missed neighbours are near-ties with the ones returned, but that is something to measure, not assume. Track both: ANN recall to tune the index, relevance to tune the system.
+  ru: |
+    **ANN recall — это не качество поиска.** На собеседовании их легко перепутать:
+
+    - **ANN recall** спрашивает: вернул ли индекс тех же соседей, что и точный поиск, *на тех же эмбеддингах*? Это мера индекса.
+    - **Релевантность поиска** (retrieval relevance) спрашивает: подходят ли найденные документы к вопросу по оценке людей или по размеченным данным? Это мера эмбеддингов, нарезки на чанки, фильтров и ранжирования вместе. Метрики вроде recall@k по золотым чанкам, MRR и nDCG — на [странице про оценку LLM](../llm-evaluation/#rag).
+
+    Индекс с recall 0.99 на слабой модели эмбеддингов добросовестно возвращает не те документы. Точный поиск плохую модель не исправит. И наоборот, индекс с recall 0.9 может почти не терять в релевантности, если пропущенные соседи почти так же близки, как найденные. Но это нужно измерить, а не предполагать. Следите за обоими: ANN recall — чтобы настроить индекс, релевантность — чтобы настроить систему.
+
+h.memory: { en: "How much memory: choosing by budget", ru: "Сколько памяти: выбор по бюджету" }
+memory.intro:
+  en: |
+    Memory usually decides the index before speed does. The arithmetic is simple: bytes per vector times the number of vectors. Try the planner, then see the worked 100M case below.
+  ru: |
+    Индекс чаще выбирает память, а не скорость. Арифметика простая: байты на вектор, умноженные на число векторов. Попробуйте планировщик, а ниже разобран пример на 100 млн.
+memory.teaser: { en: "100M × 768 worked out: flat, fp16, int8, PQ, binary, HNSW links, and what fits one machine", ru: "100 млн × 768 с расчётом: flat, fp16, int8, PQ, binary, связи HNSW и что влезает в одну машину" }
+memory.body:
+  en: |
+    A Senior answer turns "we have 100M documents" into gigabytes and a machine count within a minute. Here is the whole table for 100M vectors of 768 dimensions (GB = $10^9$ bytes):
+
+    <div class="table-wrap">
+
+    | Option | Bytes per vector | Total for 100M |
+    |---|---|---|
+    | flat fp32 | $768 \times 4$ = 3,072 | **307.2 GB** |
+    | flat fp16 | $768 \times 2$ = 1,536 | 153.6 GB |
+    | flat int8 | 768 | 76.8 GB |
+    | IVF-PQ, $m$ = 96 | 96 + 8 (id) = 104 | 10.4 GB |
+    | IVF-PQ, $m$ = 64 | 64 + 8 = 72 | 7.2 GB |
+    | binary (1 bit / dimension) | 768 / 8 = 96 | 9.6 GB |
+    | HNSW links, $M$ = 32 (add to the vectors) | $2 \times 32 \times 4$ = 256 | + 25.6 GB |
+    | HNSW links, $M$ = 16 | 128 | + 12.8 GB |
+
+    </div>
+
+    **What fits on one machine with 256 GB of RAM** (rule of thumb: keep some headroom for the process, the OS and growth):
+
+    - HNSW on fp32: 307.2 + 25.6 = 332.8 GB. **Does not fit.**
+    - HNSW on fp16: 153.6 + 25.6 = 179.2 GB. Fits, with little headroom.
+    - HNSW on int8: 76.8 + 25.6 = 102.4 GB. Fits comfortably; check recall after quantizing.
+    - IVF-PQ $m$ = 96: about 10 GB. Fits on a much smaller machine. Recall needs rescoring, so the full vectors (307 GB in fp32) go to SSD.
+    - Binary + rescoring: 9.6 GB in RAM, full vectors on SSD.
+
+    The rule of thumb: on one machine, raw float32 vectors stop fitting at a few tens of millions of 768-dimensional vectors per 100 GB. Past that, you compress (int8, PQ, binary), move full vectors to SSD (DiskANN-style), or shard across machines.
+  ru: |
+    Senior-ответ за минуту превращает «у нас 100 млн документов» в гигабайты и число машин. Вот вся таблица для 100 млн векторов размерности 768 (GB = $10^9$ байт):
+
+    <div class="table-wrap">
+
+    | Вариант | Байт на вектор | Всего на 100 млн |
+    |---|---|---|
+    | flat fp32 | $768 \times 4$ = 3 072 | **307.2 GB** |
+    | flat fp16 | $768 \times 2$ = 1 536 | 153.6 GB |
+    | flat int8 | 768 | 76.8 GB |
+    | IVF-PQ, $m$ = 96 | 96 + 8 (id) = 104 | 10.4 GB |
+    | IVF-PQ, $m$ = 64 | 64 + 8 = 72 | 7.2 GB |
+    | binary (1 бит на измерение) | 768 / 8 = 96 | 9.6 GB |
+    | связи HNSW, $M$ = 32 (добавить к векторам) | $2 \times 32 \times 4$ = 256 | + 25.6 GB |
+    | связи HNSW, $M$ = 16 | 128 | + 12.8 GB |
+
+    </div>
+
+    **Что влезает в одну машину с 256 GB RAM** (эмпирическое правило: оставьте запас на процесс, ОС и рост):
+
+    - HNSW на fp32: 307.2 + 25.6 = 332.8 GB. **Не влезает.**
+    - HNSW на fp16: 153.6 + 25.6 = 179.2 GB. Влезает, но запаса мало.
+    - HNSW на int8: 76.8 + 25.6 = 102.4 GB. Влезает с запасом; проверьте recall после квантизации.
+    - IVF-PQ $m$ = 96: около 10 GB. Влезает в гораздо меньшую машину. Для recall нужен rescoring, поэтому полные векторы (307 GB в fp32) уходят на SSD.
+    - Binary + rescoring: 9.6 GB в RAM, полные векторы на SSD.
+
+    Эмпирическое правило: на одной машине сырые векторы float32 размерности 768 перестают влезать на уровне нескольких десятков миллионов векторов на каждые 100 GB. Дальше вы сжимаете (int8, PQ, binary), уносите полные векторы на SSD (как в DiskANN) или делите базу на шарды по машинам.
+
+h.filter: { en: "Filtered search", ru: "Поиск с фильтрами" }
+filter.teaser: { en: "pre-filter, post-filter, filtering inside the graph, and why selective filters break HNSW", ru: "pre-filter, post-filter, фильтр внутри графа и почему строгие фильтры ломают HNSW" }
+filter.body:
+  en: |
+    Almost every real query has a filter: this tenant only, documents this user may see, last 30 days, this language. Getting filters wrong leaks data or returns nothing, so interviewers probe it.
+
+    **Three strategies:**
+
+    1. **Pre-filtering.** Find the vectors that pass the filter first (with a normal database index), then search only among them, often exactly. Always correct. Cheap when few vectors pass. Expensive when most pass, because exact search over a large subset is slow.
+    2. **Post-filtering.** Run the ANN search, then drop results that fail the filter. Simple, but if only a small share passes, you get fewer than $k$ results. Example: a filter that passes 1% of documents keeps on average 1 of the top 100. To get $k$ = 10 you would need roughly $k / s = 10 / 0.01 = 1{,}000$ candidates, and more if the filter is unrelated to the query's neighbourhood. This is why the [RAG case](../../../cases/rag-assistant/) says to filter permissions inside the search: "Filtering after the search can leave too few results."
+    3. **Filtering during the search.** The index checks the filter while it searches, and only passing vectors can enter the result list. Elasticsearch documents this for its kNN `filter`: "The filter is applied during approximate kNN search to ensure that k matching documents are returned." It contrasts this with post-filtering, which "can return fewer than k results".
+
+    **Why very selective filters break HNSW.** Suppose only a share $s$ of the nodes pass. If the search may step only on passing nodes, each node has on average about $2M \cdot s$ passing neighbours on layer 0. With $M$ = 32 and $s$ = 1%, that is $64 \times 0.01 = 0.64$, less than one. The passing nodes then form small disconnected islands, and the search cannot reach most of them. If instead the search walks through all nodes and only collects passing ones, it visits roughly $1/s$ times more nodes to fill the list. Either recall or latency collapses.
+
+    **What engines and papers do:**
+
+    - **Switch strategy by selectivity.** Qdrant's planner uses the HNSW index as it is for weak filters and, for strict filters, uses the payload index and does "a complete rescore", that is, exact search on the subset. pgvector notes that "Exact indexes work well for conditions that match a low percentage of rows".
+    - **Make the graph filter-aware.** Qdrant extends the HNSW graph "with additional edges based on indexed payload values". **ACORN** (Patel et al., 2024) builds a denser HNSW (neighbour lists expanded by a factor $\gamma$) so that the subgraph of nodes passing any filter still works like an HNSW, then searches only that subgraph. For queries more selective than its configured minimum it falls back to pre-filtering. **Filtered-DiskANN** (Gollapudi et al., WWW 2023) builds the graph from both "the geometry of the vector data" and "the associated label set", for label filters.
+    - **Iterate.** pgvector 1.0 "enables iterative index scans by default for HNSW": if the filter removed too many rows, the scan continues further into the index instead of returning fewer results.
+
+    **Partition by the strongest filter** when it splits the data cleanly. A separate index (or a pgvector partial index or partition) per tenant gives exact isolation and small, fast indexes. It costs more indexes to manage.
+  ru: |
+    Почти у каждого реального запроса есть фильтр: только этот клиент (tenant), документы, которые этому пользователю можно видеть, последние 30 дней, этот язык. Ошибка с фильтрами даёт утечку данных или пустой ответ, поэтому интервьюеры это проверяют.
+
+    **Три стратегии:**
+
+    1. **Pre-filtering.** Сначала найдите векторы, прошедшие фильтр (обычным индексом базы данных), потом ищите только среди них, часто точно. Всегда корректно. Дёшево, когда фильтр проходит мало векторов. Дорого, когда проходит большинство: точный поиск по большому подмножеству медленный.
+    2. **Post-filtering.** Запустите ANN-поиск, потом выбросьте результаты, не прошедшие фильтр. Просто, но если фильтр проходит малая доля, результатов будет меньше $k$. Пример: фильтр, который проходит 1% документов, оставит в среднем 1 из top 100. Чтобы получить $k$ = 10, нужно примерно $k / s = 10 / 0.01 = 1\,000$ кандидатов, и больше, если фильтр не связан с окрестностью запроса. Поэтому в [кейсе про RAG](../../../cases/rag-assistant/) сказано фильтровать права доступа внутри поиска: фильтр после поиска может оставить слишком мало результатов.
+    3. **Фильтр во время поиска.** Индекс проверяет фильтр прямо при поиске, и в список результатов могут попасть только прошедшие векторы. Elasticsearch описывает так свой kNN `filter`: фильтр применяется во время приближённого kNN-поиска, чтобы вернулось k подходящих документов («The filter is applied during approximate kNN search to ensure that k matching documents are returned»). Там же это противопоставлено post-filtering, который может вернуть меньше k результатов («can return fewer than k results»).
+
+    **Почему очень строгие фильтры ломают HNSW.** Пусть фильтр проходит только доля $s$ узлов. Если поиску можно наступать только на прошедшие узлы, у каждого узла на слое 0 в среднем около $2M \cdot s$ прошедших соседей. При $M$ = 32 и $s$ = 1% это $64 \times 0.01 = 0.64$, меньше одного. Прошедшие узлы распадаются на маленькие несвязанные острова, и поиск до большинства из них не доходит. Если же поиск идёт через все узлы, а собирает только прошедшие, ему нужно обойти примерно в $1/s$ раз больше узлов, чтобы заполнить список. Рушится либо recall, либо задержка.
+
+    **Что делают движки и статьи:**
+
+    - **Переключать стратегию по строгости фильтра.** Планировщик Qdrant для слабых фильтров использует HNSW как есть, а для строгих берёт индекс по payload и делает полный пересчёт («a complete rescore»), то есть точный поиск по подмножеству. pgvector отмечает, что точные индексы хорошо работают для условий, которым соответствует малая доля строк («Exact indexes work well for conditions that match a low percentage of rows»).
+    - **Сделать граф знающим про фильтры.** Qdrant дополняет граф HNSW рёбрами на основе проиндексированных значений payload («additional edges based on indexed payload values»). **ACORN** (Patel и др., 2024) строит более плотный HNSW (списки соседей расширены в $\gamma$ раз), чтобы подграф узлов, прошедших любой фильтр, всё ещё работал как HNSW, и ищет только по этому подграфу. Для запросов строже настроенного минимума он откатывается к pre-filtering. **Filtered-DiskANN** (Gollapudi и др., WWW 2023) строит граф и по геометрии векторов («the geometry of the vector data»), и по набору меток («the associated label set») — для фильтров по меткам.
+    - **Продолжать поиск.** В pgvector 1.0 итеративное сканирование индекса для HNSW включено по умолчанию («enables iterative index scans by default for HNSW»): если фильтр выкинул слишком много строк, сканирование идёт дальше по индексу, а не возвращает меньше результатов.
+
+    **Делите данные по самому сильному фильтру**, если он разделяет их чисто. Отдельный индекс (или частичный индекс либо партиция в pgvector) на каждого клиента даёт точную изоляцию и маленькие быстрые индексы. Цена — больше индексов в управлении.
+
+h.updates: { en: "Updates, deletes and freshness", ru: "Обновления, удаления и свежесть" }
+updates.teaser: { en: "IVF centroid drift, HNSW tombstones, and a small fresh index next to the main one", ru: "дрейф центроидов IVF, пометки удаления в HNSW и маленький свежий индекс рядом с основным" }
+updates.body:
+  en: |
+    Production data change all the time: new documents, edits, deletions for legal reasons. An index that was great on day one can quietly degrade, so a Senior answer includes the maintenance plan.
+
+    **IVF.** Adding is cheap: assign the vector to its nearest centroid and append it to that list. Deleting is cheap too: remove the id from its list. The problem is drift. The centroids were trained on old data. If new data look different, they pile into a few cells, the lists get unbalanced, and recall and latency both get worse. Plan periodic retraining: re-run k-means on a fresh sample, reassign, rebuild. Watch the list-size distribution as an early signal.
+
+    **HNSW.** Inserts are online: each one is a search plus link updates. Deletes are usually **tombstones**: the node is marked deleted, skipped in results, but stays in the graph for routing (hnswlib's `mark_deleted`). Deleted nodes still use memory until replaced or rebuilt, and many tombstones waste search work. Heavy churn also degrades the graph itself (the FreshDiskANN experiment above). Plan periodic rebuilds, and rebuild sooner if your recall monitor drops.
+
+    **Freshness: a small fresh index next to the big one.** A common design keeps a large main index that is rebuilt rarely, a small in-memory index for recent inserts, and a delete list. A query searches both indexes, merges the results and removes deleted ids. FreshDiskANN is built exactly this way: a long-term SSD index, in-memory "TempIndex" instances for new points, and a "DeleteList" used "to filter out the deleted points returned in the search results". A background merge folds the temporary indexes and deletes into the main index. The paper reports thousands of concurrent inserts, deletes and searches per second while keeping >95% 5-recall@5.
+
+    **The delete you must not get wrong.** When a user loses access or a document must be removed, it must disappear from results at once. Do not rely on the next rebuild: apply the delete list (or the permission filter) at query time.
+  ru: |
+    Данные в проде меняются постоянно: новые документы, правки, удаления по юридическим причинам. Индекс, отличный в первый день, может тихо деградировать, поэтому Senior-ответ включает план обслуживания.
+
+    **IVF.** Добавлять дёшево: найти вектору ближайший центроид и дописать его в список. Удалять тоже дёшево: убрать id из списка. Проблема — дрейф. Центроиды обучены на старых данных. Если новые данные выглядят иначе, они скапливаются в нескольких ячейках, списки становятся несбалансированными, и ухудшаются и recall, и задержка. Планируйте периодическое переобучение: заново k-means на свежей выборке, переназначение, перестройка. Распределение размеров списков — ранний сигнал.
+
+    **HNSW.** Вставки идут онлайн: каждая — это поиск плюс обновление связей. Удаления обычно — **пометки (tombstones)**: узел помечен удалённым, пропускается в результатах, но остаётся в графе для маршрутов (`mark_deleted` в hnswlib). Удалённые узлы занимают память, пока их не заменят или не перестроят индекс, а множество пометок тратит работу поиска впустую. Сильная текучка данных портит и сам граф (эксперимент FreshDiskANN выше). Планируйте периодическую перестройку и перестраивайте раньше, если монитор recall просел.
+
+    **Свежесть: маленький свежий индекс рядом с большим.** Частая схема: большой основной индекс, который перестраивают редко, маленький индекс в памяти для новых вставок и список удалений. Запрос ищет в обоих индексах, объединяет результаты и убирает удалённые id. FreshDiskANN устроен именно так: долговременный индекс на SSD, экземпляры «TempIndex» в памяти для новых точек и «DeleteList», который убирает удалённые точки из результатов поиска. Фоновое слияние вливает временные индексы и удаления в основной. Статья сообщает о тысячах одновременных вставок, удалений и поисков в секунду при 5-recall@5 выше 95%.
+
+    **Удаление, в котором нельзя ошибиться.** Когда пользователь теряет доступ или документ надо убрать, он должен исчезнуть из результатов сразу. Не полагайтесь на следующую перестройку: применяйте список удалений (или фильтр прав) во время запроса.
+
+h.twostage: { en: "Two-stage retrieval and hybrid search", ru: "Двухэтапный поиск и гибридный поиск" }
+twostage.teaser: { en: "large-k ANN, exact rescoring, a cross-encoder reranker, and BM25 + vectors with reciprocal rank fusion", ru: "ANN с большим k, точный пересчёт, cross-encoder-реранкер и BM25 + векторы через reciprocal rank fusion" }
+twostage.body:
+  en: |
+    Real retrieval is rarely one ANN call. Splitting it into cheap and expensive stages is the standard way to get both speed and quality.
+
+    **The usual pipeline:**
+
+    1. **Candidate generation:** ANN over compressed vectors with a large $k$, for example the top 200–1,000.
+    2. **Exact rescoring:** recompute distances for those candidates with full-precision vectors. Cheap: 1,000 × 768 ≈ 0.8M multiply-adds per query. This recovers most of the recall lost to compression.
+    3. **Reranking:** a **cross-encoder** reads the query and each candidate *together* and outputs a relevance score. It is far more accurate than comparing two separate embeddings, but each candidate needs a full model forward pass, so apply it to the top 50–100 only. It often dominates retrieval latency (the RAG case budgets about 0.2 s for it).
+
+    **Hybrid search.** Embeddings are good at meaning, and weak at exact strings: error codes, product names, ids, rare words. Keyword search (**BM25**) is the opposite. Run both and merge the two ranked lists. A simple, robust merge is **reciprocal rank fusion** (RRF; Cormack, Clarke and Büttcher, SIGIR 2009):
+
+    $$
+    \text{RRF}(d) = \sum_{r \in R} \frac{1}{k + r(d)}, \qquad k = 60
+    $$
+
+    In words: for each ranked list $r$ where document $d$ appears, add $1/(60 + \text{its rank})$, with ranks starting at 1. The paper says $k = 60$ "was fixed during a pilot investigation", that their tests showed it "was near-optimal, but that the choice was not critical", and that the constant "mitigates the impact of high rankings by outlier systems". RRF uses only ranks, so you never have to put BM25 scores and cosines on one scale.
+
+    Worked example. Document A is 1st in BM25 and 3rd in vector search; C is 2nd in both; B is 1st in vector search only:
+
+    - A: $1/61 + 1/63 = 0.016393 + 0.015873 = 0.032266$;
+    - C: $1/62 + 1/62 = 0.032258$;
+    - B: $1/61 = 0.016393$.
+
+    A and C almost tie, and both beat B, which only one system found. Engines also offer score-based fusion: Weaviate's docs say relative score fusion is its default since v1.24. The full RAG design, with permission filters and the reranker, is in the [RAG assistant case](../../../cases/rag-assistant/).
+  ru: |
+    Настоящий поиск редко сводится к одному вызову ANN. Разделение на дешёвые и дорогие этапы — стандартный способ получить и скорость, и качество.
+
+    **Обычный конвейер:**
+
+    1. **Генерация кандидатов:** ANN по сжатым векторам с большим $k$, например top 200–1 000.
+    2. **Точный пересчёт (rescoring):** расстояния для этих кандидатов считаются заново по полным векторам. Дёшево: 1 000 × 768 ≈ 0.8 млн умножений-сложений на запрос. Это возвращает большую часть recall, потерянного на сжатии.
+    3. **Реранкинг:** **cross-encoder** читает запрос и каждого кандидата *вместе* и выдаёт оценку релевантности. Это гораздо точнее, чем сравнивать два отдельных эмбеддинга, но каждому кандидату нужен полный прогон модели, поэтому его применяют только к top 50–100. Он часто занимает большую часть задержки поиска (в кейсе про RAG на него заложено около 0.2 с).
+
+    **Гибридный поиск.** Эмбеддинги хорошо ловят смысл и плохо — точные строки: коды ошибок, названия продуктов, id, редкие слова. Поиск по ключевым словам (**BM25**) — наоборот. Запустите оба и объедините два ранжированных списка. Простой и надёжный способ — **reciprocal rank fusion** (RRF; Cormack, Clarke, Büttcher, SIGIR 2009):
+
+    $$
+    \text{RRF}(d) = \sum_{r \in R} \frac{1}{k + r(d)}, \qquad k = 60
+    $$
+
+    Словами: для каждого ранжированного списка $r$, где есть документ $d$, прибавьте $1/(60 + \text{его место})$, места считаются с 1. В статье сказано, что $k = 60$ было зафиксировано в пилотном исследовании («was fixed during a pilot investigation»), что по их тестам оно было близко к оптимальному, но выбор некритичен («was near-optimal, but that the choice was not critical»), и что константа смягчает влияние высоких мест от систем-выбросов («mitigates the impact of high rankings by outlier systems»). RRF использует только места, поэтому не нужно приводить оценки BM25 и косинусы к одной шкале.
+
+    Пример с расчётом. Документ A — 1-й в BM25 и 3-й в векторном поиске; C — 2-й в обоих; B — 1-й только в векторном:
+
+    - A: $1/61 + 1/63 = 0.016393 + 0.015873 = 0.032266$;
+    - C: $1/62 + 1/62 = 0.032258$;
+    - B: $1/61 = 0.016393$.
+
+    A и C почти равны, и оба опережают B, которого нашла только одна система. Движки предлагают и слияние по оценкам: в документации Weaviate сказано, что relative score fusion — вариант по умолчанию начиная с v1.24. Весь дизайн RAG, с фильтрами прав и реранкером, — в [кейсе про RAG-ассистента](../../../cases/rag-assistant/).
+
+h.dims: { en: "Fewer dimensions", ru: "Меньше измерений" }
+dims.teaser: { en: "Matryoshka embeddings, truncation and PCA: cutting d to cut memory and work", ru: "Matryoshka-эмбеддинги, обрезка и PCA: меньше d — меньше памяти и работы" }
+dims.body:
+  en: |
+    Memory and work both grow linearly with $d$, so halving the dimension halves the bill. The question is what it does to quality.
+
+    **Matryoshka Representation Learning** (Kusupati et al., NeurIPS 2022) trains one embedding so that its first few numbers already form a good, smaller embedding, like nested dolls. The training loss is applied to several prefixes of the vector at once (for example the first 8, 16, …, all of the dimensions). The paper reports "up to 14× smaller embedding size for ImageNet-1K classification at the same level of accuracy" and "up to 14× real-world speed-ups for large-scale retrieval on ImageNet-1K and 4K". A typical use is adaptive retrieval: shortlist with a short prefix, then rescore the shortlist with the full vector.
+
+    **Truncation without such training is risky.** Cutting an ordinary embedding to its first 256 numbers can lose a lot, because the information is spread over all dimensions. Check the model card. OpenAI, for example, documents a `dimensions` parameter for its text-embedding-3 models and reports that text-embedding-3-large shortened to 256 numbers still beats the older ada-002 at 1,536 on MTEB (OpenAI post, 25 January 2024). After truncating, **L2-normalise again**: a cut vector is no longer unit length, and cosine via dot product would be wrong.
+
+    **PCA** works for any model: fit it on a sample of embeddings and project to fewer dimensions. It keeps the directions with the most variance and costs one $d \times d'$ matrix multiply per vector, including every query. Measure retrieval quality and ANN recall before and after, on real queries.
+  ru: |
+    Память и работа растут линейно по $d$, поэтому вдвое меньшая размерность — вдвое меньший счёт. Вопрос в том, что это сделает с качеством.
+
+    **Matryoshka Representation Learning** (Kusupati и др., NeurIPS 2022) обучает эмбеддинг так, чтобы его первые несколько чисел уже были хорошим эмбеддингом поменьше, как матрёшки. Лосс обучения применяется сразу к нескольким префиксам вектора (например, к первым 8, 16, … и ко всем измерениям). Статья сообщает об эмбеддинге «до 14 раз меньше для классификации ImageNet-1K при той же точности» и «до 14 раз реальном ускорении крупномасштабного поиска на ImageNet-1K и 4K». Типичное применение — адаптивный поиск: короткий список по короткому префиксу, потом пересчёт этого списка по полному вектору.
+
+    **Обрезка без такого обучения рискованна.** Если урезать обычный эмбеддинг до первых 256 чисел, можно потерять много: информация размазана по всем измерениям. Смотрите карточку модели. Например, OpenAI документирует параметр `dimensions` у моделей text-embedding-3 и сообщает, что text-embedding-3-large, укороченная до 256 чисел, всё ещё обходит старую ada-002 с 1 536 числами на MTEB (пост OpenAI от 25 января 2024). После обрезки **снова L2-нормализуйте**: урезанный вектор уже не единичной длины, и косинус через скалярное произведение будет неверным.
+
+    **PCA** работает для любой модели: обучите его на выборке эмбеддингов и спроецируйте в меньшую размерность. Он сохраняет направления с наибольшим разбросом и стоит одного умножения на матрицу $d \times d'$ на каждый вектор, включая каждый запрос. Измерьте качество поиска и ANN recall до и после, на реальных запросах.
+
+h.debug: { en: "Debugging bad search results", ru: "Отладка плохих результатов поиска" }
+debug.teaser: { en: "a checklist: models and prefixes, normalisation, metric, ANN recall, chunking, filters", ru: "чек-лист: модели и префиксы, нормализация, метрика, ANN recall, чанки, фильтры" }
+debug.body:
+  en: |
+    "Search results got worse" is a classic debugging question. Most causes are silent: nothing crashes, the numbers just drift. Go through them in this order, cheapest first:
+
+    1. **Same model on both sides?** The query and the documents must be embedded by the same model and version. Vectors from two models live in different spaces and are not comparable. Log the model id next to every stored vector and every query.
+    2. **Same preprocessing?** Check instruction prefixes (E5-style `"query: "` for queries and `"passage: "` for documents, per the model card), lowercasing, truncation length and pooling. A query embedded with the document prefix, or without any prefix, quietly loses quality.
+    3. **Normalisation and metric.** Are the stored vectors normalised if you search by inner product? Does the index metric match the model card (cosine vs dot vs L2)? A quick test: the norms of stored vectors should all be 1.0 if you normalised them.
+    4. **Is it the index or the embeddings?** Run exact search on a sample of the failing queries. If exact search returns the right documents and the index does not, it is an ANN recall problem: raise ef or nprobe, add rescoring, or check for a degraded or stale index. If exact search is also wrong, the index is innocent: look at the embeddings and the data.
+    5. **Chunking.** Is the answer split across two chunks, or buried in a huge one? Did a new parser drop tables or headings? Read the chunks that should have matched.
+    6. **Filters.** Is a permission, date or language filter removing the right documents? Is post-filtering returning fewer than $k$ results? Log how many candidates the filter removed.
+    7. **Data and drift.** Are the new documents indexed at all (ingestion lag)? Did the query mix change (new language, new product), so the model or the IVF centroids no longer fit?
+
+    Keep a small labelled set of queries with known right answers and rerun it after every change to the model, chunking or index settings.
+  ru: |
+    «Результаты поиска стали хуже» — классический вопрос на отладку. Большинство причин тихие: ничего не падает, просто цифры уплывают. Идите по ним в таком порядке, от дешёвых проверок к дорогим:
+
+    1. **Одна и та же модель с обеих сторон?** Запрос и документы должны кодироваться одной и той же моделью одной версии. Векторы двух моделей живут в разных пространствах и несравнимы. Логируйте id модели рядом с каждым сохранённым вектором и каждым запросом.
+    2. **Одинаковая предобработка?** Проверьте префиксы-инструкции (в стиле E5: `"query: "` для запросов и `"passage: "` для документов, как велит карточка модели), приведение к нижнему регистру, длину обрезки и пулинг. Запрос, закодированный с префиксом документа или вовсе без префикса, тихо теряет качество.
+    3. **Нормализация и метрика.** Нормализованы ли сохранённые векторы, если вы ищете по скалярному произведению? Совпадает ли метрика индекса с карточкой модели (косинус, скалярное произведение или L2)? Быстрая проверка: если вы нормализовали векторы, все их нормы должны быть 1.0.
+    4. **Виноват индекс или эмбеддинги?** Запустите точный поиск на выборке плохих запросов. Если точный поиск находит нужные документы, а индекс — нет, это проблема ANN recall: поднимите ef или nprobe, добавьте rescoring, проверьте, не деградировал ли и не устарел ли индекс. Если и точный поиск ошибается, индекс ни при чём: смотрите на эмбеддинги и данные.
+    5. **Чанки.** Не разрезан ли ответ на два чанка, не утонул ли он в огромном? Не потерял ли новый парсер таблицы или заголовки? Прочитайте чанки, которые должны были найтись.
+    6. **Фильтры.** Не убирает ли фильтр прав, даты или языка нужные документы? Не возвращает ли post-filtering меньше $k$ результатов? Логируйте, сколько кандидатов убрал фильтр.
+    7. **Данные и дрейф.** Проиндексированы ли новые документы вообще (задержка загрузки)? Не изменилась ли смесь запросов (новый язык, новый продукт), так что модель или центроиды IVF больше не подходят?
+
+    Держите небольшой размеченный набор запросов с известными правильными ответами и перезапускайте его после каждого изменения модели, нарезки на чанки или настроек индекса.
+
+h.scale: { en: "Scaling to a billion vectors", ru: "Масштаб: миллиард векторов" }
+scale.teaser: { en: "sharding, fan-out and tail latency, replicas, and a worked 1B × 768 memory and cost estimate", ru: "шардирование, fan-out и хвостовая задержка, реплики и расчёт памяти и стоимости для 1 млрд × 768" }
+scale.body:
+  en: |
+    At a billion vectors, no single trick is enough. A Lead answer combines compression, storage tiers and sharding, and explains the cost of each.
+
+    **The raw numbers for 1B × 768** (GB = $10^9$ bytes):
+
+    <div class="table-wrap">
+
+    | Option | Where it lives | Size |
+    |---|---|---|
+    | flat fp32 | RAM | $10^9 \times 3{,}072$ B = **3.07 TB** |
+    | flat fp16 | RAM or GPU | 1.54 TB |
+    | flat int8 | RAM | 768 GB |
+    | HNSW links, $M$ = 32 | RAM, on top of the vectors | + 256 GB |
+    | IVF-PQ $m$ = 96 + ids | RAM | $10^9 \times 104$ B = 104 GB |
+    | DiskANN-style | PQ codes in RAM, graph + full vectors on SSD | e.g. 32 B codes → 32 GB RAM; SSD ≈ 3.07 TB vectors + links |
+
+    </div>
+
+    **Three designs:**
+
+    1. **IVF-PQ in RAM**, about 104 GB plus coarse centroids: fits on one large machine. FAISS's guidance for 100M–1B is about $2^{20}$ centroids with an HNSW coarse quantizer. Recall is limited by PQ, so keep full vectors on SSD for rescoring.
+    2. **DiskANN on SSD.** The paper served SIFT1B (1B vectors of 128 one-byte numbers) from one workstation with 64 GB RAM. With 768-dimensional float32 vectors the SSD side grows to roughly 3–4 TB, and every hop is an SSD read, so latency depends on the drive.
+    3. **GPU.** 1.54 TB of fp16 vectors needs about 20 GPUs of 80 GB just to hold them. Compressed (IVF-PQ codes about 104 GB) it fits on 2. GPUs pay off when QPS is very high or batches are large.
+
+    **Sharding.** Split the data over $S$ machines:
+
+    - **Random (or hash) sharding:** each shard holds a random slice and its own index. Every query goes to **all** shards (*fan-out*), and the results are merged. Load is balanced and recall per shard is easy to reason about. The cost is tail latency: the query waits for the slowest shard. If each shard is under its p99 latency 99% of the time, all 20 shards are under it only $0.99^{20} \approx 0.82$ of the time. So about 18% of queries hit at least one slow shard. Fixes: fewer, bigger shards; hedged requests (send a duplicate to a replica if the first is slow); timeouts that return partial results.
+    - **Sharding by cluster:** cluster the data and give each shard a set of clusters, like IVF across machines. A query goes only to the few shards whose clusters are nearest, so there is less fan-out. The risks: hot shards when traffic is uneven, and lost recall for queries near cluster borders, the same problem as IVF.
+    - **Replicas** of each shard multiply QPS and add fault tolerance. Shards scale data size; replicas scale traffic.
+
+    **Cost** comes mostly from RAM (or GPU memory) held all the time, not from compute. That is why compression and SSD tiers are the main levers at this scale. Estimate with your provider's prices; the planner above gives the bytes.
+  ru: |
+    На миллиарде векторов одного приёма мало. Lead-ответ сочетает сжатие, уровни хранения и шардирование и объясняет цену каждого.
+
+    **Сырые цифры для 1 млрд × 768** (GB = $10^9$ байт):
+
+    <div class="table-wrap">
+
+    | Вариант | Где лежит | Размер |
+    |---|---|---|
+    | flat fp32 | RAM | $10^9 \times 3\,072$ B = **3.07 TB** |
+    | flat fp16 | RAM или GPU | 1.54 TB |
+    | flat int8 | RAM | 768 GB |
+    | связи HNSW, $M$ = 32 | RAM, поверх векторов | + 256 GB |
+    | IVF-PQ $m$ = 96 + id | RAM | $10^9 \times 104$ B = 104 GB |
+    | в стиле DiskANN | коды PQ в RAM, граф и полные векторы на SSD | например, коды по 32 B → 32 GB RAM; SSD ≈ 3.07 TB векторов + связи |
+
+    </div>
+
+    **Три конструкции:**
+
+    1. **IVF-PQ в RAM**, около 104 GB плюс грубые центроиды: влезает в одну большую машину. Рекомендация FAISS для 100 млн – 1 млрд — около $2^{20}$ центроидов с HNSW как грубым квантизатором. Recall ограничен PQ, поэтому полные векторы держите на SSD для rescoring.
+    2. **DiskANN на SSD.** В статье SIFT1B (1 млрд векторов по 128 однобайтовых чисел) обслуживался с одной рабочей станции с 64 GB RAM. С 768-мерными векторами float32 часть на SSD вырастает примерно до 3–4 TB, а каждый шаг поиска — чтение с SSD, так что задержка зависит от диска.
+    3. **GPU.** 1.54 TB векторов fp16 требуют около 20 GPU по 80 GB только для хранения. В сжатом виде (коды IVF-PQ около 104 GB) хватит 2. GPU окупаются при очень высоком QPS или больших batch.
+
+    **Шардирование.** Разделите данные на $S$ машин:
+
+    - **Случайное (или по хэшу):** каждый шард держит случайный кусок и свой индекс. Каждый запрос идёт во **все** шарды (*fan-out*), результаты объединяются. Нагрузка сбалансирована, recall по шарду легко понять. Цена — хвостовая задержка (tail latency): запрос ждёт самый медленный шард. Если каждый шард укладывается в свою задержку p99 в 99% случаев, то все 20 шардов укладываются одновременно лишь в $0.99^{20} \approx 0.82$ случаев. Значит, около 18% запросов натыкаются хотя бы на один медленный шард. Что помогает: меньше шардов, но крупнее; хеджированные запросы (hedged requests: послать дубль в реплику, если первый ответ медлит); таймауты с частичным результатом.
+    - **По кластерам:** кластеризуйте данные и отдайте каждому шарду набор кластеров — как IVF, но по машинам. Запрос идёт только в несколько шардов с ближайшими кластерами, поэтому fan-out меньше. Риски: горячие шарды при неравномерном трафике и потеря recall у запросов возле границ кластеров — та же проблема, что в IVF.
+    - **Реплики** каждого шарда умножают QPS и добавляют отказоустойчивость. Шарды масштабируют объём данных, реплики — трафик.
+
+    **Стоимость** в основном определяет RAM (или память GPU), занятая всё время, а не вычисления. Поэтому на таком масштабе главные рычаги — сжатие и уровни хранения на SSD. Оценивайте по ценам своего провайдера; планировщик выше даёт байты.
+
+h.stack: { en: "Library, vector database or search engine?", ru: "Библиотека, векторная база или поисковый движок?" }
+stack.teaser: { en: "FAISS, hnswlib, Milvus / Qdrant / Weaviate, Postgres + pgvector, Elasticsearch / OpenSearch: what decides", ru: "FAISS, hnswlib, Milvus / Qdrant / Weaviate, Postgres + pgvector, Elasticsearch / OpenSearch: что решает" }
+stack.body:
+  en: |
+    "Which vector database would you use?" is a judgement question. A good answer names the deciding factors, not a favourite product. Features below were checked in the official docs on 2026-12-30; they change fast, so check again before you commit.
+
+    **The options:**
+
+    - **A library: FAISS, hnswlib.** Indexes that live in your process. FAISS has flat, IVF, PQ, HNSW, scalar quantizers and GPU indexes, and "all Faiss indexes are stored in RAM". hnswlib is one HNSW implementation with a filter function and `mark_deleted`. Fastest and most flexible, but persistence, replication, updates, filtering and serving are your job.
+    - **A dedicated vector database: Milvus, Qdrant, Weaviate and others.** A server with collections, CRUD, metadata filters, replication and sharding. Milvus's docs list many index types (IVF variants, HNSW variants, DISKANN, SCANN, GPU_CAGRA and more). Qdrant documents filter-aware HNSW edges and scalar, binary and product quantization with rescoring. Weaviate documents hybrid search that fuses BM25F and vector results.
+    - **Postgres + pgvector.** Vectors as a column next to your data, with HNSW and IVFFlat indexes, transactions, joins and SQL filters. Version 1.0 turns on iterative index scans by default for HNSW. Indexed `vector` columns go up to 2,000 dimensions (4,000 for `halfvec`).
+    - **A search engine: Elasticsearch, OpenSearch.** BM25 and kNN in one engine, so hybrid search and filters come with it. Elasticsearch's `dense_vector` defaults to a quantized HNSW: `bbq_hnsw` for 384+ dimensions from 9.1, `int8_hnsw` below that. OpenSearch offers Faiss (HNSW and IVF) and Lucene (HNSW) engines, Faiss by default.
+
+    **What decides:**
+
+    1. **Filtering and multi-tenancy.** How selective are the filters, and must permissions be exact? This often rules options in or out.
+    2. **Updates.** Append-only nightly batches, or a constant stream of inserts and deletes that must show up in seconds?
+    3. **Hybrid search.** If you need BM25 anyway, a search engine or a database with built-in hybrid saves a second system.
+    4. **Scale.** Millions fit almost anywhere, including pgvector. Hundreds of millions to billions need compression, sharding or SSD indexes, and the system must support them.
+    5. **Ops burden and the existing stack.** A team that already runs Postgres or Elasticsearch well often should start there. A new distributed database is another thing to run on call.
+
+    **A sensible default:** start with what you already operate, measure recall, latency and cost on your data, and move to a dedicated system when a measured limit (scale, filters, update rate) forces it.
+  ru: |
+    «Какую векторную базу вы бы взяли?» — вопрос на суждение. Хороший ответ называет решающие факторы, а не любимый продукт. Возможности ниже проверены по официальной документации 2026-12-30; они быстро меняются, так что перепроверьте перед решением.
+
+    **Варианты:**
+
+    - **Библиотека: FAISS, hnswlib.** Индексы живут в вашем процессе. В FAISS есть flat, IVF, PQ, HNSW, скалярные квантизаторы и GPU-индексы, и все индексы FAISS хранятся в RAM («all Faiss indexes are stored in RAM»). hnswlib — одна реализация HNSW с функцией-фильтром и `mark_deleted`. Самое быстрое и гибкое решение, но хранение на диске, репликация, обновления, фильтрация и сервинг — ваша работа.
+    - **Отдельная векторная база: Milvus, Qdrant, Weaviate и другие.** Сервер с коллекциями, CRUD, фильтрами по метаданным, репликацией и шардированием. В документации Milvus перечислено много типов индексов (варианты IVF и HNSW, DISKANN, SCANN, GPU_CAGRA и другие). Qdrant документирует рёбра HNSW с учётом фильтров и скалярную, бинарную и product-квантизацию с rescoring. Weaviate документирует гибридный поиск, который сливает результаты BM25F и векторного поиска.
+    - **Postgres + pgvector.** Векторы — это колонка рядом с вашими данными, с индексами HNSW и IVFFlat, транзакциями, join и фильтрами SQL. Версия 1.0 по умолчанию включает итеративное сканирование индекса для HNSW. Индексируемые колонки `vector` — до 2 000 измерений (`halfvec` — до 4 000).
+    - **Поисковый движок: Elasticsearch, OpenSearch.** BM25 и kNN в одном движке, поэтому гибридный поиск и фильтры идут в комплекте. `dense_vector` в Elasticsearch по умолчанию использует квантизованный HNSW: `bbq_hnsw` для 384 и более измерений начиная с 9.1, `int8_hnsw` для меньших. OpenSearch предлагает движки Faiss (HNSW и IVF) и Lucene (HNSW), по умолчанию Faiss.
+
+    **Что решает:**
+
+    1. **Фильтрация и мультитенантность.** Насколько строгие фильтры и должны ли права соблюдаться точно? Это часто сразу отсекает варианты.
+    2. **Обновления.** Ночные batch только на добавление или постоянный поток вставок и удалений, которые должны появиться за секунды?
+    3. **Гибридный поиск.** Если BM25 всё равно нужен, поисковый движок или база со встроенным гибридом избавляет от второй системы.
+    4. **Масштаб.** Миллионы помещаются почти куда угодно, в том числе в pgvector. Сотням миллионов и миллиардам нужны сжатие, шардирование или индексы на SSD, и система должна это поддерживать.
+    5. **Нагрузка на эксплуатацию и текущий стек.** Команде, которая уже хорошо держит Postgres или Elasticsearch, часто стоит начать там. Новая распределённая база — ещё одна система, которую надо поддерживать на дежурствах.
+
+    **Разумный вариант по умолчанию:** начните с того, что уже эксплуатируете, измерьте recall, задержку и стоимость на своих данных и переходите на отдельную систему, когда вас вынудит измеренный предел (масштаб, фильтры, частота обновлений).
+
+h.gpu: { en: "GPU indexes", ru: "GPU-индексы" }
+gpu.teaser: { en: "when GPU search pays off: FAISS GPU, NVIDIA cuVS and CAGRA", ru: "когда окупается поиск на GPU: FAISS GPU, NVIDIA cuVS и CAGRA" }
+gpu.body:
+  en: |
+    GPUs are fast at the matrix multiplies behind vector search, but their memory is small and expensive. A Lead should know when they pay off.
+
+    - **FAISS GPU.** The FAISS wiki says `IndexFlat`, `IndexIVFFlat`, `IndexIVFScalarQuantizer` and `IndexIVFPQ` are implemented on the GPU, with the limit "`k` and `nprobe` must be <= 2048 for all indices". FAISS can also use NVIDIA's cuVS implementations, and it exposes **CAGRA** through `GpuIndexCagra`. A CAGRA index built on the GPU "can be built through Faiss and serialized to a CPU HNSW index", so you can build fast on a GPU and serve on CPUs.
+    - **cuVS** is NVIDIA's "GPU-accelerated library for vector search on the GPU", with exact and approximate search, compression and clustering, usable directly or through databases that integrate it.
+    - **CAGRA** (Ootomo et al., ICDE 2024) is a graph index designed for GPU parallelism. The paper reports graph construction 2.2–27× faster than HNSW on CPU, large-batch throughput 33–77× higher than HNSW at 90–95% recall and 3.8–8.8× higher than other GPU methods, and single-query search 3.4–53× faster than HNSW at 95% recall.
+
+    **When GPUs pay off:** very high QPS or large batches (offline jobs, recommendation candidate generation), fast index builds and rebuilds, and brute force over tens of millions of vectors. **When they do not:** low QPS with strict per-query latency on a huge corpus, where the vectors would not fit in GPU memory anyway. Compare cost per query against a CPU setup at the same recall.
+  ru: |
+    GPU быстро делают матричные умножения, на которых держится векторный поиск, но их память маленькая и дорогая. Lead должен знать, когда они окупаются.
+
+    - **FAISS GPU.** Вики FAISS сообщает, что на GPU реализованы `IndexFlat`, `IndexIVFFlat`, `IndexIVFScalarQuantizer` и `IndexIVFPQ`, с ограничением: `k` и `nprobe` не больше 2048 для всех индексов. FAISS умеет использовать и реализации NVIDIA cuVS и даёт доступ к **CAGRA** через `GpuIndexCagra`. Индекс CAGRA, построенный на GPU, можно сохранить как CPU-индекс HNSW («can be built through Faiss and serialized to a CPU HNSW index»), то есть быстро строить на GPU и обслуживать на CPU.
+    - **cuVS** — библиотека NVIDIA для векторного поиска на GPU («GPU-accelerated library for vector search on the GPU»): точный и приближённый поиск, сжатие и кластеризация; её можно вызывать напрямую или через базы, которые её встроили.
+    - **CAGRA** (Ootomo и др., ICDE 2024) — графовый индекс, рассчитанный на параллелизм GPU. Статья сообщает о построении графа в 2,2–27 раз быстрее, чем HNSW на CPU, о пропускной способности на больших batch в 33–77 раз выше HNSW при recall 90–95% и в 3,8–8,8 раза выше других GPU-методов, а также об одиночном запросе в 3,4–53 раза быстрее HNSW при recall 95%.
+
+    **Когда GPU окупаются:** очень высокий QPS или большие batch (офлайн-задачи, генерация кандидатов в рекомендациях), быстрое построение и перестройка индекса, полный перебор по десяткам миллионов векторов. **Когда нет:** низкий QPS со строгой задержкой на запрос по огромному корпусу, который всё равно не влезет в память GPU. Сравнивайте стоимость запроса с CPU-вариантом при том же recall.
+
+h.reembed: { en: "Changing the embedding model", ru: "Смена модели эмбеддингов" }
+reembed.teaser: { en: "why you must re-embed everything, what it costs, and a safe dual-index migration", ru: "почему нужно перекодировать всё, сколько это стоит и безопасная миграция через два индекса" }
+reembed.body:
+  en: |
+    A better embedding model comes out every few months, and switching is a migration project, not a config change. Leads are expected to plan it.
+
+    **Why everything must be re-embedded.** Two models, or two versions of one model, produce vectors in different spaces. A query from model B compared with documents from model A gives meaningless scores, even if the dimension happens to match. So you cannot mix them or migrate gradually inside one index. The whole corpus must be embedded again with the new model.
+
+    **Cost estimate** (assumptions in brackets; replace them with yours):
+
+    - Corpus: 100M chunks × 300 tokens = $3 \times 10^{10}$ tokens.
+    - Encoder: about 340M parameters (BERT-large size). Forward pass ≈ $2 \times$ parameters FLOPs per token: $2 \times 3.4 \times 10^8 \times 3 \times 10^{10} \approx 2 \times 10^{19}$ FLOPs.
+    - [At an effective 200 TFLOP/s per GPU]: $2 \times 10^{19} / 2 \times 10^{14} = 10^5$ s ≈ **28 GPU-hours**. [At \$3 per GPU-hour], about \$85.
+
+    The GPU bill is often small. The real costs are elsewhere: the pipeline that reads and re-chunks every document, a second full index in memory during the switch, the index build time, and the evaluation. An API embedding model changes the maths: price per token × $3 \times 10^{10}$ tokens.
+
+    **A safe migration:**
+
+    1. **Version every vector** with the model id (and preprocessing version) in the metadata. Never compare vectors with different ids.
+    2. **Build a second index** with the new model next to the old one. Keep writing new documents to both while it builds.
+    3. **Evaluate offline:** relevance on the labelled query set, ANN recall, latency, memory.
+    4. **Shift traffic gradually** (shadow traffic, then 1% → 10% → 100%) and compare online metrics. Each query uses one model end to end: query and index from the same model.
+    5. **Keep the old index** until the new one has proven itself, then delete it.
+
+    Keep the raw chunk text, not only the vectors: without it you cannot re-embed at all.
+  ru: |
+    Модель эмбеддингов получше выходит раз в несколько месяцев, и переход на неё — это проект миграции, а не правка конфига. От Lead ждут, что он его спланирует.
+
+    **Почему перекодировать нужно всё.** Две модели (или две версии одной модели) дают векторы в разных пространствах. Запрос из модели B, сравнённый с документами из модели A, даёт бессмысленные оценки, даже если размерность совпала. Поэтому их нельзя смешивать или переводить постепенно внутри одного индекса. Весь корпус нужно закодировать заново новой моделью.
+
+    **Оценка стоимости** (допущения в скобках; подставьте свои):
+
+    - Корпус: 100 млн чанков × 300 токенов = $3 \times 10^{10}$ токенов.
+    - Энкодер: около 340M параметров (размер BERT-large). Прямой проход ≈ $2 \times$ число параметров FLOPs на токен: $2 \times 3.4 \times 10^8 \times 3 \times 10^{10} \approx 2 \times 10^{19}$ FLOPs.
+    - [При эффективных 200 TFLOP/s на GPU]: $2 \times 10^{19} / 2 \times 10^{14} = 10^5$ с ≈ **28 GPU-часов**. [При \$3 за GPU-час] — около \$85.
+
+    Счёт за GPU часто маленький. Настоящие расходы в другом: конвейер, который читает и заново режет на чанки каждый документ, второй полный индекс в памяти на время перехода, время построения индекса и оценка качества. С моделью эмбеддингов по API считать надо иначе: цена за токен × $3 \times 10^{10}$ токенов.
+
+    **Безопасная миграция:**
+
+    1. **Версионируйте каждый вектор**: id модели (и версия предобработки) в метаданных. Никогда не сравнивайте векторы с разными id.
+    2. **Постройте второй индекс** на новой модели рядом со старым. Пока он строится, пишите новые документы в оба.
+    3. **Оцените офлайн:** релевантность на размеченном наборе запросов, ANN recall, задержка, память.
+    4. **Переводите трафик постепенно** (теневой трафик, потом 1% → 10% → 100%) и сравнивайте онлайн-метрики. Каждый запрос использует одну модель от начала до конца: и запрос, и индекс — из одной модели.
+    5. **Держите старый индекс**, пока новый себя не доказал, потом удалите его.
+
+    Храните исходный текст чанков, а не только векторы: без него перекодировать вообще нечего.
+
+h.monitor: { en: "Monitoring in production", ru: "Мониторинг в проде" }
+monitor.teaser: { en: "an online recall estimate, query drift and latency SLOs", ru: "онлайн-оценка recall, дрейф запросов и SLO по задержке" }
+monitor.body:
+  en: |
+    An index can lose recall silently: after many updates, after a config change, or when queries drift. Leads set up the signals that catch this before users do.
+
+    **Online recall estimate.** Sample a small share of real queries (say 1,000 a day). For each, run exact search offline, in a batch job on a GPU or a flat index over a snapshot, and compute recall@k of what production returned. Plot it daily. How precise is it? With 1,000 queries and recall@1 near 0.95, the 95% interval is about $\pm 1.96 \times \sqrt{0.95 \times 0.05 / 1000} \approx \pm 0.014$, so a drop of 2–3 points is visible within a day.
+
+    **Drift of the query distribution.** Track simple statistics of the query vectors: their mean, the distance from each query to its nearest IVF centroid, the share of queries whose best score is unusually low. A shift means new topics or languages, and can mean the centroids or even the embedding model no longer fit.
+
+    **Latency SLOs** (service-level objectives): p50 and p99 per stage (embedding, ANN, filters, rescoring, reranking), at real QPS, plus the rate of timeouts and empty or short result lists. Alert on p99, not on the mean.
+
+    **Quality signals from the product:** click-through, "no results" rate, thumbs-down on answers in a RAG system. They are noisy but catch problems that recall cannot see, such as a bad embedding model.
+  ru: |
+    Индекс может терять recall тихо: после многих обновлений, после правки конфига или когда запросы дрейфуют. Lead настраивает сигналы, которые ловят это раньше пользователей.
+
+    **Онлайн-оценка recall.** Отбирайте малую долю реальных запросов (скажем, 1 000 в день). Для каждого запустите точный поиск офлайн, batch-задачей на GPU или flat-индексом по снимку данных, и посчитайте recall@k того, что вернул прод. Рисуйте график по дням. Насколько это точно? При 1 000 запросов и recall@1 около 0.95 интервал 95% примерно $\pm 1.96 \times \sqrt{0.95 \times 0.05 / 1000} \approx \pm 0.014$, поэтому падение на 2–3 пункта видно за день.
+
+    **Дрейф распределения запросов.** Следите за простыми статистиками векторов запросов: их средним, расстоянием от каждого запроса до ближайшего центроида IVF, долей запросов с необычно низкой лучшей оценкой. Сдвиг означает новые темы или языки и может означать, что центроиды или даже модель эмбеддингов больше не подходят.
+
+    **SLO по задержке** (service-level objectives, целевые уровни сервиса): p50 и p99 на каждый этап (эмбеддинг, ANN, фильтры, rescoring, реранкинг) при реальном QPS, плюс доля таймаутов и пустых или коротких списков результатов. Алерты ставьте на p99, а не на среднее.
+
+    **Сигналы качества от продукта:** кликабельность, доля «ничего не найдено», дизлайки ответов в RAG-системе. Они шумные, но ловят проблемы, которых recall не видит, например плохую модель эмбеддингов.
+
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Cosine and dot product are always the same." Only for unit vectors. Without normalisation the dot product prefers long vectors: $(3, 3)$ beats $(0.9, 0)$ for the query $(1, 0)$.
+    - "Higher recall@k of the index means better answers." ANN recall measures agreement with exact search on the same embeddings. If the embeddings are weak, a perfect index returns the wrong documents.
+    - "HNSW is always the best." It is often the fastest at high recall in RAM, but it needs the full vectors plus links in memory, builds slowly and handles deletes and strict filters badly. At large scale or tight memory, IVF-PQ or an SSD index can win.
+    - "Post-filtering is fine." With a filter that passes 1% of documents, the top 100 keeps about one match. Filter during the search, or pre-filter for selective filters.
+    - "We can mix embeddings from two model versions." Different models give incomparable vector spaces. Re-embed the whole corpus and version every vector with its model id.
+    - "PQ distances are exact." They are exact distances to the decoded vector, which only approximates the real one. Rescore the shortlist with full vectors.
+    - "Memory is just n × d × 4." Add HNSW links ($2M \times 4$ bytes per vector), ids in IVF lists (8 bytes in FAISS), and full vectors kept for rescoring.
+  ru: |
+    - «Косинус и скалярное произведение — всегда одно и то же». Только для единичных векторов. Без нормализации скалярное произведение предпочитает длинные векторы: для запроса $(1, 0)$ точка $(3, 3)$ побеждает $(0.9, 0)$.
+    - «Чем выше recall@k индекса, тем лучше ответы». ANN recall меряет совпадение с точным поиском на тех же эмбеддингах. Если эмбеддинги слабые, идеальный индекс вернёт не те документы.
+    - «HNSW всегда лучший». Он часто самый быстрый при высоком recall в RAM, но держит в памяти полные векторы и связи, медленно строится и плохо переносит удаления и строгие фильтры. На большом масштабе или при нехватке памяти выигрывают IVF-PQ или индекс на SSD.
+    - «Post-filtering — нормально». При фильтре, который проходит 1% документов, в top 100 останется примерно одно совпадение. Фильтруйте во время поиска или делайте pre-filter для строгих фильтров.
+    - «Можно смешивать эмбеддинги двух версий модели». Разные модели дают несравнимые пространства векторов. Перекодируйте весь корпус и помечайте каждый вектор id модели.
+    - «Расстояния PQ точные». Они точны до декодированного вектора, а он лишь приближает настоящий. Пересчитывайте короткий список по полным векторам.
+    - «Память — это просто n × d × 4». Добавьте связи HNSW ($2M \times 4$ байта на вектор), id в списках IVF (8 байт в FAISS) и полные векторы для rescoring.
