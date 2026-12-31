@@ -74,6 +74,8 @@ export const VIZ = [
   "AnnExplorer",
   "AnnRecallLab",
   "VectorMemoryCalc",
+  "OverfitLab",
+  "DoubleDescent",
   "CnnBlockLab",
   "ResidualFlow",
 ] as const;
