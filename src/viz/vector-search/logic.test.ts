@@ -147,6 +147,26 @@ describe("the 2D explorer data", () => {
   });
 });
 
+describe("the guided tour: facts the fixed caption wording relies on (same setup as AnnExplorer.tsx)", () => {
+  const X = make2D(400, 21, 1.5);
+  const C = kmeans(X, 8, 10, 4 + 8);
+  const lists = ivfBuild(X, C);
+  const q = findBorderQuery(X, C, 5, 1.5)!;
+  const ex = exactTopK(X, q, 5, "l2");
+  const r1 = ivfSearch(X, C, lists, q, 5, 1);
+  it("border step: most true neighbours lie outside the one scanned cell; probe step needs exactly the next cell", () => {
+    const outside = ex.filter((i) => nearest(C, X[i]) !== r1.probed[0]).length;
+    expect(outside).toBeGreaterThan(5 / 2); // caption: "Most of its true nearest neighbours lie just across the border"
+    expect(nprobeForFullRecall(X, C, lists, q, 5)).toBe(2); // caption: "IVF also scans the next closest cell"
+  });
+  it("layer-0 step: recall@5 = 1 with far fewer than 400 distance computations", () => {
+    const h = buildHnsw(X, { M: 5, efC: 40, seed: 3 });
+    const t = searchHnsw(h, [0.5, 0.62], 5, 8);
+    expect(recallAtK(t.ids, exactTopK(X, [0.5, 0.62], 5, "l2"))).toBe(1);
+    expect(t.ndist).toBeLessThan(100);
+  });
+});
+
 describe("HNSW on the 2D explorer data", () => {
   const X = make2D(400, 21);
   const h = buildHnsw(X, { M: 5, efC: 40, seed: 3 });
