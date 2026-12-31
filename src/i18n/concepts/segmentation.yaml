@@ -141,7 +141,7 @@ metrics.body:
     **Losses** (details on [loss functions](../../core/loss-functions/)):
 
     - **Per-pixel cross-entropy**, averaged over the labelled pixels. Add class weights if rare classes matter.
-    - **Ignore index.** Unlabelled or ambiguous pixels (object borders in Pascal VOC, "void" in Cityscapes) usually have the label 255. They must give no loss: `nn.CrossEntropyLoss(ignore_index=255)`. PyTorch's default is −100, so 255 is not ignored unless you say so.
+    - **Ignore index.** Unlabelled or ambiguous pixels (the 5-pixel object borders in Pascal VOC, the "void" classes in Cityscapes after the trainId mapping) usually have the label 255. They must give no loss: `nn.CrossEntropyLoss(ignore_index=255)`. PyTorch's default is −100, so 255 is not ignored unless you say so.
     - **Dice or soft-IoU loss** on the predicted probabilities. It is a ratio of overlap to size, so a small object counts as much as a large one. It is often added to cross-entropy (CE + Dice).
     - **Focal loss** pushes the weight toward hard pixels. **Lovász-Softmax** (Berman et al., 2018) is a smooth surrogate built to optimise IoU directly.
 
@@ -180,7 +180,7 @@ metrics.body:
     **Лоссы** (подробно — на странице [функций потерь](../../core/loss-functions/)):
 
     - **Попиксельная cross-entropy**, усреднённая по размеченным пикселям. Если редкие классы важны, добавьте веса классов.
-    - **Ignore index.** Неразмеченные или спорные пиксели (границы объектов в Pascal VOC, «void» в Cityscapes) обычно имеют метку 255. Лосса от них быть не должно: `nn.CrossEntropyLoss(ignore_index=255)`. В PyTorch по умолчанию −100, поэтому 255 не игнорируется, пока вы этого не укажете.
+    - **Ignore index.** Неразмеченные или спорные пиксели (границы объектов шириной 5 пикселей в Pascal VOC, классы «void» в Cityscapes после перевода в trainId) обычно имеют метку 255. Лосса от них быть не должно: `nn.CrossEntropyLoss(ignore_index=255)`. В PyTorch по умолчанию −100, поэтому 255 не игнорируется, пока вы этого не укажете.
     - **Dice или soft-IoU лосс** по предсказанным вероятностям. Это отношение пересечения к размеру, поэтому маленький объект весит столько же, сколько большой. Его часто добавляют к cross-entropy (CE + Dice).
     - **Focal loss** сдвигает вес на трудные пиксели. **Lovász-Softmax** (Berman et al., 2018) — гладкая замена (surrogate), сделанная, чтобы оптимизировать IoU напрямую.
 
@@ -220,7 +220,7 @@ metrics.body:
 h.code: { en: "Code: sliding-window inference", ru: "Код: инференс скользящим окном" }
 code.body:
   en: |
-    A model trained on 1024 × 1024 crops cannot take a 4K frame in one pass: it would not fit in memory, and objects would appear at a scale the model never saw. The standard fix is to predict overlapping tiles and blend them. Pixels near a tile's edge have little context, so they get a low weight; the centre of the neighbouring tile wins there. This is a sketch; it is short, but the shapes and the border handling are real.
+    A model trained on 1024 × 1024 crops cannot take a 4K frame in one pass: it often would not fit in memory, and objects would appear at a scale the model never saw. The standard fix is to predict overlapping tiles and blend them. Pixels near a tile's edge have little context, so they get a low weight; the centre of the neighbouring tile wins there. This is a sketch; it is short, but the shapes and the border handling are real.
 
     ```python
     import torch
@@ -265,10 +265,10 @@ code.body:
     - **Tile count.** A 3840 × 2160 frame with 1024 tiles and step 768 gives start positions 0, 768, 1536, 2304, 2816 across and 0, 768, 1136 down: $5 \times 3 = 15$ passes. They cover $15 \times 1024^2 \approx 15.7$M pixels for an 8.3M-pixel image, so the overlap costs about 1.9× extra work.
     - **The last tile is shifted back** to end at the border instead of being padded. It overlaps its neighbour more, which is fine.
     - **Blend probabilities, then take the argmax.** Taking the argmax per tile and pasting the labels gives visible seams.
-    - **Memory.** The accumulator is the big item at 4K. For many classes keep it in fp16, or on the CPU, or keep only a running argmax and its score.
+    - **Memory.** The tile activations stay bounded by the tile size, but the accumulator grows with the image: about 630 MB for 19 classes at 4K in fp32, about 5 GB for ADE20K's 150 classes. For many classes keep it in fp16, or on the CPU, or keep only a running argmax and its score (an approximation: overlapping tiles are then no longer averaged).
     - Batching several tiles per forward pass is faster on a GPU; it is left out to keep the sketch short.
   ru: |
-    Модель, обученная на кропах 1024 × 1024, не может взять кадр 4K за один проход: он не влезет в память, а объекты окажутся в масштабе, которого модель не видела. Стандартное решение — предсказывать перекрывающиеся тайлы и смешивать их. У пикселей возле края тайла мало контекста, поэтому их вес низкий; там побеждает центр соседнего тайла. Это набросок (sketch): он короткий, но размерности и обработка краёв настоящие.
+    Модель, обученная на кропах 1024 × 1024, не может взять кадр 4K за один проход: он часто не влезет в память, а объекты окажутся в масштабе, которого модель не видела. Стандартное решение — предсказывать перекрывающиеся тайлы и смешивать их. У пикселей возле края тайла мало контекста, поэтому их вес низкий; там побеждает центр соседнего тайла. Это набросок (sketch): он короткий, но размерности и обработка краёв настоящие.
 
     ```python
     import torch
@@ -313,14 +313,14 @@ code.body:
     - **Число тайлов.** Кадр 3840 × 2160 с тайлами 1024 и шагом 768 даёт начала 0, 768, 1536, 2304, 2816 по ширине и 0, 768, 1136 по высоте: $5 \times 3 = 15$ проходов. Они покрывают $15 \times 1024^2 \approx 15.7$ млн пикселей на картинку из 8.3 млн, то есть перекрытие стоит примерно 1.9× лишней работы.
     - **Последний тайл сдвинут назад**, чтобы кончаться на краю, а не дополняется паддингом. Он сильнее перекрывает соседа, и это нормально.
     - **Смешивайте вероятности, потом берите argmax.** Если взять argmax в каждом тайле и вклеить метки, видны швы.
-    - **Память.** В 4K главный расход — аккумулятор. Для многих классов держите его в fp16 или на CPU, либо храните только текущий argmax и его score.
+    - **Память.** Активации ограничены размером тайла, а аккумулятор растёт вместе с картинкой: около 630 МБ для 19 классов в 4K в fp32, около 5 ГБ для 150 классов ADE20K. Для многих классов держите его в fp16 или на CPU, либо храните только текущий argmax и его score (это приближение: перекрывающиеся тайлы тогда уже не усредняются).
     - Несколько тайлов в одном проходе (batch) быстрее на GPU; здесь это опущено ради краткости.
 
 # ---------------------------------------------------------------- promptable / foundation (senior)
 h.promptable: { en: "Promptable and foundation models", ru: "Модели с промптами и foundation-модели" }
 promptable.intro:
-  en: "Since 2023, teams rarely start a segmentation project from an empty labelled set. A promptable model gives masks for almost anything on day one, and changes how labelling is done."
-  ru: "С 2023 года проекты по сегментации редко начинают с пустой разметки. Модель с промптами с первого дня даёт маски почти для чего угодно и меняет то, как размечают данные."
+  en: "Since 2023, many teams no longer start a segmentation project from an empty labelled set. A promptable model gives masks for almost anything on day one, and changes how labelling is done."
+  ru: "С 2023 года многие команды уже не начинают проект по сегментации с пустой разметки. Модель с промптами с первого дня даёт маски почти для чего угодно и меняет то, как размечают данные."
 promptable.teaser: { en: "SAM, SAM 2 and SAM 3: how they work, how they are used, where they fall short", ru: "SAM, SAM 2 и SAM 3: как устроены, как их используют, где они не справляются" }
 promptable.body:
   en: |
@@ -328,12 +328,12 @@ promptable.body:
 
     1. A heavy **image encoder**: a ViT, MAE-pretrained, the largest is ViT-H. The image is resized to 1024 on the long side and padded to 1024 × 1024. With 16-pixel patches this is $64 \times 64 = 4{,}096$ tokens ([ViT patching](../vit-patching/)). It runs **once per image**.
     2. A **prompt encoder** for points, boxes and rough masks.
-    3. A light **mask decoder**. It mixes the prompt with the image embedding and returns masks in tens of milliseconds. So after the encoder has run, every click gets an answer fast enough for interactive use.
+    3. A light **mask decoder**. It mixes the prompt with the image embedding and returns masks fast: the paper reports about 50 ms for the prompt encoder and decoder in a web browser, on a CPU. So after the encoder has run, every click gets an answer fast enough for interactive use.
 
     Two design choices matter in interviews:
 
     - **Ambiguity.** One click on a shirt can mean the shirt, the person, or a logo on the shirt. So SAM returns **several masks** (whole, part, sub-part) with a predicted IoU score for each, and you pick one.
-    - **Data engine.** Meta labelled data in stages: annotators clicking with SAM's help, then semi-automatic labelling, then fully automatic masks. The result, **SA-1B**, has about 11M images and over 1.1B masks. The masks are class-agnostic.
+    - **Data engine.** Meta labelled data in stages: annotators clicking with SAM's help, then semi-automatic labelling, then fully automatic masks. The result, **SA-1B**, has about 11M images and 1.1B masks; 99.1% of the masks were generated fully automatically. The masks are class-agnostic.
 
     **SAM 2** (Ravi et al., 2024) works on images and **video**. It keeps a **memory** of past frames and of the frames where you gave prompts. Each new frame attends to this memory, so one click on frame 1 can follow the object through the clip. You can add corrective clicks on any frame.
 
@@ -341,28 +341,28 @@ promptable.body:
 
     **How teams use them:**
 
-    - **Interactive labelling.** Click → mask → fix with more clicks or a brush. This is several times faster than drawing polygons by hand.
+    - **Interactive labelling.** Click → mask → fix with more clicks or a brush. In SAM's own data engine this took about 14 s per mask, which the paper puts at 6.5× faster than COCO's mask annotation (COCO workers traced each outline by hand).
     - **Detector boxes → SAM masks.** Run a detector, or a text-grounded open-vocabulary detector such as Grounding DINO ([CLIP](../contrastive-clip/), [object detection](../object-detection/)), and give each box to SAM as a prompt. You get instance masks with class names and no mask labels. This is a common way to pre-label a dataset.
     - **"Segment everything" mode.** Prompt with a grid of points (32 × 32 by default in the original code), keep confident and stable masks, and remove duplicates. Useful for exploration and for proposing regions.
-    - **Fine-tuning.** For a new domain (medical scans, satellite images) keep the encoder frozen and fine-tune the mask decoder or small adapters on a few hundred to a few thousand masks.
+    - **Fine-tuning.** For a new domain (medical scans, satellite images) a cheap start is to keep the image encoder frozen and fine-tune the mask decoder or small adapters on your own masks. With much more data you can tune the encoder too: MedSAM tuned SAM's image encoder and mask decoder on about 1.57M medical image–mask pairs.
 
     **Where they fall short:**
 
     - **Coarse masks.** The decoder predicts **256 × 256** mask logits that are upsampled to the image. On a 3840-pixel-wide image, one logit cell covers $3840 / 256 = 15$ pixels. Hair, twigs and wires are lost or blurred. This is the starting point of the next section.
     - **No classes** in SAM and SAM 2. You need a detector, a classifier or SAM 3 on top.
-    - **Compute.** The ViT-H encoder is heavy, which is fine for a labelling tool but often too slow for a phone or for real-time video. Lighter distilled variants exist (for example EfficientSAM and EdgeSAM), and they usually give up some mask quality.
+    - **Compute.** The ViT-H encoder is heavy, which is fine for a labelling tool but often too slow for a phone or for real-time video. Lighter variants trained to imitate SAM's image encoder exist (for example EfficientSAM and EdgeSAM), and they usually give up some mask quality.
     - **Domain shift and ambiguity.** On unusual images, the masks can stop at the wrong level ("the leaf" or "the whole plant"). A specialised model trained on your labels is usually more accurate on a narrow task.
   ru: |
     **SAM** (Segment Anything, Kirillov et al., 2023) состоит из трёх частей:
 
     1. Тяжёлый **энкодер картинки**: ViT, предобученный через MAE, самый большой — ViT-H. Картинку приводят к 1024 по длинной стороне и дополняют до 1024 × 1024. С патчами 16 пикселей это $64 \times 64 = 4096$ токенов ([ViT и патчи](../vit-patching/)). Он запускается **один раз на картинку**.
     2. **Энкодер промптов** для точек, боксов и грубых масок.
-    3. Лёгкий **декодер масок**. Он смешивает промпт с эмбеддингом картинки и возвращает маски за десятки миллисекунд. Поэтому после энкодера каждый клик получает ответ достаточно быстро для интерактивной работы.
+    3. Лёгкий **декодер масок**. Он смешивает промпт с эмбеддингом картинки и быстро возвращает маски: в статье энкодер промптов и декодер работают около 50 мс в браузере, на CPU. Поэтому после энкодера каждый клик получает ответ достаточно быстро для интерактивной работы.
 
     На собеседовании важны два решения:
 
     - **Неоднозначность.** Один клик по рубашке может значить рубашку, человека или логотип на рубашке. Поэтому SAM возвращает **несколько масок** (целое, часть, часть части) с предсказанным IoU для каждой, а вы выбираете.
-    - **Data engine.** Meta размечала данные по этапам: сначала разметчики кликали с помощью SAM, потом полуавтоматическая разметка, потом полностью автоматические маски. Итог — **SA-1B**: около 11 млн картинок и больше 1.1 млрд масок. Маски без классов.
+    - **Data engine.** Meta размечала данные по этапам: сначала разметчики кликали с помощью SAM, потом полуавтоматическая разметка, потом полностью автоматические маски. Итог — **SA-1B**: около 11 млн картинок и 1.1 млрд масок; 99.1% масок созданы полностью автоматически. Маски без классов.
 
     **SAM 2** (Ravi et al., 2024) работает с картинками и **видео**. Он хранит **память (memory)** о прошлых кадрах и о кадрах, где вы давали промпты. Каждый новый кадр смотрит на эту память через attention, поэтому один клик на первом кадре может вести объект через весь ролик. Поправочные клики можно добавить на любом кадре.
 
@@ -370,16 +370,16 @@ promptable.body:
 
     **Как их используют:**
 
-    - **Интерактивная разметка.** Клик → маска → исправить ещё кликами или кистью. Это в несколько раз быстрее, чем рисовать полигоны руками.
+    - **Интерактивная разметка.** Клик → маска → исправить ещё кликами или кистью. В data engine самого SAM на маску уходило около 14 с; по статье это в 6.5 раза быстрее разметки масок в COCO (там разметчики обводили каждый контур вручную).
     - **Боксы детектора → маски SAM.** Запустите детектор или текстовый open-vocabulary детектор вроде Grounding DINO ([CLIP](../contrastive-clip/), [детекция объектов](../object-detection/)) и отдайте каждый бокс в SAM как промпт. Получаются instance-маски с названиями классов без разметки масок. Это частый способ предразметить датасет.
     - **Режим «сегментировать всё».** Промпт — сетка точек (в исходном коде по умолчанию 32 × 32); оставляют уверенные и стабильные маски и убирают дубли. Полезно, чтобы изучить данные и предложить области.
-    - **Дообучение.** Для нового домена (медицинские снимки, спутниковые картинки) энкодер замораживают и дообучают декодер масок или маленькие адаптеры на нескольких сотнях — нескольких тысячах масок.
+    - **Дообучение.** Для нового домена (медицинские снимки, спутниковые картинки) дешёвый старт — заморозить энкодер картинки и дообучить декодер масок или маленькие адаптеры на своих масках. Если данных намного больше, можно дообучать и энкодер: MedSAM дообучил энкодер картинки и декодер масок SAM примерно на 1.57 млн пар «медицинский снимок — маска».
 
     **Где они не справляются:**
 
     - **Грубые маски.** Декодер предсказывает logits маски **256 × 256**, которые потом увеличивают до размера картинки. На картинке шириной 3840 пикселей одна клетка logits покрывает $3840 / 256 = 15$ пикселей. Волосы, ветки и провода теряются или размываются. С этого начинается следующий раздел.
     - **Нет классов** в SAM и SAM 2. Сверху нужен детектор, классификатор или SAM 3.
-    - **Вычисления.** Энкодер ViT-H тяжёлый. Для инструмента разметки это нормально, но для телефона или видео в реальном времени часто слишком медленно. Есть более лёгкие дистиллированные версии (например, EfficientSAM и EdgeSAM), и обычно они немного теряют в качестве масок.
+    - **Вычисления.** Энкодер ViT-H тяжёлый. Для инструмента разметки это нормально, но для телефона или видео в реальном времени часто слишком медленно. Есть более лёгкие версии, обученные повторять энкодер картинки SAM (например, EfficientSAM и EdgeSAM), и обычно они немного теряют в качестве масок.
     - **Сдвиг домена и неоднозначность.** На непривычных картинках маска может остановиться не на том уровне («лист» или «всё растение»). Специализированная модель, обученная на вашей разметке, на узкой задаче обычно точнее.
 
 # ---------------------------------------------------------------- high resolution (owner's section)
@@ -417,7 +417,7 @@ hires.body:
     **"Then just run the model at full resolution."** Three reasons this fails:
 
     - **Compute.** A conv net's cost grows with the number of pixels: $8{,}294{,}400 / 512^2 \approx 32$ times a 512 × 512 pass.
-    - **Memory.** One 64-channel fp16 feature map at full 4K is $8.29\text{M} \times 64 \times 2$ bytes $\approx 1.06$ GB, and a U-Net keeps several of them for the skips. A ViT with 16-pixel patches gets $240 \times 135 = 32{,}400$ tokens, and a full attention matrix of $32{,}400^2 \approx 1.05 \times 10^9$ entries per head per layer (about 2.1 GB in fp16 if stored). FlashAttention avoids storing it, but the compute is still about $(32{,}400 / 4{,}096)^2 \approx 63$ times that of a 1024 × 1024 input.
+    - **Memory.** One 64-channel fp16 feature map at full 4K is $8.29\text{M} \times 64 \times 2$ bytes $\approx 1.06$ GB, and a U-Net keeps several of them for the skips. A ViT with 16-pixel patches gets $240 \times 135 = 32{,}400$ tokens, and a full attention matrix of $32{,}400^2 \approx 1.05 \times 10^9$ entries per head per layer (about 2.1 GB in fp16 if stored). FlashAttention avoids storing it, but the attention compute is still about $(32{,}400 / 4{,}096)^2 \approx 63$ times that of a 1024 × 1024 input (the linear layers grow only 7.9×).
     - **Scale mismatch.** A model trained at 512 has learned objects at that scale. On a full 4K input the tree looks 4× bigger than anything it saw, and its receptive field covers only a few leaves. It sees texture, not a tree.
   ru: |
     ### Шаг 1. Сначала спросите о требованиях
@@ -447,7 +447,7 @@ hires.body:
     **«Тогда просто запустите модель в полном разрешении».** Три причины, почему это не работает:
 
     - **Вычисления.** Стоимость свёрточной сети растёт с числом пикселей: $8\,294\,400 / 512^2 \approx 32$ прохода 512 × 512.
-    - **Память.** Одна карта признаков на 64 канала в fp16 в полном 4K — это $8.29\text{M} \times 64 \times 2$ байта $\approx 1.06$ ГБ, а U-Net хранит несколько таких ради skips. ViT с патчами 16 пикселей получает $240 \times 135 = 32\,400$ токенов и полную матрицу attention на $32\,400^2 \approx 1.05 \times 10^9$ элементов на голову на слой (около 2.1 ГБ в fp16, если её хранить). FlashAttention её не хранит, но вычислений всё равно примерно в $(32\,400 / 4096)^2 \approx 63$ раза больше, чем для входа 1024 × 1024.
+    - **Память.** Одна карта признаков на 64 канала в fp16 в полном 4K — это $8.29\text{M} \times 64 \times 2$ байта $\approx 1.06$ ГБ, а U-Net хранит несколько таких ради skips. ViT с патчами 16 пикселей получает $240 \times 135 = 32\,400$ токенов и полную матрицу attention на $32\,400^2 \approx 1.05 \times 10^9$ элементов на голову на слой (около 2.1 ГБ в fp16, если её хранить). FlashAttention её не хранит, но вычислений в attention всё равно примерно в $(32\,400 / 4096)^2 \approx 63$ раза больше, чем для входа 1024 × 1024 (линейные слои растут лишь в 7.9 раза).
     - **Несовпадение масштаба.** Модель, обученная на 512, выучила объекты в этом масштабе. На полном 4K дерево выглядит в 4 раза больше всего, что она видела, а её рецептивное поле покрывает лишь несколько листьев. Она видит текстуру, а не дерево.
 hires.viz:
   en: |
@@ -473,7 +473,7 @@ hires.methods:
 
     </div>
 
-    A **trimap** splits the image into three zones: surely foreground, surely background, and an **unknown band** between them where the alpha must be estimated. Trimap-based matting solves only the unknown band, which is both more accurate and cheaper.
+    A **trimap** splits the image into three zones: surely foreground, surely background, and an **unknown band** between them where the alpha must be estimated. Trimap-based matting has to estimate alpha only in the unknown band; the sure zones are copied from the trimap. This makes the problem much easier, and you can save compute by running the model only on crops around the band.
 
     Cheap extras that help any method: test-time flips, and multi-scale inference (average predictions from two or three input sizes).
 
@@ -483,10 +483,10 @@ hires.methods:
 
     1. **Coarse mask with global context.** Run a strong model on the whole image at about 1024: SAM with a box or a click, a text-grounded detector + SAM, or a DIS model such as BiRefNet. This answers "where is the tree?".
     2. **Crop around the object** at full resolution, with a margin. If the tree takes 2000 × 1500 pixels, that is 3M pixels instead of 8.3M.
-    3. **Refine at high resolution.** Run a refinement or DIS model on overlapping tiles of the crop: with 1024 tiles and step 768, the 2000 × 1500 crop needs $3 \times 2 = 6$ tiles. Give the coarse mask as an extra input, so each tile keeps the global answer even when it sees only leaves.
-    4. **Build a trimap from the refined mask.** Erode it to get the sure foreground and dilate it to get the sure background. Add the regions where the probability is between, say, 0.1 and 0.9: the sky holes inside the crown live there.
+    3. **Refine at high resolution.** Run a refinement or DIS model on overlapping tiles of the crop: with 1024 tiles and step 768, the 2000 × 1500 crop needs $3 \times 2 = 6$ tiles. Use a model that takes the coarse mask as an extra input (CascadePSP does; a plain DIS model such as BiRefNet takes only the image unless you fine-tune it that way). Then each tile keeps the global answer even when it sees only leaves.
+    4. **Build a trimap from the refined mask.** Erode it to get the sure foreground. Dilate it: everything outside the dilated mask is sure background. Add the regions where the probability is between, say, 0.1 and 0.9: the sky holes inside the crown live there.
     5. **Run matting in the unknown band** to get alpha for leaves and twigs.
-    6. **Blend and export** a full-resolution alpha. To composite well you also need the foreground colour at mixed pixels; otherwise the old sky colour shows as a halo. Many matting tools estimate it; plan for it.
+    6. **Blend and export** a full-resolution alpha. To composite well you also need the foreground colour at mixed pixels; otherwise the old sky colour shows as a halo. Some matting models predict it; otherwise add a separate foreground-estimation step (for example `estimate_foreground_ml` in PyMatting).
 
     **Real-time variant** (video at 30 FPS on one GPU): no cascade of heavy models. Use one efficient model at moderate resolution plus a cheap refinement of only the uncertain band (PointRend-style), or a light trimap-free matting network if the target is people. Add temporal smoothing (see Video below).
   ru: |
@@ -507,7 +507,7 @@ hires.methods:
 
     </div>
 
-    **Trimap** делит картинку на три зоны: точно передний план, точно фон и **неизвестная полоса (unknown band)** между ними, где alpha нужно оценить. Matting с trimap решает задачу только в неизвестной полосе, и это и точнее, и дешевле.
+    **Trimap** делит картинку на три зоны: точно передний план, точно фон и **неизвестная полоса (unknown band)** между ними, где alpha нужно оценить. Matting с trimap оценивает alpha только в неизвестной полосе; уверенные зоны берут из trimap. Это сильно упрощает задачу, а вычисления можно сэкономить, если запускать модель только на кропах вокруг полосы.
 
     Дешёвые добавки для любого метода: отражения на инференсе (test-time flips) и многомасштабный инференс (усреднить предсказания для двух-трёх размеров входа).
 
@@ -517,10 +517,10 @@ hires.methods:
 
     1. **Грубая маска с глобальным контекстом.** Запустите сильную модель на всей картинке примерно в 1024: SAM с боксом или кликом, текстовый детектор + SAM или DIS-модель вроде BiRefNet. Это ответ на вопрос «где дерево?».
     2. **Кроп вокруг объекта** в полном разрешении, с запасом. Если дерево занимает 2000 × 1500 пикселей, это 3 млн пикселей вместо 8.3 млн.
-    3. **Уточнение в высоком разрешении.** Запустите модель уточнения или DIS-модель на перекрывающихся тайлах кропа: при тайлах 1024 и шаге 768 кропу 2000 × 1500 нужно $3 \times 2 = 6$ тайлов. Подайте грубую маску как дополнительный вход, чтобы каждый тайл сохранял глобальный ответ, даже если видит одни листья.
-    4. **Постройте trimap из уточнённой маски.** Сузьте её (erosion) — получите точный передний план; расширьте (dilation) — получите точный фон. Добавьте области, где вероятность между, скажем, 0.1 и 0.9: там живут просветы неба внутри кроны.
+    3. **Уточнение в высоком разрешении.** Запустите модель уточнения или DIS-модель на перекрывающихся тайлах кропа: при тайлах 1024 и шаге 768 кропу 2000 × 1500 нужно $3 \times 2 = 6$ тайлов. Берите модель, которая принимает грубую маску как дополнительный вход (CascadePSP принимает; обычная DIS-модель вроде BiRefNet берёт только картинку, если её так не дообучить). Тогда каждый тайл сохраняет глобальный ответ, даже если видит одни листья.
+    4. **Постройте trimap из уточнённой маски.** Сузьте её (erosion) — получите точный передний план. Расширьте (dilation): всё, что вне расширенной маски, — точный фон. Добавьте области, где вероятность между, скажем, 0.1 и 0.9: там живут просветы неба внутри кроны.
     5. **Запустите matting в неизвестной полосе**, чтобы получить alpha для листьев и веток.
-    6. **Смешайте и сохраните** alpha в полном разрешении. Для хорошего наложения нужен ещё цвет переднего плана в смешанных пикселях; иначе старый цвет неба виден как ореол (halo). Многие инструменты matting его оценивают; заложите это в план.
+    6. **Смешайте и сохраните** alpha в полном разрешении. Для хорошего наложения нужен ещё цвет переднего плана в смешанных пикселях; иначе старый цвет неба виден как ореол (halo). Некоторые модели matting его предсказывают; иначе добавьте отдельный шаг оценки переднего плана (например, `estimate_foreground_ml` в PyMatting).
 
     **Вариант для реального времени** (видео 30 FPS на одной GPU): никакого каскада тяжёлых моделей. Одна эффективная модель в среднем разрешении плюс дешёвое уточнение только неуверенной полосы (в стиле PointRend) или лёгкая сеть matting без trimap, если цель — люди. Добавьте сглаживание по времени (см. «Видео» ниже).
 hires.cost:
@@ -547,7 +547,7 @@ hires.cost:
     ### Step 6. Evaluate the boundaries, not only the area
 
     - **Mask IoU is dominated by interior pixels.** Keep it, but do not use it alone (see the 0.95 example in Step 2).
-    - **Boundary IoU** (Cheng et al., CVPR 2021) computes IoU only over a band: the pixels of each mask that lie within distance $d$ of its contour. It is much more sensitive than mask IoU to boundary errors on large objects. The paper uses $d$ = 2% of the image diagonal for COCO-like data and 0.5% for Cityscapes, whose labels are finer. At 4K, 2% of the diagonal (4,406 pixels) is about 88 pixels, too wide to judge twigs. Pick $d$ in pixels from how well two annotators agree. For instance tasks, **Boundary AP** replaces mask IoU with min(mask IoU, Boundary IoU).
+    - **Boundary IoU** (Cheng et al., CVPR 2021) computes IoU only over a band: the pixels of each mask that lie within distance $d$ of its contour. It is much more sensitive than mask IoU to boundary errors on large objects. The paper uses $d$ = 2% of the image diagonal on COCO and LVIS (about 15 pixels at their image size). For Cityscapes, with larger images and better labels, it keeps the same distance in pixels, which is 0.5% of the diagonal. At 4K, 2% of the diagonal (4,406 pixels) is about 88 pixels, too wide to judge twigs. Pick $d$ in pixels from how well two annotators agree. For instance tasks, **Boundary AP** replaces mask IoU with min(mask IoU, Boundary IoU).
     - **Boundary F-score**: precision and recall of boundary pixels, where a predicted boundary pixel counts if a true one is within a small tolerance. Video segmentation benchmarks such as DAVIS report it as F next to the region IoU J.
     - **DIS benchmarks** add **HCE** (human correction effort): an estimate of how many mouse clicks a person needs to fix the mask. It is close to what an editing product cares about.
     - **Matting metrics** for soft masks: SAD (sum of absolute alpha differences), MSE, and gradient and connectivity errors (Rhemann et al., 2009), usually computed in the trimap's unknown band.
@@ -558,7 +558,7 @@ hires.cost:
 
     - **Hard polygons do not work for leaves.** A tree needs thousands of vertices, and annotators simplify.
     - **Assisted clicking.** SAM-style clicks plus brush corrections at 100% zoom. Then **model-in-the-loop**: pre-label with the current model and let people fix only the uncertain band.
-    - **Soft labels.** For hair and leaves, label alpha, not 0/1. Two common routes: an annotator paints a trimap and a matting tool fills in the alpha, which a person then checks; or **compositing**: take foregrounds with known alpha (green-screen shots, high-quality cut-outs) and paste them onto many backgrounds. Deep Image Matting built its Composition-1k test set this way, pasting each test foreground onto many backgrounds.
+    - **Soft labels.** For hair and leaves, label alpha, not 0/1. Two common routes: an annotator paints a trimap and a matting tool fills in the alpha, which a person then checks; or **compositing**: take foregrounds with known alpha (green-screen shots, high-quality cut-outs) and paste them onto many backgrounds. Deep Image Matting built its Composition-1k test set this way: 50 test foregrounds, each pasted onto 20 backgrounds from COCO and Pascal VOC, give 1,000 test images.
     - **Quality control.** Have a second annotator label a sample, and measure Boundary IoU between the two in the boundary band. Label noise at the boundary caps what you can measure: if annotators agree only to within 3 pixels, you cannot show that a model is better than that.
     - **Fine datasets are small.** DIS5K has 5,470 images; HQ-SAM trains on 44K masks. Plan to label hundreds to a few thousand images finely and train a refinement or matting head, not a whole model from scratch.
   ru: |
@@ -584,7 +584,7 @@ hires.cost:
     ### Шаг 6. Оценивайте границы, а не только площадь
 
     - **В IoU маски доминируют внутренние пиксели.** Оставьте его, но не используйте один (см. пример с 0.95 в шаге 2).
-    - **Boundary IoU** (Cheng et al., CVPR 2021) считает IoU только по полосе: по пикселям каждой маски, которые лежат на расстоянии не больше $d$ от её контура. Он намного чувствительнее IoU маски к ошибкам на границах больших объектов. В статье $d$ = 2% диагонали картинки для данных вроде COCO и 0.5% для Cityscapes, где разметка точнее. В 4K 2% диагонали (4406 пикселей) — это около 88 пикселей, слишком широко, чтобы судить о ветках. Выбирайте $d$ в пикселях по тому, насколько согласны два разметчика. Для instance-задач **Boundary AP** заменяет IoU маски на min(IoU маски, Boundary IoU).
+    - **Boundary IoU** (Cheng et al., CVPR 2021) считает IoU только по полосе: по пикселям каждой маски, которые лежат на расстоянии не больше $d$ от её контура. Он намного чувствительнее IoU маски к ошибкам на границах больших объектов. В статье $d$ = 2% диагонали картинки на COCO и LVIS (около 15 пикселей при их размере картинок). Для Cityscapes, где картинки больше, а разметка лучше, берут то же расстояние в пикселях, а это 0.5% диагонали. В 4K 2% диагонали (4406 пикселей) — это около 88 пикселей, слишком широко, чтобы судить о ветках. Выбирайте $d$ в пикселях по тому, насколько согласны два разметчика. Для instance-задач **Boundary AP** заменяет IoU маски на min(IoU маски, Boundary IoU).
     - **Boundary F-score**: precision и recall пикселей границы, где предсказанный пиксель границы засчитывается, если настоящий есть в пределах небольшого допуска. Бенчмарки сегментации видео, например DAVIS, показывают его как F рядом с IoU области J.
     - **Бенчмарки DIS** добавляют **HCE** (human correction effort): оценку, сколько кликов мышью нужно человеку, чтобы исправить маску. Это близко к тому, что важно продукту для редактирования.
     - **Метрики matting** для мягких масок: SAD (сумма абсолютных разностей alpha), MSE, ошибки градиента и связности (Rhemann et al., 2009), обычно в неизвестной полосе trimap.
@@ -595,7 +595,7 @@ hires.cost:
 
     - **Жёсткие полигоны не подходят для листьев.** Дереву нужны тысячи вершин, и разметчики упрощают.
     - **Разметка с подсказками.** Клики в стиле SAM плюс исправления кистью при увеличении 100%. Потом **модель в цикле (model-in-the-loop)**: предразметка текущей моделью, а люди исправляют только неуверенную полосу.
-    - **Мягкие метки.** Для волос и листьев размечайте alpha, а не 0/1. Два частых пути. Разметчик рисует trimap, инструмент matting заполняет alpha, человек проверяет. Или **композитинг**: берут передние планы с известной alpha (съёмка на зелёном фоне, качественные вырезки) и вклеивают на много разных фонов. Так в Deep Image Matting собрали тестовый набор Composition-1k: каждый тестовый передний план вклеен на много фонов.
+    - **Мягкие метки.** Для волос и листьев размечайте alpha, а не 0/1. Два частых пути. Разметчик рисует trimap, инструмент matting заполняет alpha, человек проверяет. Или **композитинг**: берут передние планы с известной alpha (съёмка на зелёном фоне, качественные вырезки) и вклеивают на много разных фонов. Так в Deep Image Matting собрали тестовый набор Composition-1k: 50 тестовых передних планов, каждый вклеен на 20 фонов из COCO и Pascal VOC, — всего 1000 тестовых картинок.
     - **Контроль качества.** Пусть второй разметчик разметит выборку, и измерьте Boundary IoU между ними в полосе границы. Шум разметки на границах ограничивает то, что вообще можно измерить: если разметчики согласны лишь с точностью до 3 пикселей, нельзя показать, что модель лучше этого.
     - **Тонкие датасеты маленькие.** В DIS5K 5470 картинок; HQ-SAM обучают на 44 тыс. масок. Планируйте тонкую разметку сотен — нескольких тысяч картинок и обучение головы уточнения или matting, а не всей модели с нуля.
 hires.lead.teaser: { en: "the Lead angle: what quality means for the product, build vs buy, cost per image, device vs server", ru: "взгляд Lead: что такое качество для продукта, build vs buy, стоимость картинки, устройство или сервер" }
@@ -604,7 +604,7 @@ hires.lead.body:
     At Lead level the interviewer changes the conditions and watches how the plan changes. Have answers ready for these turns.
 
     - **Define quality with the product.** In a photo editor, users notice halos and missing gaps in hair and leaves, not a 1-point change in mask IoU. Track boundary metrics offline, and online track how often users open the manual brush and how long they spend fixing a mask (the product version of HCE). Run an A/B test on that.
-    - **Build vs buy.** Start with an open DIS or matting model, or a hosted background-removal API, and measure it on 200–500 of your own hard images. Build your own refinement head only if the gap on your slice is clear and the volume pays for the team. Check licences of the code, the weights and the training data separately: some popular background-removal weights allow only non-commercial use.
+    - **Build vs buy.** Start with an open DIS or matting model, or a hosted background-removal API, and measure it on 200–500 of your own hard images. Build your own refinement head only if the gap on your slice is clear and the volume pays for the team. Check licences of the code, the weights and the training data separately: some popular background-removal weights allow only non-commercial use (for example BRIA's RMBG-1.4 and RMBG-2.0).
     - **Cost per image.** A cascade at 4K costs several model passes per image (coarse pass, about 6–15 refinement tiles, matting in the band). Multiply by daily volume and GPU price before promising a feature. Cheaper routes: smaller crops, fewer tiles, refine only on export, cache the encoder output while the user edits.
     - **Device vs server.** On a phone, run a light coarse model at once for preview, and send the full-resolution refinement to a server, or run it only when the user exports. Show the coarse mask immediately and swap in the refined one when it arrives.
     - **Fallbacks and the human in the loop.** Detail at this level will sometimes fail. A quick brush tool and a "refine edge" button driven by the uncertainty band can matter as much as the model.
@@ -612,7 +612,7 @@ hires.lead.body:
     На уровне Lead интервьюер меняет условия и смотрит, как меняется план. Держите наготове ответы на такие повороты.
 
     - **Определите качество вместе с продуктом.** В фоторедакторе пользователи замечают ореолы и пропавшие просветы в волосах и листьях, а не изменение IoU маски на 1 пункт. Офлайн следите за метриками границ, а онлайн — за тем, как часто пользователи открывают ручную кисть и сколько времени тратят на исправление маски (продуктовая версия HCE). На этой метрике и проводите A/B-тест.
-    - **Build vs buy.** Начните с открытой DIS-модели или модели matting либо с API удаления фона и измерьте их на 200–500 своих трудных картинках. Свою голову уточнения стоит делать, только если на вашем срезе разрыв явный, а объём окупает команду. Проверяйте лицензии кода, весов и обучающих данных отдельно: часть популярных весов для удаления фона разрешена только для некоммерческого использования.
+    - **Build vs buy.** Начните с открытой DIS-модели или модели matting либо с API удаления фона и измерьте их на 200–500 своих трудных картинках. Свою голову уточнения стоит делать, только если на вашем срезе разрыв явный, а объём окупает команду. Проверяйте лицензии кода, весов и обучающих данных отдельно: часть популярных весов для удаления фона разрешена только для некоммерческого использования (например, RMBG-1.4 и RMBG-2.0 от BRIA).
     - **Стоимость картинки.** Каскад в 4K — это несколько проходов моделей на картинку (грубый проход, примерно 6–15 тайлов уточнения, matting в полосе). Умножьте на дневной объём и цену GPU, прежде чем обещать функцию. Пути подешевле: меньшие кропы, меньше тайлов, уточнение только при экспорте, кеш выхода энкодера, пока пользователь редактирует.
     - **Устройство или сервер.** На телефоне сразу запускайте лёгкую грубую модель для превью, а уточнение в полном разрешении отправляйте на сервер или запускайте только при экспорте. Показывайте грубую маску сразу и подменяйте её уточнённой, когда та придёт.
     - **Запасной путь и человек в цикле.** На таком уровне деталей модель иногда будет ошибаться. Быстрая кисть и кнопка «уточнить край», которая работает по неуверенной полосе, могут значить не меньше самой модели.
@@ -627,7 +627,7 @@ video.body:
     - **Per-frame segmentation.** Run an image model on every frame. It is simple and never drifts, but masks **flicker**: the boundary jumps by a few pixels between frames, and small objects blink on and off. Instance ids are not linked between frames unless you add tracking.
     - **Memory-based propagation** (for example XMem, SAM 2). Give a mask or a click on one frame. The model stores features and masks of past frames in a memory and attends to them when it segments the next frame. It handles motion and short occlusions well.
     - **Failure modes of propagation:** errors accumulate (a wrong mask enters the memory and is copied forward), the object is lost after a long occlusion, and a similar-looking object can steal the track. Fixes: a corrective click on a later frame (SAM 2 keeps prompted frames in its memory), and periodic re-detection with an image model.
-    - **Cost.** SAM 2 still runs its image encoder on every frame; the memory adds attention over a fixed number of stored frames, so the cost per frame stays constant over a long video.
+    - **Cost.** SAM 2 still runs its image encoder on every frame; the memory adds attention over a capped number of stored frames (up to N recent frames and M prompted frames), so the cost per frame does not grow over a long video.
     - **Metrics.** DAVIS-style **J&F**: J is region IoU, F is the boundary F-score, averaged over frames and objects. Measure temporal stability separately, for example how much the mask changes between frames on static parts of the scene.
     - **Soft masks in video.** For people and hair, video matting models give alpha per frame with temporal memory; per-frame image matting flickers badly.
   ru: |
@@ -636,7 +636,7 @@ video.body:
     - **Сегментация по кадрам.** Модель для картинок запускается на каждом кадре. Это просто и никогда не дрейфует, но маски **мерцают (flicker)**: граница прыгает на несколько пикселей между кадрами, а маленькие объекты то появляются, то пропадают. Id объектов между кадрами не связаны, пока вы не добавите трекинг.
     - **Распространение через память (memory-based propagation)**, например XMem, SAM 2. Дайте маску или клик на одном кадре. Модель хранит признаки и маски прошлых кадров в памяти и смотрит на них через attention, когда сегментирует следующий кадр. Она хорошо справляется с движением и короткими перекрытиями.
     - **Как ломается распространение:** ошибки накапливаются (неверная маска попадает в память и копируется дальше), объект теряется после долгого перекрытия, похожий объект может «украсть» трек. Решения: поправочный клик на позднем кадре (SAM 2 держит кадры с промптами в памяти) и периодическая повторная детекция моделью для картинок.
-    - **Стоимость.** SAM 2 всё равно запускает энкодер картинки на каждом кадре; память добавляет attention по фиксированному числу сохранённых кадров, поэтому стоимость кадра не растёт на длинном видео.
+    - **Стоимость.** SAM 2 всё равно запускает энкодер картинки на каждом кадре; память добавляет attention по ограниченному числу сохранённых кадров (до N последних кадров и до M кадров с промптами), поэтому стоимость кадра не растёт на длинном видео.
     - **Метрики.** **J&F** в стиле DAVIS: J — IoU области, F — boundary F-score, среднее по кадрам и объектам. Стабильность во времени меряйте отдельно, например, насколько меняется маска между кадрами на неподвижных частях сцены.
     - **Мягкие маски в видео.** Для людей и волос модели видео-matting дают alpha на каждый кадр с памятью во времени; matting картинок по кадрам сильно мерцает.
 
@@ -686,7 +686,7 @@ buildbuy.body:
     | Route | Good | Bad | Pick it when |
     |---|---|---|---|
     | **Foundation model, zero-shot** (SAM / SAM 3, open-vocabulary detector + SAM) | a prototype in days; no labels; any object | heavy compute; coarse boundaries; weaker on unusual domains; no control over what counts as "one object" | exploring, labelling tools, low volume |
-    | **Foundation model + fine-tuning** (freeze the encoder; tune the decoder, adapters or a quality head) | good accuracy from a few hundred to a few thousand labelled images | inference cost stays high; you depend on the base model's licence and input size | the usual default for a new domain |
+    | **Foundation model + fine-tuning** (freeze the encoder; tune the decoder, adapters or a quality head) | often good accuracy from a few hundred to a few thousand labelled images (a rough guide; measure on your data) | inference cost stays high; you depend on the base model's licence and input size | the usual default for a new domain |
     | **Specialised model** (a U-Net, DeepLab, SegFormer or Mask2Former on a pretrained backbone) | the fastest at inference; full control; easy to export to an edge device | needs the most labels; a fixed set of classes | fixed classes, high volume, real-time or edge |
 
     </div>
@@ -702,7 +702,7 @@ buildbuy.body:
     | Путь | Плюсы | Минусы | Когда выбирать |
     |---|---|---|---|
     | **Foundation-модель zero-shot** (SAM / SAM 3, open-vocabulary детектор + SAM) | прототип за дни; без разметки; любой объект | тяжёлые вычисления; грубые границы; слабее на необычных доменах; нет контроля, что считать «одним объектом» | исследование, инструменты разметки, малый объём |
-    | **Foundation-модель + дообучение** (энкодер заморожен; дообучают декодер, адаптеры или голову качества) | хорошая точность от нескольких сотен до нескольких тысяч размеченных картинок | инференс остаётся дорогим; вы зависите от лицензии базовой модели и её размера входа | обычный выбор по умолчанию для нового домена |
+    | **Foundation-модель + дообучение** (энкодер заморожен; дообучают декодер, адаптеры или голову качества) | часто хорошая точность уже от нескольких сотен до нескольких тысяч размеченных картинок (грубый ориентир; проверьте на своих данных) | инференс остаётся дорогим; вы зависите от лицензии базовой модели и её размера входа | обычный выбор по умолчанию для нового домена |
     | **Специализированная модель** (U-Net, DeepLab, SegFormer или Mask2Former на предобученном backbone) | самая быстрая на инференсе; полный контроль; легко экспортировать на edge-устройство | нужна самая большая разметка; фиксированный набор классов | фиксированные классы, большой объём, реальное время или edge |
 
     </div>
@@ -753,7 +753,7 @@ deploy.body:
     **Deployment at high resolution.**
 
     - Write the latency budget as a number, end to end: decoding the image, tiling, model passes, stitching, encoding the output. At 4K the non-model steps are not free.
-    - **Edge vs server.** An edge device needs a small specialised model at moderate resolution, exported and quantised. Check boundary metrics and thin classes after INT8 quantisation, not only mIoU: fine structures tend to suffer first. A server can run cascades and refinement.
+    - **Edge vs server.** An edge device needs a small specialised model at moderate resolution, exported and quantised. Check boundary metrics and thin classes after INT8 quantisation, not only mIoU: mIoU can stay almost the same while thin structures get worse. A server can run cascades and refinement.
     - Use **dynamic resolution**: process a preview at low resolution and refine only what the user keeps.
 
     **Monitoring without labels.** Watch proxies in production: mask area per class, the number of connected components per mask (fragmented masks are a warning sign), the share of uncertain pixels (probability between 0.3 and 0.7), and the class mix. Alert on sudden shifts, send a weekly sample for human review, and add every production failure to a regression set. Keep a fixed golden test set and a rolling set of recent data.
@@ -774,7 +774,7 @@ deploy.body:
     **Деплой в высоком разрешении.**
 
     - Запишите бюджет latency числом, целиком: декодирование картинки, нарезка на тайлы, проходы модели, сшивка, кодирование выхода. В 4K шаги вне модели не бесплатны.
-    - **Edge или сервер.** Edge-устройству нужна маленькая специализированная модель в среднем разрешении, экспортированная и квантизованная. После квантизации в INT8 проверяйте метрики границ и тонкие классы, а не только mIoU: тонкие структуры обычно страдают первыми. Сервер может запускать каскады и уточнение.
+    - **Edge или сервер.** Edge-устройству нужна маленькая специализированная модель в среднем разрешении, экспортированная и квантизованная. После квантизации в INT8 проверяйте метрики границ и тонкие классы, а не только mIoU: mIoU может почти не измениться, а тонкие структуры — ухудшиться. Сервер может запускать каскады и уточнение.
     - Используйте **динамическое разрешение**: превью в низком разрешении, а уточнение — только того, что пользователь оставит.
 
     **Мониторинг без разметки.** В продакшене следите за косвенными признаками: площадь маски по классам, число связных компонент на маску (рваные маски — тревожный знак), доля неуверенных пикселей (вероятность от 0.3 до 0.7) и доли классов. Ставьте алерты на резкие сдвиги, каждую неделю отправляйте выборку на ручную проверку и добавляйте каждую ошибку из продакшена в регрессионный набор. Держите фиксированный «золотой» тестовый набор и скользящий набор свежих данных.
