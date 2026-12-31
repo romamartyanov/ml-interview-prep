@@ -91,7 +91,7 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Topic | What it covers | Level | Status |
 | --- | --- | --- | --- |
 | Convolution and receptive field | Kernels, stride, padding, dilation, receptive field growth | Mid | Published |
-| CNN architectures | ResNet, depthwise separable convs, MobileNet, EfficientNet, ConvNeXt; CNN vs ViT trade-offs | Mid | Taken (Linux, `cnn-architectures`, 2026-12-31) |
+| CNN architectures | ResNet, depthwise separable convs, MobileNet, EfficientNet, ConvNeXt; CNN vs ViT trade-offs | Mid | Published (`cnn-architectures`, 2026-12-31) |
 | ViT patching | Patches to tokens, position embeddings, CLS token | Mid | Published |
 | Data augmentation | Flips and crops, colour jitter, mixup, CutMix, mosaic, RandAugment, test-time augmentation | Mid | New idea |
 | IoU and NMS | IoU variants, NMS, Soft-NMS | Mid | Published |
