@@ -1,0 +1,168 @@
+# Text of the seg-metrics-numpy drill. Code and tests: src/content/drills/seg-metrics-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Segmentation metrics and tiled inference in numpy", ru: "Метрики сегментации и инференс по тайлам на numpy" }
+body:
+  en: |
+    Write the metrics and the inference loop of a segmentation pipeline with **numpy only**. Each part hides a classic bug that interviewers look for: ignore pixels that get counted, mIoU averaged per image instead of over the dataset, `uint8` masks that overflow, seams in a tiled prediction, a wrong matching rule in PQ.
+
+    Masks are integer arrays of shape `(H, W)` with one class id per pixel. Binary masks are bool arrays.
+
+    **1. Confusion matrix and mIoU**
+
+    - `confusion_matrix(pred, target, num_classes, ignore_index=255)`: a `(C, C)` int matrix. `cm[t, p]` counts the pixels whose true class is `t` and predicted class is `p`, so **rows are the truth**.
+      - Skip pixels where `target == ignore_index`. These pixels have no label, for example object borders (Pascal VOC marks them with 255).
+      - No loop over pixels: turn each pair into one number `t · C + p` and count with `np.bincount(..., minlength=C * C)`, then reshape.
+      - Cast to `int64` first. Masks are often `uint8`, and with 21 classes `20 · 21 + 20 = 440` does not fit in a byte.
+    - `iou_per_class(cm)`: for class `c`, TP is the diagonal cell, FP is the rest of column `c` (predicted `c`, truly another class), FN is the rest of row `c`.
+
+      $$
+      \text{IoU}_c = \frac{TP_c}{TP_c + FP_c + FN_c}
+      $$
+
+      In words: the overlap of "the truth says c" and "the model says c", divided by their union. If the class is in neither (the denominator is 0), return NaN: there is nothing to score. A class that is only predicted gets IoU 0, not NaN.
+    - `mean_iou(cm)`: the mean over classes, skipping NaN (`np.nanmean`).
+    - `dataset_miou(preds, targets, num_classes, ignore_index=255)`: lists of masks; the images can have different sizes. **Sum the confusion matrices of all images, then compute IoU once.** This is how mIoU is usually reported for a dataset. The mean of per-image mIoUs gives a different number: a tiny image where a class is missed weighs as much as a large one.
+
+    Pixel accuracy (`trace(cm) / cm.sum()`) is not enough on its own. If 99.84% of an image is background, predicting background everywhere gives accuracy 0.9984, but mIoU is below 0.5.
+
+    **2. Dice**
+
+    - `dice(pred_mask, target_mask)`: $\text{Dice} = \frac{2|A \cap B|}{|A| + |B|}$. Return 1.0 when both masks are empty (a common convention: nothing to find, nothing found).
+    - For one pair of masks, $\text{Dice} = \frac{2 \cdot \text{IoU}}{1 + \text{IoU}}$, so Dice is never below IoU. Dice 0.8 is IoU 0.8 / 1.2 ≈ 0.67. Don't compare a Dice number with an IoU number.
+
+    **3. Boundary IoU**
+
+    Mask IoU is dominated by the inside of large objects. A 60×60 square shifted by one pixel still has IoU 59 / 61 ≈ 0.967, though its left and right edges are both one pixel off. Boundary IoU (Cheng et al., 2021) scores only a thin band along the contour, so it notices such errors.
+
+    - `boundary(mask, d)`: the pixels of the mask within distance `d` of its contour. Compute it as the mask minus its **erosion**.
+      - One erosion step keeps a pixel only if it and all its 8 neighbours are in the mask (a 3×3 min filter). Do `d` steps.
+      - Pad with `False` (`np.pad`), so that pixels outside the image count as background. Use 9 shifted slices, not a loop over pixels.
+      - This measures distance on a chessboard: a diagonal step counts as 1.
+    - `boundary_iou(pred, target, d)`: $\frac{|P_d \cap G_d|}{|P_d \cup G_d|}$, where $P_d$ = `boundary(pred, d)` and $G_d$ = `boundary(target, d)`. Return 1.0 when both bands are empty.
+
+    **4. Sliding-window inference**
+
+    A large image (a slide scan, a satellite image) often doesn't fit in GPU memory at full resolution, so you predict it tile by tile. Near a tile edge the model sees less context and is less reliable. Tiles side by side, with no overlap, leave visible seams. The fix: overlap the tiles and give pixels near a tile edge a lower weight. U-Net's overlap-tile strategy and nnU-Net's Gaussian weighting of overlapping tiles are known versions of this idea.
+
+    - `sliding_window_predict(image, model, tile, overlap)`: `image` is `(H, W)` float. `model` maps a `(tile, tile)` array to probabilities of the same shape.
+      - Tile starts along each axis: `0, stride, 2·stride, …` with `stride = tile − overlap`, as long as the tile fits. If the last tile does not end at the border, add one tile that does (start `H − tile`). Example: `H = 100`, `tile = 32`, `overlap = 8` gives starts `0, 24, 48, 68`.
+      - If `H` or `W` is smaller than `tile`, pad that side at the end with `np.pad(..., mode="reflect")`, predict, then crop back to `(H, W)`.
+      - Weights: a tent in each direction, $r_i = \min(i + 1, \text{tile} - i)$ for $i = 0, \dots, \text{tile} - 1$ (for tile 8: 1 2 3 4 4 3 2 1), and $w_{ij} = r_i \cdot r_j$. Add `w · prob` and `w` into two full-size arrays, then divide one by the other. All weights are positive, so a covered pixel never divides by 0.
+    - Self-check: for a pointwise model (each output pixel depends only on its own input pixel), the tiled result must equal `model(image)` exactly.
+
+    **5. Panoptic quality (PQ)**
+
+    Panoptic segmentation gives each pixel a class and an instance id. `gt` and `pred` are maps of segment ids, where `0` means void (no label). `gt_classes` and `pred_classes` map segment id → class id. Every id in a dict appears in its map.
+
+    - **Matching:** a gt segment and a pred segment of the **same class** match when their IoU is **strictly greater than 0.5**. Segments in one map don't overlap, so each segment has at most one such match, and you need no Hungarian matching. Matches are TP, unmatched gt segments are FN, unmatched pred segments are FP.
+    - **Void**, as in Kirillov et al. (2019) and the COCO panoptic code:
+      - when computing IoU, leave out the pred pixels that lie on gt void (subtract them from the union);
+      - an unmatched pred segment with **more than half** of its pixels on gt void is not an FP.
+      - Crowd regions are left out of this drill.
+    - **Per class:**
+
+      $$
+      \text{SQ} = \frac{\sum_{TP} \text{IoU}}{|TP|}, \qquad \text{RQ} = \frac{|TP|}{|TP| + \tfrac12 |FP| + \tfrac12 |FN|}, \qquad \text{PQ} = \text{SQ} \times \text{RQ}
+      $$
+
+      SQ (segmentation quality) is the mean IoU of the matched pairs: how well found segments fit. RQ (recognition quality) is the F1 score of finding segments. SQ = 0 for a class with no TP.
+    - Return `{"pq", "sq", "rq", "per_class"}`, where `per_class[c]` has `pq, sq, rq, tp, fp, fn`. Include only classes with at least one TP, FP or FN, and average over those classes for the overall numbers. Overall PQ is the mean of per-class PQ, not overall SQ × overall RQ.
+
+    Example: one class, two matches with IoU 0.8 and 0.6, one FP, one FN. SQ = 1.4 / 2 = 0.7, RQ = 2 / (2 + 0.5 + 0.5) = 2/3, PQ = 0.7 · 2/3 ≈ 0.467.
+
+    **Stretch (Senior):** a 4096×4096 image, tile 512, overlap 128. How many forward passes is that, and how many without overlap? How would you make it cheaper? And why can PQ drop to 0 when the model merges two touching cars into one segment, while semantic mIoU does not change?
+  ru: |
+    Напишите метрики и цикл инференса для сегментации **только на numpy**. В каждой части прячется классическая ошибка, которую ищут на собеседовании: пиксели с меткой ignore попадают в подсчёт, mIoU усредняют по картинкам, а не по всему датасету, маски `uint8` переполняются, у предсказания по тайлам видны швы, в PQ неверное правило сопоставления.
+
+    Маски — целочисленные массивы формы `(H, W)`, в каждом пикселе номер класса. Бинарные маски — массивы bool.
+
+    **1. Матрица ошибок и mIoU**
+
+    - `confusion_matrix(pred, target, num_classes, ignore_index=255)`: матрица int формы `(C, C)`. `cm[t, p]` — число пикселей с истинным классом `t` и предсказанным классом `p`. То есть **строки — это правда**.
+      - Пропускайте пиксели, где `target == ignore_index`. У них нет метки, например это границы объектов (в Pascal VOC они помечены числом 255).
+      - Без цикла по пикселям: превратите каждую пару в одно число `t · C + p` и посчитайте через `np.bincount(..., minlength=C * C)`, потом reshape.
+      - Сначала приведите к `int64`. Маски часто хранят в `uint8`, а при 21 классе `20 · 21 + 20 = 440` в байт не помещается.
+    - `iou_per_class(cm)`: для класса `c` TP — клетка на диагонали, FP — остаток столбца `c` (предсказан `c`, а на самом деле другой класс), FN — остаток строки `c`.
+
+      $$
+      \text{IoU}_c = \frac{TP_c}{TP_c + FP_c + FN_c}
+      $$
+
+      Словами: пересечение областей «по разметке это c» и «модель говорит c», делённое на их объединение. Если класса нет ни там, ни там (знаменатель 0), верните NaN: оценивать нечего. Класс, который только предсказан, получает IoU 0, а не NaN.
+    - `mean_iou(cm)`: среднее по классам без NaN (`np.nanmean`).
+    - `dataset_miou(preds, targets, num_classes, ignore_index=255)`: списки масок, картинки могут быть разного размера. **Сложите матрицы ошибок всех картинок и только потом один раз посчитайте IoU.** Так обычно считают mIoU для датасета. Среднее из mIoU отдельных картинок даёт другое число: крошечная картинка, где класс пропущен, весит столько же, сколько большая.
+
+    Одной точности по пикселям (pixel accuracy, `trace(cm) / cm.sum()`) мало. Если фон занимает 99.84% картинки, модель, которая везде предсказывает фон, получит точность 0.9984, но mIoU ниже 0.5.
+
+    **2. Dice**
+
+    - `dice(pred_mask, target_mask)`: $\text{Dice} = \frac{2|A \cap B|}{|A| + |B|}$. Если обе маски пустые, верните 1.0 (частое соглашение: искать было нечего, и ничего не найдено).
+    - Для одной пары масок $\text{Dice} = \frac{2 \cdot \text{IoU}}{1 + \text{IoU}}$, поэтому Dice никогда не меньше IoU. Dice 0.8 — это IoU 0.8 / 1.2 ≈ 0.67. Не сравнивайте число Dice с числом IoU.
+
+    **3. Boundary IoU**
+
+    В IoU масок главную роль играет внутренность больших объектов. Квадрат 60×60, сдвинутый на один пиксель, всё ещё даёт IoU 59 / 61 ≈ 0.967, хотя левый и правый края сдвинуты на пиксель. Boundary IoU (Cheng et al., 2021) оценивает только тонкую полосу вдоль контура, поэтому такие ошибки замечает.
+
+    - `boundary(mask, d)`: пиксели маски на расстоянии не больше `d` от её контура. Считайте как маску минус её **эрозию (erosion)**.
+      - Один шаг эрозии оставляет пиксель, только если он сам и все 8 соседей лежат в маске (минимум по окну 3×3). Сделайте `d` шагов.
+      - Дополните края значением `False` (`np.pad`), чтобы пиксели за краем картинки считались фоном. Используйте 9 сдвинутых срезов, а не цикл по пикселям.
+      - Расстояние здесь «шахматное» (chessboard): шаг по диагонали тоже считается за 1.
+    - `boundary_iou(pred, target, d)`: $\frac{|P_d \cap G_d|}{|P_d \cup G_d|}$, где $P_d$ = `boundary(pred, d)`, а $G_d$ = `boundary(target, d)`. Если обе полосы пустые, верните 1.0.
+
+    **4. Инференс скользящим окном (sliding window)**
+
+    Большая картинка (скан гистологического препарата, спутниковый снимок) в полном разрешении часто не помещается в память GPU. Поэтому её предсказывают по кускам — тайлам (tiles). У края тайла модель видит меньше контекста и ошибается чаще. Если класть тайлы встык, без перекрытия, на стыках видны швы. Решение: перекрыть тайлы и дать пикселям у края тайла меньший вес. Стратегия overlap-tile в U-Net и гауссовы веса перекрывающихся тайлов в nnU-Net — известные варианты этой идеи.
+
+    - `sliding_window_predict(image, model, tile, overlap)`: `image` — float формы `(H, W)`. `model` превращает массив `(tile, tile)` в вероятности той же формы.
+      - Начала тайлов по каждой оси: `0, stride, 2·stride, …`, где `stride = tile − overlap`, пока тайл помещается. Если последний тайл не доходит до края, добавьте ещё один, который кончается ровно на краю (начало `H − tile`). Пример: `H = 100`, `tile = 32`, `overlap = 8` дают начала `0, 24, 48, 68`.
+      - Если `H` или `W` меньше `tile`, дополните эту сторону в конце через `np.pad(..., mode="reflect")`, предскажите и обрежьте результат обратно до `(H, W)`.
+      - Веса: «домик» (tent) по каждой оси, $r_i = \min(i + 1, \text{tile} - i)$ для $i = 0, \dots, \text{tile} - 1$ (для tile 8: 1 2 3 4 4 3 2 1), и $w_{ij} = r_i \cdot r_j$. Накапливайте `w · prob` и `w` в двух массивах размера картинки, потом разделите один на другой. Все веса положительные, поэтому для покрытого пикселя деления на 0 не будет.
+    - Самопроверка: для поточечной модели (каждый выходной пиксель зависит только от своего входного) результат по тайлам должен в точности совпасть с `model(image)`.
+
+    **5. Panoptic quality (PQ)**
+
+    Паноптическая сегментация (panoptic segmentation) даёт каждому пикселю класс и номер экземпляра. `gt` и `pred` — карты номеров сегментов, `0` означает void (нет метки). `gt_classes` и `pred_classes` — словари «номер сегмента → класс». Каждый номер из словаря есть в своей карте.
+
+    - **Сопоставление:** сегмент из gt и сегмент из pred **одного класса** совпадают, если их IoU **строго больше 0.5**. Сегменты одной карты не перекрываются, поэтому у каждого сегмента не больше одной пары, и венгерский алгоритм не нужен. Пары — это TP, gt-сегменты без пары — FN, pred-сегменты без пары — FP.
+    - **Void** — как у Kirillov et al. (2019) и в коде COCO panoptic:
+      - при подсчёте IoU не учитывайте пиксели pred, которые лежат на void в gt (вычтите их из объединения);
+      - pred-сегмент без пары, у которого **больше половины** пикселей лежит на void, не считается FP.
+      - Области crowd в этой задаче не рассматриваем.
+    - **По каждому классу:**
+
+      $$
+      \text{SQ} = \frac{\sum_{TP} \text{IoU}}{|TP|}, \qquad \text{RQ} = \frac{|TP|}{|TP| + \tfrac12 |FP| + \tfrac12 |FN|}, \qquad \text{PQ} = \text{SQ} \times \text{RQ}
+      $$
+
+      SQ (segmentation quality) — средний IoU совпавших пар: насколько точно найденные сегменты повторяют форму. RQ (recognition quality) — это F1 по поиску сегментов. Если у класса нет TP, SQ = 0.
+    - Верните `{"pq", "sq", "rq", "per_class"}`, где в `per_class[c]` лежат `pq, sq, rq, tp, fp, fn`. Берите только классы, у которых есть хотя бы один TP, FP или FN, и общие числа считайте как среднее по этим классам. Общий PQ — это среднее из PQ по классам, а не общий SQ × общий RQ.
+
+    Пример: один класс, две пары с IoU 0.8 и 0.6, один FP, один FN. SQ = 1.4 / 2 = 0.7, RQ = 2 / (2 + 0.5 + 0.5) = 2/3, PQ = 0.7 · 2/3 ≈ 0.467.
+
+    **Со звёздочкой (Senior):** картинка 4096×4096, tile 512, overlap 128. Сколько это проходов модели, а сколько без перекрытия? Как сделать дешевле? И почему PQ может упасть до 0, когда модель сливает две соседние машины в один сегмент, хотя семантический mIoU не меняется?
+
+test.test_confusion_matrix_example: { en: "confusion_matrix: hand example, rows = true class, columns = predicted class", ru: "confusion_matrix: пример вручную, строки — истинный класс, столбцы — предсказанный" }
+test.test_confusion_matrix_ignore: { en: "confusion_matrix: pixels with target == ignore_index are skipped, whatever is predicted there", ru: "confusion_matrix: пиксели с target == ignore_index пропускаются, что бы там ни было предсказано" }
+test.test_confusion_matrix_reference: { en: "confusion_matrix matches a pixel loop on random uint8 masks with 21 classes (no overflow)", ru: "confusion_matrix совпадает с циклом по пикселям на случайных масках uint8 с 21 классом (без переполнения)" }
+test.test_iou_per_class: { en: "iou_per_class: TP / (TP + FP + FN); NaN only for a class absent from both target and prediction", ru: "iou_per_class: TP / (TP + FP + FN); NaN только для класса, которого нет ни в разметке, ни в предсказании" }
+test.test_mean_iou: { en: "mean_iou: mean over classes, skipping NaN", ru: "mean_iou: среднее по классам без NaN" }
+test.test_accuracy_vs_miou: { en: "imbalanced image: pixel accuracy 0.9984 but mIoU below 0.5", ru: "несбалансированная картинка: точность по пикселям 0.9984, а mIoU ниже 0.5" }
+test.test_dataset_miou: { en: "dataset_miou sums confusion matrices over images first; differs from the mean of per-image mIoU", ru: "dataset_miou сначала складывает матрицы ошибок картинок; результат отличается от среднего mIoU по картинкам" }
+test.test_dice_example: { en: "dice: 2·|A∩B| / (|A| + |B|); 1 when both masks are empty, 0 when only one is", ru: "dice: 2·|A∩B| / (|A| + |B|); 1, если обе маски пустые, 0, если пустая только одна" }
+test.test_dice_vs_iou: { en: "on random masks Dice = 2·IoU / (1 + IoU), and Dice ≥ IoU", ru: "на случайных масках Dice = 2·IoU / (1 + IoU) и Dice ≥ IoU" }
+test.test_boundary_example: { en: "boundary: 5×5 square gives rings of 16 / 24 / 25 pixels for d = 1 / 2 / 3", ru: "boundary: квадрат 5×5 даёт кольца из 16 / 24 / 25 пикселей при d = 1 / 2 / 3" }
+test.test_boundary_border_and_diagonal: { en: "boundary: the image border counts as background; distance is chessboard (8 neighbours)", ru: "boundary: за краем картинки — фон; расстояние шахматное (8 соседей)" }
+test.test_boundary_reference: { en: "boundary matches a brute-force distance check on random shapes for d = 1, 2, 3", ru: "boundary совпадает с перебором расстояний на случайных фигурах при d = 1, 2, 3" }
+test.test_boundary_iou_identical: { en: "boundary_iou of a mask with itself is 1, also for two empty masks", ru: "boundary_iou маски с самой собой равен 1, и для двух пустых масок тоже" }
+test.test_boundary_iou_shift: { en: "1-pixel shift of a 60×60 square: mask IoU ≈ 0.967, boundary IoU (d = 2) much lower", ru: "сдвиг квадрата 60×60 на 1 пиксель: IoU масок ≈ 0.967, boundary IoU (d = 2) намного ниже" }
+test.test_boundary_iou_thin: { en: "a 1-pixel line vs an empty prediction gives 0; a line is its own boundary", ru: "линия толщиной 1 пиксель против пустого предсказания даёт 0; линия сама себе граница" }
+test.test_sliding_window_exact: { en: "pointwise model: tiled result equals the model on the full image (several sizes and overlaps)", ru: "поточечная модель: результат по тайлам равен модели на всей картинке (разные размеры и перекрытия)" }
+test.test_sliding_window_small_image: { en: "image smaller than a tile (in one or both sides): padded, still exact, tiles have the full size", ru: "картинка меньше тайла (по одной или обеим сторонам): дополняется, результат точный, тайлы полного размера" }
+test.test_sliding_window_coverage: { en: "every pixel is seen by the model; tile count = rows × columns of the grid", ru: "модель видит каждый пиксель; число тайлов = строки × столбцы сетки" }
+test.test_sliding_window_weights: { en: "blending uses the tent weights w(i) = min(i + 1, tile − i) in each direction, normalised", ru: "смешивание с весами-домиком w(i) = min(i + 1, tile − i) по каждой оси, с нормировкой" }
+test.test_sliding_window_seams: { en: "a model that is wrong near tile edges: overlap + blending gives far fewer bad pixels", ru: "модель ошибается у краёв тайла: перекрытие и смешивание дают гораздо меньше плохих пикселей" }
+test.test_pq_hand_example: { en: "PQ hand example: TP IoU 0.8 and 0.6, 1 FP, 1 FN -> SQ 0.7, RQ 2/3, PQ ≈ 0.4667", ru: "PQ, пример вручную: TP с IoU 0.8 и 0.6, 1 FP, 1 FN -> SQ 0.7, RQ 2/3, PQ ≈ 0.4667" }
+test.test_pq_merge: { en: "two touching instances merged into one: semantic IoU stays 1, PQ drops to 0 (IoU 0.5 is not > 0.5)", ru: "два соседних экземпляра слиты в один: семантический IoU остаётся 1, PQ падает до 0 (IoU 0.5 — не > 0.5)" }
+test.test_pq_classes: { en: "segments match only within their class; overall PQ = mean of per-class PQ over the classes that occur", ru: "сегменты сопоставляются только внутри своего класса; общий PQ = среднее PQ по встречающимся классам" }
+test.test_pq_void: { en: "void (0) in gt: pred pixels on void don't lower IoU; a pred segment mostly on void is not an FP", ru: "void (0) в gt: пиксели pred на void не снижают IoU; pred-сегмент в основном на void — не FP" }
