@@ -78,6 +78,8 @@ export const VIZ = [
   "DoubleDescent",
   "CnnBlockLab",
   "ResidualFlow",
+  "RagPipelineLab",
+  "RagCostCalc",
 ] as const;
 
 export type Block =
