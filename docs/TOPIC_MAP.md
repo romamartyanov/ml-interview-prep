@@ -75,7 +75,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | LLM evaluation | Benchmarks and their limits, contamination, LLM-as-judge biases, eval harnesses, human eval | Senior | Published (`llm-evaluation`, 2026-12-30) |
 | Agents and tool use | Function calling, ReAct, planning, memory, MCP, failure modes, cost control | Senior | Published |
 | Safety and robustness | Hallucination, prompt injection, jailbreaks, guardrails, red-teaming | Senior | New idea |
-| Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | Taken (Mac, `multimodal-llms`, in fact-check since 2026-12-31) |
+| Multimodal LLMs | Vision encoder + projector + LLM (LLaVA style), image tokens, audio, VLM fine-tuning | Senior | Published |
 | Long context at scale | Context and sequence parallelism, ring attention, memory and cost for 1M-token contexts | Lead | New idea |
 | Disaggregated and multi-model serving | Separate prefill and decode pools, KV transfer, multi-LoRA serving, routing between models | Lead | Part of a page |
 | RL infrastructure for LLMs | Rollout generation vs training, async RL, reward models vs verifiers, reward hacking at scale | Lead | New idea |
