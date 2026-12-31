@@ -1530,3 +1530,96 @@ rag.a:
       Годится для маленького статичного корпуса (Anthropic: меньше примерно 200 000 токенов). Иначе: 2 млрд токенов не влезают ни в одно окно; 200 тыс. токенов на вопрос — в 46 раз больше входа RAG-промпта на 4 300 токенов; задержка prefill; права каждого пользователя и свежесть; и длинный вход модели используют ненадёжно (lost in the middle, RULER).
     - |-
       RAG: меняющиеся знания, ссылки и права доступа. Обновление — переиндексировать документ, а не переобучать. Ovadia и др. нашли, что RAG обгоняет unsupervised fine-tuning для знаний, а новые факты через дообучение модели усваивают с трудом. Fine-tuning — для поведения: формат ссылок, «не найдено», стиль или модель эмбеддингов и реранкер.
+
+# ---------------- distillation ----------------
+distillation.answer:
+  en: |
+    **Knowledge distillation trains a small student to imitate a large teacher**, to keep most of the quality at the student's cost and latency. Three families: match the teacher's output distribution (logit KD), train on the teacher's generated outputs (sequence-level KD = SFT on synthetic data, the most common for LLMs), match hidden features (FitNets, TinyBERT). Siblings: pruning and quantization, often combined (Llama 3.2 1B/3B: pruned from 3.1 8B, then trained on 8B and 70B logits).
+
+    **Hinton loss:** $\alpha\,\mathrm{CE}(y, p_S) + (1-\alpha)\,T^2\,\mathrm{KL}(p_T^{(T)} \| p_S^{(T)})$, with $p^{(T)} = \mathrm{softmax}(z/T)$; α weighs the hard term and is usually small. The soft term's gradient is $(p_S - p_T)/T$ and shrinks like $1/T^2$, hence the $T^2$. The signal is the "dark knowledge": the ranking of the wrong classes. Not label smoothing: smoothing is the same uniform ε for every example; a teacher trained with smoothing distils worse.
+
+    **LLMs:** token-level KD needs a shared tokenizer and the teacher's logits (128,256 × 2 bytes ≈ 256 KB per token, so keep a sample: Gemma 3 samples 256 logits per token). Forward KL covers all teacher modes (mass in the valleys); reverse KL picks one (MiniLLM). On-policy KD (GKD) trains on the student's own samples scored by the teacher, fixing exposure bias. DeepSeek-R1: SFT of six students on about 800k samples; the distilled Qwen-32B beat large-scale RL on the same base (72.6% vs 47.0% AIME 2024).
+
+    **Senior/Lead:** capacity gap (a much larger teacher can teach worse; teacher assistant, early-stopped teacher; Gemma 3 saw it reverse with long training); students copy teacher errors, so filter and verify synthetic data; only structured or 2:4 pruning is faster on GPUs; prune then distil (Minitron); check licences and API terms; decide with a cost model where engineering time and utilisation dominate.
+  ru: |
+    **Дистилляция знаний учит маленького ученика подражать большому учителю**, чтобы сохранить большую часть качества при цене и задержке ученика. Три семейства: повторять распределение выходов учителя (дистилляция логитов), учиться на сгенерированных учителем ответах (на уровне последовательностей = SFT на синтетике, самое частое для LLM), повторять скрытые признаки (FitNets, TinyBERT). Родственные методы: прунинг и квантизация, их часто сочетают (Llama 3.2 1B/3B: прунинг из 3.1 8B, затем обучение на логитах 8B и 70B).
+
+    **Лосс Хинтона:** $\alpha\,\mathrm{CE}(y, p_S) + (1-\alpha)\,T^2\,\mathrm{KL}(p_T^{(T)} \| p_S^{(T)})$, где $p^{(T)} = \mathrm{softmax}(z/T)$; α — вес жёсткого слагаемого, обычно маленький. Градиент мягкого слагаемого $(p_S - p_T)/T$ убывает как $1/T^2$, отсюда $T^2$. Сигнал — «тёмные знания»: порядок неправильных классов. Это не label smoothing: сглаживание — одно и то же равномерное ε для каждого примера; учитель, обученный со сглаживанием, дистиллируется хуже.
+
+    **LLM:** дистилляции на уровне токенов нужны общий токенизатор и логиты учителя (128 256 × 2 байта ≈ 256 КБ на токен, поэтому хранят выборку: Gemma 3 сэмплирует 256 логитов на токен). Прямая KL накрывает все моды учителя (масса в провалах); обратная выбирает одну (MiniLLM). On-policy KD (GKD) учится на собственных сэмплах ученика, оценённых учителем, и устраняет exposure bias. DeepSeek-R1: SFT шести учеников примерно на 800 тыс. примеров; дистиллированная Qwen-32B обошла масштабное RL на той же базе (72,6% против 47,0% на AIME 2024).
+
+    **Senior/Lead:** разрыв в ёмкости (намного больший учитель может учить хуже; teacher assistant, учитель с ранней остановкой; в Gemma 3 при длинном обучении эффект перевернулся); ученики копируют ошибки учителя, поэтому синтетику фильтруют и проверяют; на GPU быстрее только структурированный прунинг или 2:4; сначала прунинг, потом дистилляция (Minitron); проверять лицензии и условия API; решать по модели затрат, где главное — время инженеров и загрузка.
+distillation.faster:
+  en: |
+    - **Sequence-level instead of logit KD:** only text, works through an API and across tokenizers; no logit storage.
+    - **Sparse teacher targets:** keep a sample or the top-k of each row (Gemma 3: 256 logits per token → 1,536 bytes instead of ≈ 256 KB).
+    - **Run the teacher online** instead of storing logits: about 3× the student's own training compute for a 70B → 8B pair, zero storage.
+    - **Prune, then distil (Minitron):** start the student from a pruned teacher instead of from scratch; far fewer training tokens.
+    - **Filter before training:** rejection sampling and verifiers make a smaller, better dataset.
+    - **Quantize the distilled student** for serving; use it as a draft model for speculative decoding of the teacher (DistillSpec: 10–45% faster than a non-distilled draft).
+  ru: |
+    - **Последовательности вместо логитов:** только текст, работает через API и между токенизаторами; логиты хранить не нужно.
+    - **Разреженные цели учителя:** хранить выборку или top-k каждой строки (Gemma 3: 256 логитов на токен → 1536 байт вместо ≈ 256 КБ).
+    - **Учитель онлайн** вместо хранения логитов: около 3× собственного обучения ученика для пары 70B → 8B, хранилище не нужно.
+    - **Сначала прунинг, потом дистилляция (Minitron):** ученик стартует с обрезанного учителя, а не с нуля; обучающих токенов нужно гораздо меньше.
+    - **Фильтрация до обучения:** rejection sampling и верификаторы дают набор меньше и лучше.
+    - **Квантизовать дистиллированного ученика** для сервинга; использовать его как draft-модель для speculative decoding учителя (DistillSpec: на 10–45% быстрее недистиллированного draft).
+distillation.numbers:
+  en: |
+    - **Worked example:** teacher logits (6, 4, 2, −2) → (0.867, 0.117, 0.016, 0.0003) at T = 1, (0.474, 0.287, 0.174, 0.064) at T = 4; with student (3, 3, 1, 0) the soft gradient sum is 0.818 at T = 1, 0.075 at T = 4, × 16 = 1.19.
+    - **Hinton MNIST:** small net 146 errors alone, 74 with soft targets at T = 20, teacher 67.
+    - **DistilBERT:** 40% smaller, 60% faster, 97% of BERT's language-understanding performance (GLUE).
+    - **Logit storage:** 128,256 × 2 B ≈ 256 KB per token → ≈ 2.6 PB for 10B tokens; 256 sampled × 6 B = 1,536 B → ≈ 15 TB.
+    - **DeepSeek-R1-Distill-Qwen-32B:** 72.6% AIME 2024, 94.3% MATH-500; RL-only Qwen2.5-32B-Zero 47.0%; about 800k SFT samples, max length 32,768.
+    - **Pruning:** Han et al. AlexNet 9×, VGG-16 13× fewer parameters; SparseGPT 50–60% one-shot on 175B models; 2:4 up to 2× peak, 1.54–1.79× measured on OPT-175B layers.
+    - **DeiT:** hard distillation 83.0% vs soft 81.8% (DeiT-B, ImageNet); the student beat its CNN teacher (83.4% vs 82.9%).
+  ru: |
+    - **Разобранный пример:** логиты учителя (6, 4, 2, −2) → (0,867; 0,117; 0,016; 0,0003) при T = 1, (0,474; 0,287; 0,174; 0,064) при T = 4; с учеником (3, 3, 1, 0) сумма мягкого градиента 0,818 при T = 1, 0,075 при T = 4, × 16 = 1,19.
+    - **Хинтон, MNIST:** маленькая сеть сама — 146 ошибок, с мягкими целями при T = 20 — 74, учитель — 67.
+    - **DistilBERT:** на 40% меньше, на 60% быстрее, 97% качества BERT в понимании языка (GLUE).
+    - **Хранение логитов:** 128 256 × 2 Б ≈ 256 КБ на токен → ≈ 2,6 ПБ на 10 млрд токенов; 256 сэмплов × 6 Б = 1536 Б → ≈ 15 ТБ.
+    - **DeepSeek-R1-Distill-Qwen-32B:** 72,6% AIME 2024, 94,3% MATH-500; только RL, Qwen2.5-32B-Zero — 47,0%; около 800 тыс. примеров SFT, максимальная длина 32 768.
+    - **Прунинг:** Han et al. — у AlexNet в 9 раз, у VGG-16 в 13 раз меньше параметров; SparseGPT — 50–60% за один проход на моделях 175B; 2:4 — до 2× пиковой скорости, 1,54–1,79× измерено на слоях OPT-175B.
+    - **DeiT:** жёсткая дистилляция 83,0% против мягкой 81,8% (DeiT-B, ImageNet); ученик обошёл своего учителя-CNN (83,4% против 82,9%).
+distillation.q:
+  en:
+    - "What is knowledge distillation, and what is dark knowledge?"
+    - "Why is the soft loss multiplied by T²?"
+    - "How do soft targets differ from label smoothing?"
+    - "What do you need for token-level KD between two LLMs?"
+    - "Forward or reverse KL for distilling a generative model?"
+    - "Your colleague pruned 50% of the weights and nothing got faster. Why?"
+  ru:
+    - "Что такое дистилляция знаний и что такое тёмные знания?"
+    - "Зачем мягкий лосс умножают на T²?"
+    - "Чем мягкие цели отличаются от label smoothing?"
+    - "Что нужно для дистилляции на уровне токенов между двумя LLM?"
+    - "Прямая или обратная KL для дистилляции генеративной модели?"
+    - "Коллега обрезал 50% весов, и ничего не ускорилось. Почему?"
+distillation.a:
+  en:
+    - |-
+      A small student learns to match a large teacher's outputs, usually its full probability vector at a temperature T, plus a little CE with the true labels. Dark knowledge (Hinton's term) is the relative probabilities of the wrong classes: "this cat looks a bit like a dog, nothing like a truck". It carries more information per example than a one-hot label, so the student learns from fewer labels, and the teacher can label unlabelled data.
+    - |-
+      The soft-term gradient is $(p_S - p_T)/T$, and $p_S - p_T$ itself shrinks like $1/T$ at high T, so the gradient shrinks like $1/T^2$ (it tends to $(z - v)/(K T^2)$ with zero-mean logits). Multiplying by $T^2$ keeps the balance with the hard CE term unchanged when you change T. Example: Σ|grad| 0.818 at T = 1, 0.075 at T = 4, × 16 = 1.19.
+    - |-
+      Label smoothing puts $1 - \varepsilon$ on the true class and spreads ε evenly: the same shape for every example, no teacher, a regulariser. A teacher's soft target differs per example and per class, so it tells which classes this input resembles. Müller et al. (2019): a teacher trained with label smoothing distils worse, because smoothing erases that similarity information.
+    - |-
+      The same tokenizer and vocabulary, so column i is the same token in both models (otherwise a cross-tokenizer method such as ULD, or sequence-level KD on text). The teacher's logits: full rows are ≈ 256 KB per token for a 128k vocabulary, so store a sample or top-k (Gemma 3: 256 sampled logits per token) or run the teacher online (≈ 3× the student's training compute for 70B → 8B). Mask padding and align the shift identically.
+    - |-
+      Forward KL(teacher ‖ student) makes a small student cover every teacher mode, so it also puts mass between them (tokens the teacher would never write). Reverse KL makes it sit on one mode: sharper, less diverse; it needs student samples (MiniLLM uses policy gradient). GKD trains on student-generated text scored by the teacher, fixing exposure bias; the best divergence is task-dependent. Minitron found forward KL best for retraining pruned base models.
+    - |-
+      Unstructured zeros are still stored and multiplied densely by tensor cores, so neither compute nor memory traffic drops. For real speed: 2:4 sparsity (Ampere+, up to 2× on those matmuls, 1.54–1.79× measured on OPT-175B layers, more quality loss), or structured pruning of heads, channels, width or layers, then distillation to recover (Minitron). For memory-bound decoding, quantization is usually the first lever.
+  ru:
+    - |-
+      Маленький ученик учится повторять выходы большого учителя, обычно весь вектор вероятностей при температуре T, плюс немного CE с настоящими метками. Тёмные знания (термин Хинтона) — относительные вероятности неправильных классов: «эта кошка немного похожа на собаку и совсем не похожа на грузовик». Они несут больше информации на пример, чем one-hot метка, поэтому ученику нужно меньше меток, а учитель может разметить неразмеченные данные.
+    - |-
+      Градиент мягкого слагаемого равен $(p_S - p_T)/T$, а сама разность $p_S - p_T$ при большом T убывает как $1/T$, поэтому градиент убывает как $1/T^2$ (при логитах с нулевым средним стремится к $(z - v)/(K T^2)$). Умножение на $T^2$ сохраняет баланс с жёсткой CE при смене T. Пример: Σ|град| 0,818 при T = 1, 0,075 при T = 4, × 16 = 1,19.
+    - |-
+      Label smoothing даёт правильному классу $1 - \varepsilon$ и размазывает ε поровну: одна и та же форма для каждого примера, без учителя, это регуляризатор. Мягкая цель учителя своя для каждого примера и класса и говорит, на какие классы похож этот вход. Müller et al. (2019): учитель, обученный с label smoothing, дистиллируется хуже, потому что сглаживание стирает эту информацию о сходстве.
+    - |-
+      Тот же токенизатор и словарь, чтобы столбец i был одним и тем же токеном в обеих моделях (иначе — метод для разных токенизаторов вроде ULD или дистилляция последовательностей на тексте). Логиты учителя: полные строки — ≈ 256 КБ на токен при словаре 128k, поэтому хранят выборку или top-k (Gemma 3: 256 сэмплированных логитов на токен) или запускают учителя онлайн (≈ 3× обучения ученика для 70B → 8B). Маскировать padding и сдвигать одинаково.
+    - |-
+      Прямая KL(учитель ‖ ученик) заставляет маленького ученика накрыть каждую моду учителя, и он кладёт массу ещё и между ними (токены, которые учитель никогда бы не написал). Обратная KL сажает его на одну моду: острее, менее разнообразно; ей нужны сэмплы ученика (MiniLLM использует градиент политики). GKD учится на тексте, сгенерированном учеником и оценённом учителем, и устраняет exposure bias; лучшая дивергенция зависит от задачи. Minitron нашёл, что для дообучения обрезанных base-моделей лучше прямая KL.
+    - |-
+      Неструктурированные нули всё равно хранятся и перемножаются тензорными ядрами как плотные, поэтому не падают ни вычисления, ни трафик памяти. Для настоящего ускорения: разреженность 2:4 (Ampere и новее, до 2× на этих умножениях, 1,54–1,79× измерено на слоях OPT-175B, больше потеря качества) или структурированный прунинг голов, каналов, ширины или слоёв, затем дистилляция для восстановления (Minitron). Для декодирования, упирающегося в память, первая ручка обычно квантизация.

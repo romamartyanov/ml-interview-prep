@@ -1,0 +1,96 @@
+# Text of the distill-numpy drill. Code and tests: src/content/drills/distill-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Distillation and pruning in numpy: the Hinton loss and its gradient, both KLs, magnitude and 2:4 pruning", ru: "Дистилляция и прунинг на numpy: лосс Хинтона и его градиент, обе KL, прунинг по модулю и 2:4" }
+body:
+  en: |
+    Write the core pieces of distillation and pruning with **numpy only**. Interviewers ask for exactly these: a stable softmax with temperature, the Hinton loss with the $T^2$ factor and its gradient, the two directions of KL, and pruning that gives an exact sparsity.
+
+    Logits are rows: shape `(N, K)` for $N$ examples and $K$ classes; labels are ints of shape `(N,)`. Work in float64. Return **new** arrays and do not change the inputs.
+
+    1. `softmax_t(logits, T=1.0)`: the softmax of `logits / T` along the **last** axis.
+       - Stable: subtract the row maximum before `exp`.
+       - Works for `(K,)` and `(N, K)`. $T \le 0$ raises `ValueError`.
+       - Check: $[6, 4, 2, -2]$ gives $[0.867, 0.117, 0.016, 0.0003]$ at $T = 1$ and $[0.474, 0.287, 0.174, 0.064]$ at $T = 4$.
+    2. `kd_loss(student_logits, teacher_logits, labels, T, alpha)` → a float, the mean over the $N$ rows of
+       $$\alpha \cdot \mathrm{CE}\big(y,\ \mathrm{softmax}(z)\big) + (1 - \alpha)\, T^2\, \mathrm{KL}\big(\mathrm{softmax}(v/T) \,\|\, \mathrm{softmax}(z/T)\big)$$
+       - **$\alpha$ is the weight of the hard-label term**, as on the page. The CE uses $T = 1$; the KL is the forward KL (teacher first) with both sides at the same $T$.
+       - Compute the KL with log-softmax, not with clipped logs, so it is exact.
+       - Check (the page's example: teacher $[6, 4, 2, -2]$, student $[3, 3, 1, 0]$, label 0): $\alpha = 0$, $T = 4$ → $16 \times 0.0669 = 1.070$; $\alpha = 1$ → $-\ln 0.458 = 0.781$.
+    3. `kd_grad(student_logits, teacher_logits, labels, T, alpha)` → `(N, K)`, the gradient of `kd_loss` with respect to the student logits.
+       - The CE part per row is $p_S - \text{onehot}(y)$. The soft part per row is $T^2 \cdot (p_S^{(T)} - p_T^{(T)}) / T$.
+       - Do not forget that the loss is a **mean** over rows.
+       - Check: $\alpha = 0$, $T = 4$, the example row → $[-0.597, 0.149, 0.090, 0.357]$.
+    4. `forward_kl(p, q, eps=1e-12)` and `reverse_kl(p, q, eps=1e-12)`. Here `p` is the teacher and `q` the student.
+       - `forward_kl` = $\mathrm{KL}(p \| q) = \sum p (\log p - \log q)$ along the last axis. **Clip both `p` and `q` to $[\varepsilon, 1]$ inside the logs.** Then a zero in `p` adds nothing, and a zero in `q` where `p > 0` gives a large but finite value.
+       - `reverse_kl` = $\mathrm{KL}(q \| p)$, with the same argument order.
+       - A float for 1-D input, an `(N,)` array for `(N, K)`.
+       - Check: $p = [0.5, 0.5]$, $q = [0.9, 0.1]$ → forward 0.5108, reverse 0.3681.
+    5. `magnitude_prune(w, sparsity)`: **global unstructured** pruning.
+       - `w` is one array or a list of arrays (layers). Use **one threshold over all of them**, not one per layer.
+       - Set exactly $k = \mathrm{round}(\text{sparsity} \cdot \text{total size})$ entries to 0: the $k$ smallest $|w|$.
+       - **Ties:** among equal $|w|$, prune the one that comes **first in flat order** (layers in list order, each flattened in C order). A stable sort does this.
+       - Sparsity outside $[0, 1]$ raises `ValueError`. Return the same structure: an array, or a list of arrays.
+    6. `prune_2_4(w)`: **2:4 semi-structured** sparsity, the pattern sparse tensor cores accelerate.
+       - In every group of 4 consecutive entries along the **last** axis, keep the 2 largest $|w|$ and set the other 2 to zero.
+       - **Ties:** among equal $|w|$, keep the **lower** index in the group.
+       - A last axis not divisible by 4 raises `ValueError`.
+       - Check: $[1, -3, 2, 0.5 \mid 2, -2, 2, 1]$ → $[0, -3, 2, 0 \mid 2, -2, 0, 0]$.
+
+    **Check by hand:** at $T = 4$ the soft-term gradient without $T^2$ is $(p_S - p_T)/4$; its absolute values sum to 0.075, against 0.818 at $T = 1$. That is why the loss has the $T^2$.
+
+    **Stretch (Senior/Lead):** add top-$k$ sparse teacher targets (keep the $k$ largest teacher probabilities, renormalise) and measure how much the KL changes for $k = 1, 4, 16$. Write Wanda's score |W<sub>ij</sub>| · ‖X<sub>j</sub>‖<sub>2</sub> and prune 50% per output row. Fit one discretised Gaussian to a two-mode distribution by grid search with both KLs, as in the page's second visualisation.
+  ru: |
+    Напишите основные части дистилляции и прунинга **только на numpy**. Именно их просят на собеседованиях: устойчивый softmax с температурой, лосс Хинтона с множителем $T^2$ и его градиент, два направления KL и прунинг, который даёт точную разреженность.
+
+    Логиты — это строки: форма `(N, K)` для $N$ примеров и $K$ классов; метки — целые формы `(N,)`. Считайте во float64. Возвращайте **новые** массивы и не меняйте входы.
+
+    1. `softmax_t(logits, T=1.0)`: softmax от `logits / T` по **последней** оси.
+       - Устойчиво: вычесть максимум строки до `exp`.
+       - Работает для `(K,)` и `(N, K)`. $T \le 0$ — `ValueError`.
+       - Проверка: $[6, 4, 2, -2]$ дают $[0{,}867;\ 0{,}117;\ 0{,}016;\ 0{,}0003]$ при $T = 1$ и $[0{,}474;\ 0{,}287;\ 0{,}174;\ 0{,}064]$ при $T = 4$.
+    2. `kd_loss(student_logits, teacher_logits, labels, T, alpha)` → число, среднее по $N$ строкам от
+       $$\alpha \cdot \mathrm{CE}\big(y,\ \mathrm{softmax}(z)\big) + (1 - \alpha)\, T^2\, \mathrm{KL}\big(\mathrm{softmax}(v/T) \,\|\, \mathrm{softmax}(z/T)\big)$$
+       - **$\alpha$ — вес слагаемого с жёсткими метками**, как на странице. CE считается при $T = 1$; KL — прямая (учитель первым), обе стороны при одном и том же $T$.
+       - Считайте KL через log-softmax, а не через обрезанные логарифмы, чтобы она была точной.
+       - Проверка (пример со страницы: учитель $[6, 4, 2, -2]$, ученик $[3, 3, 1, 0]$, метка 0): $\alpha = 0$, $T = 4$ → $16 \times 0{,}0669 = 1{,}070$; $\alpha = 1$ → $-\ln 0{,}458 = 0{,}781$.
+    3. `kd_grad(student_logits, teacher_logits, labels, T, alpha)` → `(N, K)`, градиент `kd_loss` по логитам ученика.
+       - Часть от CE для строки — $p_S - \text{onehot}(y)$. Мягкая часть для строки — $T^2 \cdot (p_S^{(T)} - p_T^{(T)}) / T$.
+       - Не забудьте, что лосс — **среднее** по строкам.
+       - Проверка: $\alpha = 0$, $T = 4$, строка из примера → $[-0{,}597;\ 0{,}149;\ 0{,}090;\ 0{,}357]$.
+    4. `forward_kl(p, q, eps=1e-12)` и `reverse_kl(p, q, eps=1e-12)`. Здесь `p` — учитель, `q` — ученик.
+       - `forward_kl` = $\mathrm{KL}(p \| q) = \sum p (\log p - \log q)$ по последней оси. **Обрежьте и `p`, и `q` до $[\varepsilon, 1]$ внутри логарифмов.** Тогда ноль в `p` ничего не добавляет, а ноль в `q` там, где `p > 0`, даёт большое, но конечное значение.
+       - `reverse_kl` = $\mathrm{KL}(q \| p)$, с тем же порядком аргументов.
+       - Число для одномерного входа, массив `(N,)` для `(N, K)`.
+       - Проверка: $p = [0{,}5;\ 0{,}5]$, $q = [0{,}9;\ 0{,}1]$ → прямая 0,5108, обратная 0,3681.
+    5. `magnitude_prune(w, sparsity)`: **глобальный неструктурированный** прунинг.
+       - `w` — один массив или список массивов (слоёв). Используйте **один порог для всех**, а не свой на каждый слой.
+       - Обнулите ровно $k = \mathrm{round}(\text{sparsity} \cdot \text{size})$ элементов: $k$ самых маленьких $|w|$.
+       - **При равенстве:** среди равных $|w|$ обрезается тот, что идёт **первым в плоском порядке** (слои по порядку списка, каждый развёрнут в порядке C). Это делает устойчивая сортировка.
+       - Разреженность вне $[0, 1]$ — `ValueError`. Верните ту же структуру: массив или список массивов.
+    6. `prune_2_4(w)`: **полуструктурированная разреженность 2:4**, шаблон, который ускоряют разреженные тензорные ядра.
+       - В каждой группе из 4 подряд идущих элементов по **последней** оси оставьте 2 самых больших $|w|$, а 2 других обнулите.
+       - **При равенстве:** среди равных $|w|$ оставьте элемент с **меньшим** индексом в группе.
+       - Последняя ось, не кратная 4, — `ValueError`.
+       - Проверка: $[1, -3, 2, 0{,}5 \mid 2, -2, 2, 1]$ → $[0, -3, 2, 0 \mid 2, -2, 0, 0]$.
+
+    **Проверка вручную:** при $T = 4$ градиент мягкого слагаемого без $T^2$ равен $(p_S - p_T)/4$; сумма его модулей 0,075 против 0,818 при $T = 1$. Поэтому в лоссе и стоит $T^2$.
+
+    **Дополнительно (Senior/Lead):** добавьте разреженные цели учителя top-$k$ (оставить $k$ самых больших вероятностей учителя, перенормировать) и измерьте, насколько меняется KL при $k = 1, 4, 16$. Напишите оценку Wanda |W<sub>ij</sub>| · ‖X<sub>j</sub>‖<sub>2</sub> и обрежьте 50% в каждой выходной строке. Подгоните один дискретизированный гауссиан к распределению с двумя модами перебором по сетке с обеими KL, как во второй визуализации на странице.
+
+test.test_softmax_by_hand: { en: "softmax_t by hand: logits [6, 4, 2, −2] → [0.867, 0.117, 0.016, 0.0003] at T = 1 and [0.474, 0.287, 0.174, 0.064] at T = 4; rows of a 2-D input sum to 1", ru: "softmax_t вручную: логиты [6, 4, 2, −2] → [0.867, 0.117, 0.016, 0.0003] при T = 1 и [0.474, 0.287, 0.174, 0.064] при T = 4; строки двумерного входа дают в сумме 1" }
+test.test_softmax_stable: { en: "softmax_t is stable: [1000, 1001, 1002] at T = 0.5 gives the same as [0, 1, 2]; T <= 0 raises ValueError", ru: "softmax_t устойчив: [1000, 1001, 1002] при T = 0.5 даёт то же, что [0, 1, 2]; T <= 0 — ValueError" }
+test.test_softmax_limits: { en: "temperature limits: very large T → uniform, very small T → one-hot; the order of classes never changes", ru: "пределы температуры: очень большое T → равномерно, очень маленькое T → one-hot; порядок классов не меняется" }
+test.test_kd_loss_by_hand: { en: "kd_loss by hand (page example, label 0): α = 0, T = 4 → 16 × 0.0669 = 1.070; α = 1 → CE = −ln 0.458 = 0.781; α = 0.5 → their average", ru: "kd_loss вручную (пример со страницы, метка 0): α = 0, T = 4 → 16 × 0.0669 = 1.070; α = 1 → CE = −ln 0.458 = 0.781; α = 0.5 → их среднее" }
+test.test_kd_loss_reduces_to_ce: { en: "T = 1 and α = 1 reduce kd_loss to the mean cross-entropy (and with α = 1 T does not matter); a random batch with T = 2.5, α = 0.3 matches a reference", ru: "T = 1 и α = 1 сводят kd_loss к средней cross-entropy (а при α = 1 T не важно); случайный batch с T = 2.5, α = 0.3 совпадает с эталоном" }
+test.test_kd_loss_zero_and_shift: { en: "with α = 0: 0 when the student equals the teacher, > 0 otherwise, unchanged when a constant is added to a row of logits", ru: "при α = 0: 0, когда ученик равен учителю, > 0 иначе, не меняется от прибавления константы к строке логитов" }
+test.test_kd_grad_by_hand: { en: "kd_grad by hand, α = 0, T = 4: T · (p_S − p_T) = [−0.597, 0.149, 0.090, 0.357]; two copies of the row halve each row's gradient (batch mean)", ru: "kd_grad вручную, α = 0, T = 4: T · (p_S − p_T) = [−0.597, 0.149, 0.090, 0.357]; две копии строки делят градиент каждой строки пополам (среднее по batch)" }
+test.test_kd_grad_finite_diff: { en: "kd_grad matches central finite differences of the loss (N = 5, K = 7; (T, α) = (1, 1), (2, 0.5), (4, 0.1), (8, 0))", ru: "kd_grad совпадает с центральными конечными разностями лосса (N = 5, K = 7; (T, α) = (1, 1), (2, 0.5), (4, 0.1), (8, 0))" }
+test.test_kl_by_hand: { en: "KL by hand: p = [0.5, 0.5], q = [0.9, 0.1] → forward 0.5108, reverse 0.3681; reverse_kl(p, q) = forward_kl(q, p)", ru: "KL вручную: p = [0.5, 0.5], q = [0.9, 0.1] → прямая 0.5108, обратная 0.3681; reverse_kl(p, q) = forward_kl(q, p)" }
+test.test_kl_properties: { en: "KL properties on 50 random rows: ≥ 0, = 0 for equal rows, forward ≠ reverse; an (N, K) input returns an (N,) array", ru: "свойства KL на 50 случайных строках: ≥ 0, = 0 для равных строк, прямая ≠ обратная; вход (N, K) возвращает массив (N,)" }
+test.test_kl_zeros_eps: { en: "zeros: p = [1, 0], q = [0.5, 0.5] → ln 2; a zero in q where p > 0 stays finite with eps = 1e-12 (≈ 13.12)", ru: "нули: p = [1, 0], q = [0.5, 0.5] → ln 2; ноль в q там, где p > 0, остаётся конечным при eps = 1e-12 (≈ 13.12)" }
+test.test_prune_counts: { en: "magnitude_prune zeros exactly round(sparsity · size) of the smallest |w| and keeps the rest unchanged (0, 0.29, 0.5, 0.9, 1 on a 10 × 10 array); sparsity outside [0, 1] raises ValueError", ru: "magnitude_prune обнуляет ровно round(sparsity · size) самых маленьких |w| и не меняет остальные (0, 0.29, 0.5, 0.9, 1 на массиве 10 × 10); разреженность вне [0, 1] — ValueError" }
+test.test_prune_global: { en: "global, not per layer: layers [[0.1, −0.2], [0.3, −0.05]] and [[5, −4], [3, 2]] at 50% → the first layer is all zeros, the second is untouched", ru: "глобально, а не по слоям: слои [[0.1, −0.2], [0.3, −0.05]] и [[5, −4], [3, 2]] при 50% → первый слой весь в нулях, второй не тронут" }
+test.test_prune_ties: { en: "ties: [1, −1, 1, 0.5, −1] at 0.6 prunes 0.5 and then the first two of the equal |1| entries → [0, 0, 1, 0, −1]", ru: "равенства: [1, −1, 1, 0.5, −1] при 0.6 обрезает 0.5, а затем первые два из равных |1| → [0, 0, 1, 0, −1]" }
+test.test_prune_2_4_by_hand: { en: "prune_2_4 by hand: [1, −3, 2, 0.5 | 2, −2, 2, 1] → [0, −3, 2, 0 | 2, −2, 0, 0] (ties keep the lower index)", ru: "prune_2_4 вручную: [1, −3, 2, 0.5 | 2, −2, 2, 1] → [0, −3, 2, 0 | 2, −2, 0, 0] (при равенстве остаётся меньший индекс)" }
+test.test_prune_2_4_pattern: { en: "2:4 on a random (3, 5, 16) array: exactly 2 non-zeros per group of 4, the 2 largest |w|, values unchanged, 50% overall; a last axis of 6 raises ValueError", ru: "2:4 на случайном массиве (3, 5, 16): ровно 2 ненулевых в каждой группе из 4, два самых больших |w|, значения не меняются, всего 50%; последняя ось 6 — ValueError" }
