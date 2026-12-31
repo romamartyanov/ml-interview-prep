@@ -61,7 +61,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Published |
 | RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Published |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
-| Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
+| Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Taken (Mac, 2026-12-31) |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Published |
 | Pretraining data | Web crawl filtering, deduplication, data mixtures, synthetic data, contamination | Senior | New idea |
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
@@ -99,7 +99,7 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Published (`segmentation`, 2026-12-31) |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
 | Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |
-| Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2, when pretrained features are enough | Senior | New idea |
+| Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2/DINOv3, when pretrained features are enough | Senior | Taken (Mac, 2026-12-31) |
 | Open-vocabulary and foundation models | Grounding DINO, OWL-ViT, SAM, using VLMs as detectors | Senior | New idea |
 | Depth estimation | Monocular relative vs metric depth, stereo basics, Depth Anything | Senior | Later |
 | Tracking | Tracking by detection, SORT/ByteTrack, re-identification, MOTA/HOTA | Senior | Later |
@@ -141,8 +141,8 @@ This is the area with the least coverage and the one Senior and Lead interviews 
 | Data pipelines and labelling | Data versioning, labelling workflows and QA, weak supervision, synthetic data, dataset cards | Senior | New idea |
 | Training infrastructure | Experiment tracking, checkpointing and resuming, reproducibility, hyperparameter search | Senior | New idea |
 | Model serving patterns | Batch vs online, latency budgets, autoscaling, model registry, canary and shadow deploys | Senior | Published (`model-serving`, 2026-12-31) |
-| Monitoring and drift | Data and concept drift, feedback loops, alerts, when to retrain | Senior | New idea |
-| A/B testing | Experiment design, sample size, guardrail metrics, novelty effects, offline-online gaps | Senior | New idea |
+| Monitoring and drift | Data and concept drift, feedback loops, alerts, when to retrain | Senior | Taken (Mac, 2026-12-31; one page with A/B testing: `monitoring-drift`) |
+| A/B testing | Experiment design, sample size, guardrail metrics, novelty effects, offline-online gaps | Senior | Taken (Mac, 2026-12-31; a section of `monitoring-drift`) |
 | Cost estimation | GPU-hours, cost per token or per image, VRAM sizing, build vs buy vs API | Lead | Part of a page |
 | Privacy, licensing and responsible AI | PII handling, data and model licences, fairness checks, EU AI Act basics | Lead | New idea |
 | Custom GPU kernels | Triton and CUDA basics, tiling and memory access, when writing a kernel pays off | Lead | New idea |
