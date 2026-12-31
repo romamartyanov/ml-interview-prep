@@ -31,6 +31,7 @@ Every key has `en` and `ru`. Russian is a natural rewrite in simple language, ke
 ## Known pitfalls (learned on earlier pages)
 - Links between pages inside text must be **relative** (the public site lives under `/ml-interview-prep/`): from a concept page, `[KV cache](../kv-cache/)` for the same track, `[diffusion](../../gen/diffusion/)` for another track. Never `/en/...` or `/c/...`.
 - Don't put Cyrillic inside KaTeX (`$…$`) — it causes build warnings. Use Latin symbols or `\text{}` with Latin.
+- Write money as `\$` (inside double-quoted YAML: `\\$`), never a bare `$`, and keep amounts outside `$…$` math. A bare `$3 … $4` pair silently renders the words between as math. After building, run `python3 scripts/check_math_prose.py` (it must report 0) as well as `grep -rl katex-error dist`.
 - Escape dollar amounts as `\$` in markdown, or they become maths.
 - YAML: quote any string containing `: `; use `|` blocks for multi-line markdown.
 - `motion` cannot animate SVG `fill`/`stroke` given as CSS variables — use plain `style` with a CSS `transition` instead.

@@ -90,6 +90,8 @@ export const VIZ = [
   "KlFit",
   "ImageTokenExplorer",
   "VlmPrefillCalc",
+  "TemporalLab",
+  "LongVideoPlanner",
   "FlashTiles",
   "ArchPlanner",
 ] as const;

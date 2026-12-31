@@ -63,6 +63,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Taken (Mac, 2026-12-31) |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Published |
+| Looped and recurrent-depth transformers | Reusing one block many times: Universal Transformers, ALBERT layer sharing, recurrent-depth models that loop more at inference to think longer (Huginn), looped transformers for latent reasoning (Saunshi et al. 2025), Mixture-of-Recursions; depth vs compute vs latency trade-offs; links efficient-attention and reasoning-models | Senior | New idea (owner asked for it as a future topic, 2026-12-31) |
 | Pretraining data | Web crawl filtering, deduplication, data mixtures, synthetic data, contamination | Senior | New idea |
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |
@@ -123,7 +124,7 @@ The three published pages cover the core. What remains is mostly older model fam
 | Generative fine-tuning | LoRA, DreamBooth, ControlNet, adapters | Senior | Published |
 | Autoregressive image generation | Image tokens, MaskGIT, unified text-and-image models | Senior | New idea |
 | Fast sampling | Distillation, consistency models, LCM, adversarial diffusion distillation | Senior | Part of a page |
-| Video generation | Temporal attention, video VAEs, consistency over time, compute cost | Senior | Taken (Mac, 2026-12-31) |
+| Video generation | Temporal attention, video VAEs, consistency over time, compute cost | Senior | Published (`video-generation`, 2026-12-31) |
 | Evaluating generative models | FID, CLIP score, GenEval, human preference models | Senior | Part of a page |
 | Preference tuning for diffusion | Diffusion-DPO, DDPO, image reward models, reward hacking in images | Senior | Part of a page |
 | Speech and audio | ASR (Whisper), TTS, audio tokens; only if roles you target need it | Senior | New idea |

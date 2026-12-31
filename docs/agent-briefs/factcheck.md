@@ -31,3 +31,5 @@ You are an independent technical fact-checker for a private ML-engineer intervie
 3. Anything you could not verify.
 
 Be concise; don't paste whole texts.
+
+**Rendering check (added 2026-12-31):** after building, `grep -rl katex-error dist` must print nothing and `python3 scripts/check_math_prose.py` must report 0 suspicious formulas (a bare currency `$` turns prose into math without a KaTeX error).
