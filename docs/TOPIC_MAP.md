@@ -32,7 +32,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Optimizers | SGD, momentum, Adam/AdamW, LR schedules, warmup | Mid | Published |
 | Loss functions | Cross-entropy, label smoothing, focal loss, regression losses, contrastive and ranking losses, which loss for which task | Mid | Published (`loss-functions`, 2026-12-30) |
 | Initialisation, activations, residuals | Xavier/He init, ReLU/GELU/SwiGLU, why residual connections fix deep nets, vanishing and exploding gradients | Mid | New idea |
-| Regularisation in deep learning | Dropout, weight decay, data augmentation, early stopping, double descent | Mid | Taken (Mac, 2026-12-31) |
+| Regularisation in deep learning | Dropout, weight decay, data augmentation, early stopping, double descent | Mid | Published |
 | Metrics | Precision/recall/F1, ROC-AUC vs PR-AUC, calibration, mAP, ranking metrics | Mid | Published (`metrics`, 2026-12-26) |
 | Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | Taken (Linux, `data-splits-leakage`, 2026-12-31) |
 | Imbalanced and noisy data | Resampling, class weights, hard-negative mining, label noise, active learning | Senior | New idea |
@@ -59,7 +59,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | LoRA | Low-rank adapters, QLoRA, rank choice | Mid | Published |
 | Prompting and structured output | In-context learning, few-shot, JSON/grammar-constrained output, prompt versioning | Mid | New idea |
 | Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Published |
-| RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Taken (Mac, 2026-12-31) |
+| RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Published |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Published |
@@ -67,7 +67,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |
 | Reasoning models | Chain of thought, RL with verifiable rewards, test-time compute, distilling reasoning | Senior | Taken (Linux, `reasoning-models`, 2026-12-31) |
-| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, 2026-12-31) |
+| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, `distillation`, writing since 2026-12-31) |
 | Model merging and continual learning | Weight averaging, task arithmetic, catastrophic forgetting, continued pretraining on new domains | Senior | New idea |
 | Quantization | Number formats, GPTQ/AWQ, fp8, what breaks | Senior | Published |
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
@@ -96,7 +96,7 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Data augmentation | Flips and crops, colour jitter, mixup, CutMix, mosaic, RandAugment, test-time augmentation | Mid | New idea |
 | IoU and NMS | IoU variants, NMS, Soft-NMS | Mid | Published |
 | Object detection | Two-stage, one-stage, anchors vs anchor-free, DETR | Mid | Published (`object-detection`, 2026-12-30) |
-| Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Taken (Linux, `segmentation`, 2026-12-31) |
+| Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Published (`segmentation`, 2026-12-31) |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
 | Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |
 | Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2, when pretrained features are enough | Senior | New idea |

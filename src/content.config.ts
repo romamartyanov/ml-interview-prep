@@ -69,13 +69,19 @@ export const VIZ = [
   "AgentReliability",
   "RouterPlayground",
   "MoeCalculator",
+  "SegTasks",
+  "HiResDetail",
   "AnnExplorer",
   "AnnRecallLab",
   "VectorMemoryCalc",
+  "OverfitLab",
+  "DoubleDescent",
   "CnnBlockLab",
   "ResidualFlow",
   "LeakageLab",
   "SplitSchemes",
+  "RagPipelineLab",
+  "RagCostCalc",
 ] as const;
 
 export type Block =

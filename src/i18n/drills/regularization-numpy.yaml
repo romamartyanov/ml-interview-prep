@@ -1,0 +1,54 @@
+# Text of the regularization-numpy drill. Code and tests: src/content/drills/regularization-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Dropout, weight decay, label smoothing, mixup and early stopping in numpy", ru: "Dropout, weight decay, label smoothing, mixup и ранняя остановка на numpy" }
+body:
+  en: |
+    Write the core regularisers by hand, using **numpy only** and **PyTorch's conventions**. Interviewers check the details: which way `p` goes, that the backward pass reuses the mask, that smoothing spreads $\varepsilon/K$ over every class, and exactly when early stopping stops.
+
+    1. `dropout_forward(x, p, rng, train=True)`: inverted dropout. `p` is the **drop** probability. Draw `u = rng.random(x.shape)` once and keep the units where `u >= p`. Return `(out, mask)`, where `mask` is the 0/1 keep mask and `out = x * mask / (1 - p)`. With `train=False`, return `(x, None)`.
+    2. `dropout_backward(dout, mask, p)`: the gradient with respect to the input. Use the same mask and the same scale; if `mask` is `None`, the layer was the identity.
+    3. `sgd_step_l2(w, grad, lr, lam)`: SGD on `loss + (lam / 2) * sum(w**2)`, so the gradient gains `lam * w`.
+    4. `sgd_step_decoupled(w, grad, lr, lam)`: shrink the weights by `(1 - lr * lam)`, then take the plain step `- lr * grad`. Show yourself that 3 and 4 give the same result for SGD. (They differ for Adam; see the page.) Both must return new arrays, not change `w` in place.
+    5. `label_smoothing_targets(y, n_classes, eps)`: an `(N, K)` array with $\varepsilon/K$ on every class, the true one included, plus $1 - \varepsilon$ on the true class. For $K = 5$, $\varepsilon = 0.1$: 0.92 and 0.02. This is the convention of PyTorch's `label_smoothing`.
+    6. `smoothed_cross_entropy(logits, y, eps)`: the batch mean of $-\sum_k q_k \log \text{softmax}(z)_k$. Subtract the row maximum before `exp`, so logits like 1000 work.
+    7. `mixup_batch(x, y_onehot, lam, perm)`: mix example `i` with example `perm[i]` of the same batch, inputs and one-hot labels with the same `lam`. `x` can have any shape `(B, ...)`.
+    8. `early_stopping_epoch(val_losses, patience)`: epochs count from 0. An epoch improves only if its loss is **strictly** below the best so far, so a tie keeps the earlier epoch. `stop` is the first epoch `e` with `e - best >= patience`; if that never happens, `stop` is the last epoch. Return `(best, stop)`. Example: `[1.00, 0.90, 0.85, 0.86, 0.87]` with patience 2 gives `(2, 4)`.
+
+    The tests use hand examples, a million-unit Monte Carlo check of the dropout expectation, finite differences for the backward pass, PyTorch's value for smoothed cross-entropy (0.391311 for logits `[2, 0.5, -1]`, true class 0, $\varepsilon = 0.1$), and early-stopping edge cases.
+
+    **Stretch (Senior):** write `adam_step_l2` and `adamw_step` and show that, with a zero loss gradient, Adam with L2 moves each weight by about `lr` per step whatever `lam` is, while AdamW shrinks it by the factor `1 - lr * lam`.
+  ru: |
+    Напишите основные регуляризаторы вручную, **только на numpy** и **в соглашениях PyTorch**. Интервьюер проверяет детали: в какую сторону работает `p`, что обратный проход использует ту же маску, что сглаживание раскладывает $\varepsilon/K$ на все классы и когда именно срабатывает ранняя остановка.
+
+    1. `dropout_forward(x, p, rng, train=True)`: inverted dropout. `p` — вероятность **выкинуть**. Один раз возьмите `u = rng.random(x.shape)` и оставьте нейроны, где `u >= p`. Верните `(out, mask)`, где `mask` — маска 0/1 оставленных нейронов, а `out = x * mask / (1 - p)`. При `train=False` верните `(x, None)`.
+    2. `dropout_backward(dout, mask, p)`: градиент по входу. Та же маска и тот же масштаб; если `mask` равна `None`, слой был тождественным.
+    3. `sgd_step_l2(w, grad, lr, lam)`: SGD для `loss + (lam / 2) * sum(w**2)`, то есть градиент получает добавку `lam * w`.
+    4. `sgd_step_decoupled(w, grad, lr, lam)`: уменьшите веса в `(1 - lr * lam)` раз, потом обычный шаг `- lr * grad`. Убедитесь, что 3 и 4 дают одинаковый результат для SGD. (Для Adam они различаются; см. страницу.) Обе функции должны возвращать новые массивы, а не менять `w` на месте.
+    5. `label_smoothing_targets(y, n_classes, eps)`: массив `(N, K)` с $\varepsilon/K$ на каждом классе, включая правильный, плюс $1 - \varepsilon$ на правильном классе. Для $K = 5$, $\varepsilon = 0.1$: 0.92 и 0.02. Это соглашение `label_smoothing` в PyTorch.
+    6. `smoothed_cross_entropy(logits, y, eps)`: среднее по батчу от $-\sum_k q_k \log \text{softmax}(z)_k$. Вычтите максимум строки перед `exp`, чтобы работали логиты вроде 1000.
+    7. `mixup_batch(x, y_onehot, lam, perm)`: смешайте пример `i` с примером `perm[i]` того же батча, входы и one-hot метки с одним и тем же `lam`. `x` может иметь любую форму `(B, ...)`.
+    8. `early_stopping_epoch(val_losses, patience)`: эпохи считаются с 0. Эпоха улучшает результат, только если её loss **строго** меньше лучшего на данный момент, поэтому при равенстве остаётся более ранняя эпоха. `stop` — первая эпоха `e`, для которой `e - best >= patience`; если такой нет, `stop` — последняя эпоха. Верните `(best, stop)`. Пример: `[1.00, 0.90, 0.85, 0.86, 0.87]` при patience 2 даёт `(2, 4)`.
+
+    Тесты используют примеры, посчитанные вручную, проверку ожидания dropout методом Монте-Карло на миллионе нейронов, конечные разности для обратного прохода, значение PyTorch для сглаженной cross-entropy (0.391311 для логитов `[2, 0.5, -1]`, правильный класс 0, $\varepsilon = 0.1$) и крайние случаи ранней остановки.
+
+    **Со звёздочкой (Senior):** напишите `adam_step_l2` и `adamw_step` и покажите, что при нулевом градиенте лосса Adam с L2 сдвигает каждый вес примерно на `lr` за шаг при любом `lam`, а AdamW уменьшает его в `1 - lr * lam` раз.
+
+test.test_dropout_hand: { en: "hand example: x = [2, 4, 6, 8], p = 0.5, u = [0.7, 0.2, 0.9, 0.4] → out [4, 0, 12, 0], mask [1, 0, 1, 0]", ru: "пример вручную: x = [2, 4, 6, 8], p = 0.5, u = [0.7, 0.2, 0.9, 0.4] → out [4, 0, 12, 0], mask [1, 0, 1, 0]" }
+test.test_dropout_expectation: { en: "inverted dropout keeps the mean: p = 0.3 on a million ones gives ~30% zeros, kept values 1/0.7, mean ≈ 1", ru: "inverted dropout сохраняет среднее: p = 0.3 на миллионе единиц даёт ~30% нулей, оставшиеся значения 1/0.7, среднее ≈ 1" }
+test.test_dropout_reproducible: { en: "the mask is rng.random(x.shape) >= p, drawn once: the same seed gives the same mask, a second call a new one", ru: "маска — это rng.random(x.shape) >= p, взятая один раз: тот же seed даёт ту же маску, второй вызов — новую" }
+test.test_dropout_eval_identity: { en: "train=False returns the input unchanged and mask None; p = 0 in training is also the identity", ru: "train=False возвращает вход без изменений и mask None; p = 0 при обучении — тоже тождество" }
+test.test_dropout_backward: { en: "backward reuses the forward mask and scale, matches finite differences, and is the identity when mask is None", ru: "обратный проход использует маску и масштаб прямого, совпадает с конечными разностями и тождествен при mask None" }
+test.test_sgd_hand: { en: "hand example: w = 2, grad = 0.5, lr = 0.1, lam = 0.01 → 1.948 for both updates", ru: "пример вручную: w = 2, grad = 0.5, lr = 0.1, lam = 0.01 → 1.948 для обоих шагов" }
+test.test_sgd_equivalent: { en: "for SGD the L2 step and the decoupled step agree; with grad = 0 the weight shrinks by (1 − lr·lam)", ru: "для SGD шаг с L2 и отделённый шаг совпадают; при grad = 0 вес уменьшается в (1 − lr·lam) раз" }
+test.test_sgd_no_inplace: { en: "the steps return new arrays and leave w untouched", ru: "шаги возвращают новые массивы и не трогают w" }
+test.test_smoothing_targets: { en: "K = 5, eps = 0.1: 0.92 on the true class, 0.02 elsewhere; rows sum to 1; eps = 0 gives one-hot", ru: "K = 5, eps = 0.1: 0.92 на правильном классе, 0.02 на остальных; сумма строк 1; eps = 0 даёт one-hot" }
+test.test_smoothed_ce_pytorch: { en: "matches PyTorch label_smoothing=0.1: logits [2, 0.5, −1], y = 0 → 0.391311 (eps/(K−1) would give 0.4663)", ru: "совпадает с PyTorch label_smoothing=0.1: логиты [2, 0.5, −1], y = 0 → 0.391311 (eps/(K−1) дал бы 0.4663)" }
+test.test_smoothed_ce_batch_stable: { en: "batch mean of the per-row losses; finite and correct for logits around 1000", ru: "среднее по батчу от лоссов строк; конечно и верно для логитов около 1000" }
+test.test_mixup: { en: "lam = 1 is the identity; lam = 0 gives the permuted batch; lam = 0.7 hand example; label rows sum to 1", ru: "lam = 1 — тождество; lam = 0 даёт переставленный батч; пример вручную с lam = 0.7; сумма строк меток 1" }
+test.test_mixup_images: { en: "works for image batches (B, C, H, W) with the same lam for inputs and labels", ru: "работает для батчей картинок (B, C, H, W) с одним lam для входов и меток" }
+test.test_early_stop_hand: { en: "hand example: [1.00, 0.90, 0.85, 0.86, 0.87], patience 2 → best 2, stop 4", ru: "пример вручную: [1.00, 0.90, 0.85, 0.86, 0.87], patience 2 → best 2, stop 4" }
+test.test_early_stop_ties: { en: "a tie is not an improvement: [1.0, 0.9, 0.9, 0.9], patience 2 → best 1 (the earliest), stop 3", ru: "равенство — не улучшение: [1.0, 0.9, 0.9, 0.9], patience 2 → best 1 (самая ранняя), stop 3" }
+test.test_early_stop_never_improves: { en: "never improves: [1.0, 1.1, 1.2, 1.3, 1.4], patience 3 → best 0, stop 3", ru: "никогда не улучшается: [1.0, 1.1, 1.2, 1.3, 1.4], patience 3 → best 0, stop 3" }
+test.test_early_stop_no_trigger: { en: "never runs out of patience: always improving [5, 4, 3, 2, 1] → (4, 4); a single epoch → (0, 0)", ru: "patience не кончается: всё время улучшается [5, 4, 3, 2, 1] → (4, 4); одна эпоха → (0, 0)" }
+test.test_early_stop_recovers: { en: "a bad epoch inside the patience window does not stop training: [1, .9, .95, .85, .9, .95, .99], patience 2 → (3, 5)", ru: "плохая эпоха внутри окна patience не останавливает обучение: [1, .9, .95, .85, .9, .95, .99], patience 2 → (3, 5)" }
