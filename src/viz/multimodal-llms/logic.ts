@@ -66,6 +66,26 @@ export function closestGrid(width: number, height: number, maxTiles = 12, tile =
   return best;
 }
 
+/**
+ * LLaVA-NeXT's real token count in Hugging Face (LlavaNextProcessor._get_number_of_features): the base (global) view
+ * gives (tile/patch)² tokens; the cols × rows tile grid is unpadded back to the image's aspect ratio (the padded patch
+ * rows or columns are dropped, int() truncation as in the HF code) and one newline token is added per remaining row of
+ * patches. Checked against the real processor (llava-v1.6-mistral-7b-hf): 1344² → 2,928; A4 1240 × 1754 → 2,256.
+ */
+export function llavaNextTokens(width: number, height: number, cols: number, rows: number, tile = 336, patch = 14) {
+  const g = Math.floor(tile / patch);
+  let curH = g * rows, curW = g * cols;
+  if (width / height > curW / curH) {
+    const newH = Math.floor(Number((height * (curW / width)).toFixed(7)));
+    curH -= 2 * Math.floor((curH - newH) / 2);
+  } else {
+    const newW = Math.floor(Number((width * (curH / height)).toFixed(7)));
+    curW -= 2 * Math.floor((curW - newW) / 2);
+  }
+  const unpadded = curH * curW, newline = curH, base = g * g;
+  return { unpadded, newline, base, total: unpadded + newline + base };
+}
+
 // ---------------- the explorer: image → tokens ----------------
 
 export type Strategy = "resize" | "tiling" | "dynamic" | "qformer";
