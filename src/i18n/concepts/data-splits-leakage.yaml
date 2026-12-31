@@ -1,0 +1,638 @@
+# Text of the "data splits, validation and leakage" page. Page structure: src/content/concepts/core/data-splits-leakage.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+
+title: { en: "Data splits, validation and leakage", ru: "Разбиение данных, валидация и утечки" }
+summary:
+  en: "Why a test score predicts the future only if the split copies how the model will be used: choosing random, group, time and site splits, cross-validation done right (stratified, group, time-series with a gap, nested), a runnable scikit-learn example of two leaks, a taxonomy of leaks with CV, LLM and tabular examples, how to detect them (adversarial validation, dedup, point-in-time audits), how big a test set must be, why offline and online results disagree, and how a team keeps test sets honest."
+  ru: "Почему оценка на тесте предсказывает будущее, только если разбиение повторяет то, как модель будут использовать: выбор случайного разбиения, разбиения по группам, по времени и по площадкам, правильная кросс-валидация (стратифицированная, по группам, для временных рядов с зазором, вложенная), запускаемый пример двух утечек на scikit-learn, классификация утечек с примерами из CV, LLM и табличных данных, как их находить (adversarial validation, дедупликация, проверка признаков на момент предсказания), каким должен быть тестовый набор, почему офлайн и онлайн расходятся и как команде держать тестовые наборы честными."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper. The train / validation / test basics are on the [classic ML](../classic-ml/) page.*
+
+    **A test set is a simulation of the future.** You hide some data, train on the rest, and score the model on the hidden part. That score tells you how the model will do after launch, but only if two things hold:
+
+    - the hidden data look like the data the model will really meet: the same *kind* of new units (new users, new patients, new days, new scenes);
+    - nothing from the hidden side influenced the training or the choice of the model.
+
+    When either one breaks, you have **leakage**. Kaufman, Rosset and Perlich (2012) gave the usual definition: the model uses information that will not be available when it makes real predictions. The second form is test data that shaped the model, for example by being used to pick it.
+
+    So before any split, ask three questions:
+
+    1. **What unit will the model meet as new?** A user, a patient, a day, a camera, a document. Split by that unit, not by row.
+    2. **What is known at prediction time?** Every feature must be computed only from information that exists at that moment.
+    3. **How many times have I looked at the test score?** Every decision you make by looking at a score uses up part of its honesty.
+
+    An everyday example. A student takes a practice exam. If a few exam questions were also in the homework, the score is too high (duplicates). If the student studied with the answer key, it is much too high (target leakage). If the student sits the same exam 20 times and reports the best try, the best try is partly luck (test reuse).
+
+    This is not a beginner's problem. Kapoor and Narayanan (2023) collected published cases of leakage in hundreds of scientific papers across 17 fields, and sorted them into a taxonomy of 8 types.
+
+    <div class="table-wrap">
+
+    | Leak | Typical symptom | Section |
+    |---|---|---|
+    | scaler, feature selection or encoder fitted on all data | CV score clearly above chance even on noise | [code](#code), [taxonomy](#taxonomy) |
+    | the same user, patient or video on both sides | random split much better than a group split | [choosing the split](#choose) |
+    | a feature recorded after the label | one feature dominates, the score is near perfect | [taxonomy](#taxonomy) |
+    | future data in features or in the training set | great backtest, poor live results | [taxonomy](#taxonomy) |
+    | tuning on the test set | the reported number does not hold on new data | [cross-validation](#cv) |
+
+    </div>
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже. Основы train / validation / test — на странице [классического ML](../classic-ml/).*
+
+    **Тестовый набор — это симуляция будущего.** Вы прячете часть данных, учитесь на остальном и оцениваете модель на спрятанной части. Эта оценка говорит, как модель поведёт себя после запуска, но только если выполнены два условия:
+
+    - спрятанные данные похожи на те, что модель встретит на самом деле: тот же *вид* новых единиц (новые пользователи, новые пациенты, новые дни, новые сцены);
+    - ничто со спрятанной стороны не повлияло на обучение и на выбор модели.
+
+    Если нарушено хотя бы одно, это **утечка (leakage)**. Обычное определение дали Kaufman, Rosset и Perlich (2012): модель пользуется информацией, которой не будет в момент настоящего предсказания. Вторая форма — тестовые данные, которые повлияли на модель, например потому, что по ним её выбирали.
+
+    Поэтому до любого разбиения (split) задайте три вопроса:
+
+    1. **Какую единицу модель встретит как новую?** Пользователя, пациента, день, камеру, документ. Делите по этой единице, а не по строкам.
+    2. **Что известно в момент предсказания?** Каждый признак должен считаться только по информации, которая есть в этот момент.
+    3. **Сколько раз я уже смотрел на оценку на тесте?** Каждое решение, принятое по оценке, расходует часть её честности.
+
+    Пример из жизни. Студент пишет пробный экзамен. Если несколько вопросов экзамена были и в домашке, оценка завышена (дубли). Если студент готовился по листу с ответами, она завышена очень сильно (утечка целевой переменной, target leakage). Если студент пишет один и тот же экзамен 20 раз и сообщает лучшую попытку, лучшая попытка отчасти просто удача (повторное использование теста).
+
+    Это не проблема новичков. Kapoor и Narayanan (2023) собрали опубликованные случаи утечек в сотнях научных статей из 17 областей и разложили их по классификации из 8 типов.
+
+    <div class="table-wrap">
+
+    | Утечка | Типичный симптом | Раздел |
+    |---|---|---|
+    | scaler, отбор признаков или энкодер обучены на всех данных | оценка CV заметно выше случайной даже на шуме | [код](#code), [классификация](#taxonomy) |
+    | один пользователь, пациент или видео по обе стороны | случайное разбиение сильно лучше разбиения по группам | [выбор разбиения](#choose) |
+    | признак, записанный после метки | один признак доминирует, оценка почти идеальная | [классификация](#taxonomy) |
+    | будущее в признаках или в обучающих данных | отличный бэктест, плохой результат вживую | [классификация](#taxonomy) |
+    | подбор настроек на тесте | заявленное число не держится на новых данных | [кросс-валидация](#cv) |
+
+    </div>
+
+# ---------- see it ----------
+h.see: { en: "See it: leaks and the gap to the future", ru: "Посмотреть вживую: утечки и разрыв с будущим" }
+see.body:
+  en: |
+    Below is a small synthetic dataset with users and dates. Pick a split, switch leaks on and off, and compare two numbers: the offline score you would report, and the score on truly new data from the future. The gap between them is what a leak costs you after launch. Notice that some leaks barely move the offline score but open a large gap, and that the honest split often looks *worse* offline.
+  ru: |
+    Ниже — маленький синтетический датасет с пользователями и датами. Выберите разбиение, включайте и выключайте утечки и сравнивайте два числа: офлайн-оценку, которую вы бы показали в отчёте, и оценку на по-настоящему новых данных из будущего. Разрыв между ними — это то, во что утечка обойдётся после запуска. Обратите внимание: некоторые утечки почти не двигают офлайн-оценку, но открывают большой разрыв, а честное разбиение офлайн часто выглядит *хуже*.
+
+# ---------- choosing the split ----------
+h.choose: { en: "Choosing the split", ru: "Как выбрать разбиение" }
+choose.body:
+  en: |
+    The rule: **split by the unit you want to generalise to, and in the direction time flows.** Rows of one user, one patient or one video are more alike than rows of different ones. If such rows sit on both sides, the model is partly tested on things it has already seen.
+
+    <div class="table-wrap">
+
+    | Situation | Split | Why |
+    |---|---|---|
+    | independent rows, one row per unit | random; stratified by class if classes are rare | every row is a new unit, so a random split copies deployment |
+    | many rows per user, patient, product or video | by group (`GroupKFold`, `StratifiedGroupKFold`) | the model will meet new units; rows of one unit are alike |
+    | time-ordered data: forecasting, fraud, churn, recommendations | by time: train on the past, test on a later period, with a gap | the model always predicts the future, and the world drifts |
+    | new sites: hospitals, scanners, cameras, cities | by site (leave one site out), and report per site | sites differ in hidden ways, and a model can learn the site |
+    | cold start: new items or new users | by item or user; separate "warm" and "cold" test sets | items without history behave very differently |
+    | images: burst photos, video frames, many photos of one object | by scene, video or object; deduplicate; augment after the split | neighbouring frames are near-duplicates |
+    | text and LLMs: documents, templates, synthetic data | by source document or template; n-gram or MinHash dedup; decontaminate | chunks of one document, or items from one template, share answers |
+    | maps and satellite tiles | by spatial block or region | neighbouring tiles look alike |
+
+    </div>
+
+    **Some details that come up in interviews:**
+
+    - **Combine the needs.** A churn model used on existing *and* new customers needs a time split, scored separately on returning and new customers.
+    - **Validation follows the same rule as test.** People split the test set correctly and then tune on a random validation split. Then early stopping and the hyperparameters are chosen on leaked data.
+    - **Do not overdo it.** The right split is the one that matches deployment, not the harshest one. A model that will keep serving the *same* patients over time should be tested on their later visits, not on unseen patients.
+    - **Augmentation after the split.** If you make five augmented copies of each image and then split, copies of one image land on both sides.
+    - **Detection and segmentation datasets** are often frames from video. Split by video or scene, not by frame (see [object detection](../../cv/object-detection/#choose)).
+    - **LLM evals.** Benchmark items on the web end up in pretraining data. That is *contamination*, covered on the [LLM evaluation](../../llm/llm-evaluation/#bench) page. For your own data: if a fine-tuning set and its eval set were generated from the same prompt templates or the same source documents, split by template or document.
+  ru: |
+    Правило: **делите по той единице, на которую модель должна обобщать, и в ту сторону, куда течёт время.** Строки одного пользователя, пациента или видео похожи друг на друга сильнее, чем строки разных. Если такие строки есть по обе стороны, модель отчасти проверяют на том, что она уже видела.
+
+    <div class="table-wrap">
+
+    | Ситуация | Разбиение | Почему |
+    |---|---|---|
+    | независимые строки, одна строка на единицу | случайное; стратифицированное по классам, если классы редкие | каждая строка — новая единица, поэтому случайное разбиение повторяет реальное использование |
+    | много строк на пользователя, пациента, товар или видео | по группам (`GroupKFold`, `StratifiedGroupKFold`) | модель встретит новые единицы; строки одной единицы похожи |
+    | данные, упорядоченные во времени: прогноз, фрод, отток, рекомендации | по времени: учиться на прошлом, тестировать на более позднем периоде, с зазором | модель всегда предсказывает будущее, а мир меняется |
+    | новые площадки: больницы, сканеры, камеры, города | по площадке (leave one site out) и отчёт по каждой | площадки различаются скрытым образом, и модель может выучить площадку |
+    | холодный старт: новые товары или пользователи | по товару или пользователю; отдельные «тёплый» и «холодный» тесты | товары без истории ведут себя совсем по-другому |
+    | картинки: серии снимков, кадры видео, много фото одного объекта | по сцене, видео или объекту; дедупликация; аугментации после разбиения | соседние кадры — почти дубли |
+    | тексты и LLM: документы, шаблоны, синтетические данные | по исходному документу или шаблону; дедупликация по n-граммам или MinHash; очистка от загрязнения | куски одного документа или примеры из одного шаблона делят ответы |
+    | карты и спутниковые тайлы | по пространственным блокам или регионам | соседние тайлы похожи |
+
+    </div>
+
+    **Детали, о которых спрашивают на собеседованиях:**
+
+    - **Сочетайте требования.** Модели оттока, которую применяют и к старым, и к новым клиентам, нужно разбиение по времени, с отдельной оценкой на вернувшихся и на новых клиентах.
+    - **Validation подчиняется тому же правилу, что и test.** Часто тест делят правильно, а настройки подбирают на случайном validation. Тогда ранняя остановка и гиперпараметры выбраны по данным с утечкой.
+    - **Не перестарайтесь.** Правильное разбиение — то, которое совпадает с реальным использованием, а не самое жёсткое. Модель, которая и дальше будет обслуживать *тех же* пациентов, надо проверять на их более поздних визитах, а не на незнакомых пациентах.
+    - **Аугментации после разбиения.** Если сделать по пять аугментированных копий каждой картинки и потом делить, копии одной картинки окажутся по обе стороны.
+    - **Датасеты для детекции и сегментации** часто состоят из кадров видео. Делите по видео или сцене, а не по кадрам (см. [детекцию объектов](../../cv/object-detection/#choose)).
+    - **Оценка LLM.** Вопросы бенчмарков из интернета попадают в данные предобучения. Это *загрязнение (contamination)*, оно разобрано на странице [оценки LLM](../../llm/llm-evaluation/#bench). Для своих данных: если набор для fine-tuning и набор для оценки сгенерированы по одним и тем же шаблонам промптов или из одних и тех же документов, делите по шаблону или документу.
+
+# ---------- cross-validation ----------
+h.cv: { en: "Cross-validation done right", ru: "Кросс-валидация без ошибок" }
+cv.body:
+  en: |
+    With little data, one validation split is noisy: a lucky or unlucky split can move the score by several points. **Cross-validation** (CV) reuses the data. In **k-fold** CV you cut the data into $k$ parts (*folds*). You train $k$ times, each time on $k - 1$ folds, and score on the remaining fold. Every example is scored exactly once, and you report the mean over the folds. $k = 5$ or $10$ is common.
+
+    The variants differ in *how* the folds are cut, and the rules from the previous section apply to each fold:
+
+    - **Stratified k-fold** keeps the class shares the same in every fold. Use it for classification, especially with rare classes. In scikit-learn, `cross_val_score` with an integer `cv` and a classifier already does this.
+    - **Group k-fold** keeps all rows of one group (a user, a patient, a video) in one fold. `StratifiedGroupKFold` does both.
+    - **Time-series split** (forward chaining, also called rolling-origin evaluation): fold 1 trains on the earliest data and tests on the next period; fold 2 trains on more history and tests on the period after that, and so on. The `gap` parameter of `TimeSeriesSplit` leaves out samples between train and test. You need it when a label covers a window of time, for example "churned within the next 30 days".
+    - **Repeated k-fold** runs k-fold several times with different random cuts and averages. It reduces the part of the noise that comes from one particular cut.
+    - **Leave-one-out** (LOOCV) is k-fold with $k = n$. It wastes little training data, but it needs $n$ fits, and its estimate can have high variance.
+    - **Nested CV** puts one CV loop inside another: the inner loop picks the settings, the outer loop scores the whole procedure. The Senior block at the end of this section explains why you need it.
+
+    The diagrams below show which rows are used for training and testing in each scheme. The last panel shows what happens when you pick the best of many models on the same test set.
+  ru: |
+    Когда данных мало, одно разбиение на validation шумное: удачное или неудачное разбиение может сдвинуть оценку на несколько пунктов. **Кросс-валидация (cross-validation, CV)** использует данные повторно. В **k-fold** CV данные режут на $k$ частей (*фолдов*, folds). Модель учат $k$ раз, каждый раз на $k - 1$ фолдах, и оценивают на оставшемся. Каждый пример оценивается ровно один раз, а в отчёт идёт среднее по фолдам. Обычно берут $k = 5$ или $10$.
+
+    Варианты различаются тем, *как* режутся фолды, и правила из предыдущего раздела действуют для каждого фолда:
+
+    - **Стратифицированный k-fold (stratified)** сохраняет доли классов одинаковыми в каждом фолде. Берите его для классификации, особенно с редкими классами. В scikit-learn `cross_val_score` с целым `cv` и классификатором уже делает так.
+    - **Group k-fold** держит все строки одной группы (пользователя, пациента, видео) в одном фолде. `StratifiedGroupKFold` делает и то, и другое.
+    - **Разбиение для временных рядов (time-series split)**, его ещё называют forward chaining или rolling-origin evaluation: фолд 1 учится на самых ранних данных и проверяется на следующем периоде; фолд 2 учится на более длинной истории и проверяется на периоде после него, и так далее. Параметр `gap` у `TimeSeriesSplit` выбрасывает примеры между train и test. Он нужен, когда метка охватывает окно времени, например «ушёл в течение следующих 30 дней».
+    - **Повторный k-fold (repeated)** запускает k-fold несколько раз с разными случайными разрезами и усредняет. Он уменьшает ту часть шума, которая идёт от одного конкретного разреза.
+    - **Leave-one-out** (LOOCV) — это k-fold с $k = n$. Он почти не теряет обучающие данные, но требует $n$ обучений, и его оценка может сильно скакать (высокая дисперсия).
+    - **Вложенная CV (nested CV)** кладёт один цикл CV внутрь другого: внутренний цикл выбирает настройки, внешний оценивает всю процедуру. Зачем это нужно, объясняет блок Senior в конце этого раздела.
+
+    На схемах ниже видно, какие строки идут в обучение и в тест в каждой схеме. Последняя панель показывает, что бывает, если выбрать лучшую из многих моделей на одном и том же тесте.
+
+cv.after:
+  en: |
+    **What CV actually estimates.** CV scores the *procedure* ("logistic regression with these settings, trained on this much data"), not one final model. Each fold model trains on only $(k-1)/k$ of the data, so the estimate is slightly pessimistic for the model you finally ship. The usual practice: choose the settings with CV, then retrain once on all the data with those settings.
+
+    **How noisy is the CV score?** The fold scores are not independent: any two training sets share most of their rows. So the standard deviation of the fold scores understates the real uncertainty. In fact, Bengio and Grandvalet (2004) proved there is no unbiased estimator of the variance of k-fold CV. In practice: report the mean and the spread over folds, use repeated CV when the decision is close, and do not read a difference smaller than the fold-to-fold spread as real. When you average F1 or AUC over folds, say whether you averaged per fold or pooled the predictions (see [metrics](../metrics/#trust)).
+
+    **When one holdout is enough.** CV matters most for small and medium tabular datasets. With hundreds of thousands of examples, or a deep model that takes days to train, a single validation set plus a single test set is the norm. The test noise is then small and easy to compute: see [how big the test set must be](#size).
+  ru: |
+    **Что на самом деле оценивает CV.** CV оценивает *процедуру* («логистическая регрессия с такими настройками, обученная на таком объёме данных»), а не одну итоговую модель. Модель в каждом фолде учится только на $(k-1)/k$ данных, поэтому для модели, которую вы в итоге выкатите, оценка слегка пессимистична. Обычная практика: выбрать настройки через CV, а потом один раз переобучить на всех данных с этими настройками.
+
+    **Насколько шумна оценка CV?** Оценки по фолдам не независимы: любые два обучающих набора делят большую часть строк. Поэтому стандартное отклонение оценок по фолдам занижает настоящую неопределённость. Более того, Bengio и Grandvalet (2004) доказали, что несмещённой оценки дисперсии k-fold CV не существует. На практике: показывайте среднее и разброс по фолдам, при близком решении берите повторную CV и не считайте реальной разницу меньше разброса между фолдами. Когда усредняете F1 или AUC по фолдам, скажите, усредняли ли вы по фолдам или объединяли предсказания (см. [метрики](../metrics/#trust)).
+
+    **Когда хватает одного отложенного набора.** CV важнее всего для маленьких и средних табличных датасетов. При сотнях тысяч примеров или глубокой модели, которая учится днями, норма — один validation и один test. Шум на тесте тогда маленький, и его легко посчитать: см. [каким должен быть тестовый набор](#size).
+
+nested.teaser: { en: "Model selection uses up the test set: the winner's curse in numbers, nested CV, reused public benchmarks, the reusable holdout.", ru: "Выбор модели расходует тест: проклятие победителя в цифрах, вложенная CV, повторно используемые публичные бенчмарки, многоразовый holdout." }
+nested.body:
+  en: |
+    The quietest leak needs no bug at all. You try many models, look at their scores, and keep the best. The score of the winner is then too optimistic, because you picked it partly for its luck.
+
+    **The winner's curse in numbers.** Say $M$ models have the same true accuracy, and each one is measured with independent noise of standard deviation $\sigma$. The best measured score sits above the truth by about $\sigma$ times the expected maximum of $M$ standard normal draws:
+
+    - $M = 20$: about $1.87\sigma$; $M = 100$: about $2.51\sigma$.
+    - A simple formula you will see is $\sigma\sqrt{2 \ln M}$. It is an approximation that is too high for small $M$: for $M = 20$ it gives $\sqrt{2 \ln 20} \approx 2.45$ instead of $1.87$.
+
+    Example: accuracy near 85% on 2,000 test examples gives $\sigma = \sqrt{0.85 \cdot 0.15 / 2000} \approx 0.008$, so 0.8 points. The best of 20 equal models then looks about $1.87 \cdot 0.8 \approx 1.5$ points better than it is, from noise alone. Real models make many of the same mistakes, so their noise is correlated and the bias is smaller, but it is never negative.
+
+    **Separate selection from estimation.** The clean recipe has three roles: train data to fit, validation data (or inner CV) to choose, test data to report once. With little data, use **nested CV**:
+
+    1. The outer loop splits the data into $k_\text{out}$ folds.
+    2. For each outer fold, run an ordinary CV *inside the outer training part* to choose the settings. Then retrain with them and score on the outer test fold.
+    3. The mean over the outer folds estimates the whole procedure, including the choice of settings.
+
+    The cost is $k_\text{out} \cdot k_\text{in}$ fits per setting tried: with 5 × 5 folds and 20 settings, 500 fits. Cawley and Talbot (2010) showed that over-fitting the model-selection criterion, and the selection bias it puts into the estimate, are often of the same size as the differences between the learning algorithms people compare. The nested score is for reporting. To choose the final settings, run the inner CV once on all the data.
+
+    **Public benchmarks are a shared test set.** A whole field tuning on CIFAR or ImageNet for years is "picking the best of many models" on a grand scale. Recht et al. (2019) collected new test sets for both (CIFAR-10.1 and ImageNetV2) following the original procedures. Accuracy dropped by 3–15 points on CIFAR-10 and 11–14 points on ImageNet. But the ranking of the models was largely preserved, and the authors concluded that the drop was not caused by adaptive overfitting: the new images were slightly harder (a small distribution shift). Kaggle uses the same idea: the public leaderboard is scored on one part of the test set, and the final ranking on a hidden private part.
+
+    **The reusable holdout.** Dwork et al. (2015) proposed *Thresholdout* for adaptive analysis: a query is answered with the training-set value unless it differs from the holdout value by more than a noisy threshold; only then is a noisy holdout value returned. This limits how much each look leaks. In practice most teams use simpler rules: a validation set for daily work, and a test set that is opened rarely and logged.
+  ru: |
+    Самой тихой утечке баг вообще не нужен. Вы пробуете много моделей, смотрите на оценки и оставляете лучшую. Оценка победителя тогда слишком оптимистична: вы выбрали его отчасти за удачу.
+
+    **Проклятие победителя (winner's curse) в цифрах.** Пусть у $M$ моделей одинаковая настоящая accuracy, и каждую измеряют с независимым шумом со стандартным отклонением $\sigma$. Лучшая измеренная оценка лежит выше правды примерно на $\sigma$, умноженное на ожидаемый максимум из $M$ стандартных нормальных величин:
+
+    - $M = 20$: около $1.87\sigma$; $M = 100$: около $2.51\sigma$.
+    - Часто встречается простая формула $\sigma\sqrt{2 \ln M}$. Это приближение, и для маленьких $M$ оно завышено: при $M = 20$ оно даёт $\sqrt{2 \ln 20} \approx 2.45$ вместо $1.87$.
+
+    Пример: accuracy около 85% на 2000 тестовых примеров даёт $\sigma = \sqrt{0.85 \cdot 0.15 / 2000} \approx 0.008$, то есть 0,8 пункта. Лучшая из 20 одинаковых моделей выглядит примерно на $1.87 \cdot 0.8 \approx 1.5$ пункта лучше, чем есть, просто из-за шума. Настоящие модели делают много одинаковых ошибок, поэтому их шум коррелирован и смещение меньше, но отрицательным оно не бывает.
+
+    **Отделите выбор от оценки.** Чистый рецепт состоит из трёх ролей: train, чтобы обучать, validation (или внутренняя CV), чтобы выбирать, test, чтобы один раз показать результат. Если данных мало, берите **вложенную CV (nested CV)**:
+
+    1. Внешний цикл делит данные на $k_\text{out}$ фолдов.
+    2. Для каждого внешнего фолда запустите обычную CV *внутри внешней обучающей части*, чтобы выбрать настройки. Потом переобучите с ними и оцените на внешнем тестовом фолде.
+    3. Среднее по внешним фолдам оценивает всю процедуру, включая выбор настроек.
+
+    Цена — $k_\text{out} \cdot k_\text{in}$ обучений на каждый вариант настроек: при 5 × 5 фолдах и 20 вариантах это 500 обучений. Cawley и Talbot (2010) показали, что переобучение на критерий выбора модели и смещение, которое оно вносит в оценку, часто такого же размера, как разница между сравниваемыми алгоритмами. Вложенная оценка нужна для отчёта. Чтобы выбрать итоговые настройки, один раз запустите внутреннюю CV на всех данных.
+
+    **Публичные бенчмарки — общий тестовый набор.** Целая область, годами подбирающая модели на CIFAR или ImageNet, — это «выбор лучшей из многих моделей» в огромном масштабе. Recht et al. (2019) собрали для обоих новые тестовые наборы (CIFAR-10.1 и ImageNetV2) по исходным процедурам. Accuracy упала на 3–15 пунктов на CIFAR-10 и на 11–14 пунктов на ImageNet. Но порядок моделей в основном сохранился, и авторы заключили, что падение вызвано не адаптивным переобучением: новые картинки оказались чуть труднее (небольшой сдвиг распределения). Kaggle использует ту же идею: публичный лидерборд считается на одной части теста, а итоговый рейтинг — на скрытой приватной части.
+
+    **Многоразовый holdout.** Dwork et al. (2015) предложили *Thresholdout* для адаптивного анализа: на запрос отвечают значением на обучающих данных, если оно отличается от значения на holdout не больше чем на зашумлённый порог; только иначе возвращают зашумлённое значение на holdout. Так каждый взгляд выдаёт меньше информации. На практике большинство команд пользуется правилами попроще: validation для ежедневной работы и test, который открывают редко и с записью в журнал.
+
+# ---------- code ----------
+h.code: { en: "Code: two leaks on pure noise", ru: "Код: две утечки на чистом шуме" }
+code.body:
+  en: |
+    The labels below are random, so any honest score must be near 50%. The data have 100 users with 5 similar rows each, and 2,000 noise features. Two common mistakes each produce a convincing score.
+
+    ```python
+    import numpy as np
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.feature_selection import SelectKBest, f_classif
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import KFold, GroupKFold, cross_val_score
+
+    rng = np.random.default_rng(0)
+    n_users, per_user, d = 100, 5, 2000
+    groups = np.repeat(np.arange(n_users), per_user)                    # 5 rows per user
+    user_profile = rng.normal(size=(n_users, d))
+    X = user_profile[groups] + 0.3 * rng.normal(size=(len(groups), d))  # rows of one user look alike
+    y = rng.integers(0, 2, n_users)[groups]                             # one label per user, unrelated to X
+
+    def model():
+        return make_pipeline(StandardScaler(), SelectKBest(f_classif, k=20),
+                             LogisticRegression(max_iter=1000))
+
+    # 1) WRONG: select features with ALL labels, then cross-validate by user
+    X_sel = SelectKBest(f_classif, k=20).fit_transform(X, y)
+    a = cross_val_score(LogisticRegression(max_iter=1000), X_sel, y,
+                        cv=GroupKFold(5), groups=groups)
+    # 2) WRONG: correct pipeline, but a random split puts each user on both sides
+    b = cross_val_score(model(), X, y, cv=KFold(5, shuffle=True, random_state=0))
+    # 3) RIGHT: pipeline refit inside each fold AND split by user
+    c = cross_val_score(model(), X, y, cv=GroupKFold(5), groups=groups)
+    print(f"select-then-CV: {a.mean():.2f}  random split: {b.mean():.2f}  "
+          f"group split + pipeline: {c.mean():.2f}")
+    # select-then-CV: 0.73  random split: 0.83  group split + pipeline: 0.43
+    ```
+
+    **What happened** (run with scikit-learn 1.7.2; over seeds 0–4 the three numbers were 0.73–0.87, 0.83–0.91 and 0.43–0.60):
+
+    - **Select-then-CV.** The selector saw every label, including the test folds'. Among 2,000 noise features, some match the labels by chance, and it picked exactly those. This is the example in Hastie, Tibshirani and Friedman, *The Elements of Statistical Learning*, section 7.10.2, "The wrong and right way to do cross-validation".
+    - **Random split.** The pipeline is correct, but each user's rows are spread over the folds. The model recognises the user (the rows look alike) and recalls that user's label.
+    - **Group split + pipeline.** Chance level, as it should be. With only 100 users the per-fold scores are noisy, so 0.43 and 0.60 are both "chance".
+
+    The same pattern holds for every fitted step: scalers, imputers, PCA, target encoders (see [target encoding](../classic-ml/#practice)) and oversamplers. Put them inside the pipeline. For SMOTE, use the `Pipeline` from imbalanced-learn, which applies the sampler only when fitting.
+
+    **For time-ordered data,** `TimeSeriesSplit` with a gap:
+
+    ```python
+    from sklearn.model_selection import TimeSeriesSplit
+    t = np.arange(12)                                    # 12 days, sorted by time
+    for tr, te in TimeSeriesSplit(n_splits=3, test_size=2, gap=1).split(t):
+        print("train", tr.min(), "-", tr.max(), "| test", te.min(), "-", te.max())
+    # train 0 - 4 | test 6 - 7
+    # train 0 - 6 | test 8 - 9
+    # train 0 - 8 | test 10 - 11
+    ```
+
+    Each fold trains only on the past, and one day is left out before each test period.
+  ru: |
+    Метки ниже случайные, поэтому любая честная оценка должна быть около 50%. В данных 100 пользователей по 5 похожих строк и 2000 шумовых признаков. Две частые ошибки дают убедительную оценку.
+
+    ```python
+    import numpy as np
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.feature_selection import SelectKBest, f_classif
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import KFold, GroupKFold, cross_val_score
+
+    rng = np.random.default_rng(0)
+    n_users, per_user, d = 100, 5, 2000
+    groups = np.repeat(np.arange(n_users), per_user)                    # 5 строк на пользователя
+    user_profile = rng.normal(size=(n_users, d))
+    X = user_profile[groups] + 0.3 * rng.normal(size=(len(groups), d))  # строки одного пользователя похожи
+    y = rng.integers(0, 2, n_users)[groups]                             # одна метка на пользователя, не связана с X
+
+    def model():
+        return make_pipeline(StandardScaler(), SelectKBest(f_classif, k=20),
+                             LogisticRegression(max_iter=1000))
+
+    # 1) НЕВЕРНО: отобрать признаки по ВСЕМ меткам, потом CV по пользователям
+    X_sel = SelectKBest(f_classif, k=20).fit_transform(X, y)
+    a = cross_val_score(LogisticRegression(max_iter=1000), X_sel, y,
+                        cv=GroupKFold(5), groups=groups)
+    # 2) НЕВЕРНО: пайплайн правильный, но случайное разбиение кладёт пользователя по обе стороны
+    b = cross_val_score(model(), X, y, cv=KFold(5, shuffle=True, random_state=0))
+    # 3) ВЕРНО: пайплайн обучается внутри каждого фолда И разбиение по пользователям
+    c = cross_val_score(model(), X, y, cv=GroupKFold(5), groups=groups)
+    print(f"select-then-CV: {a.mean():.2f}  random split: {b.mean():.2f}  "
+          f"group split + pipeline: {c.mean():.2f}")
+    # select-then-CV: 0.73  random split: 0.83  group split + pipeline: 0.43
+    ```
+
+    **Что произошло** (запуск на scikit-learn 1.7.2; на seed 0–4 три числа были 0,73–0,87, 0,83–0,91 и 0,43–0,60):
+
+    - **Отбор, потом CV.** Отбор признаков видел все метки, включая метки тестовых фолдов. Среди 2000 шумовых признаков некоторые случайно совпадают с метками, и он выбрал именно их. Это пример из книги Hastie, Tibshirani и Friedman *The Elements of Statistical Learning*, раздел 7.10.2 «The wrong and right way to do cross-validation».
+    - **Случайное разбиение.** Пайплайн правильный, но строки каждого пользователя разбросаны по фолдам. Модель узнаёт пользователя (строки похожи) и вспоминает его метку.
+    - **Разбиение по группам + пайплайн.** Уровень случайности, как и должно быть. При всего 100 пользователях оценки по фолдам шумные, поэтому и 0,43, и 0,60 — это «случайно».
+
+    То же верно для каждого шага, который чему-то обучается: scaler, imputer, PCA, target encoder (см. [target encoding](../classic-ml/#practice)) и oversampling. Кладите их внутрь пайплайна. Для SMOTE берите `Pipeline` из imbalanced-learn: он применяет сэмплер только при обучении.
+
+    **Для данных, упорядоченных во времени,** — `TimeSeriesSplit` с зазором:
+
+    ```python
+    from sklearn.model_selection import TimeSeriesSplit
+    t = np.arange(12)                                    # 12 дней, отсортированы по времени
+    for tr, te in TimeSeriesSplit(n_splits=3, test_size=2, gap=1).split(t):
+        print("train", tr.min(), "-", tr.max(), "| test", te.min(), "-", te.max())
+    # train 0 - 4 | test 6 - 7
+    # train 0 - 6 | test 8 - 9
+    # train 0 - 8 | test 10 - 11
+    ```
+
+    Каждый фолд учится только на прошлом, и перед каждым тестовым периодом выброшен один день.
+
+# ---------- senior: taxonomy ----------
+h.taxonomy: { en: "A taxonomy of leaks", ru: "Классификация утечек" }
+taxonomy.teaser: { en: "Seven kinds of leak, each with an example from CV, LLM and tabular work, and the fix.", ru: "Семь видов утечек, у каждого пример из CV, LLM и табличных данных, и как исправить." }
+taxonomy.body:
+  en: |
+    A Senior answer names the kind of leak, gives a concrete example from your own domain, and says how to fix it.
+
+    <div class="table-wrap">
+
+    | Leak | Computer vision | LLM / NLP | Tabular | Fix |
+    |---|---|---|---|---|
+    | preprocessing or feature selection fitted on all data | normalisation statistics or PCA computed on train + test | vocabulary or TF-IDF built on the test texts too | scaler, imputer, target encoding, feature selection before CV | fit every step inside the fold (`Pipeline`) |
+    | target leakage: a feature encodes the label | a hospital tag or a marker in the image that goes with the diagnosis | the answer is in the prompt or the retrieved context | "account closed date" when predicting churn | for each feature, ask *when* it is recorded; drop what comes after the label |
+    | group leakage | frames of one video, photos of one object, one patient's scans on both sides | chunks of one document on both sides | rows of one customer on both sides | split by group |
+    | duplicates | re-posted or resized copies across the split | paraphrased or copied test items in training data | duplicated records | exact hashes, perceptual hashes, embedding or MinHash dedup |
+    | temporal leakage | a random split over months, while cameras, seasons and products change over time | training data written after the eval questions | rolling features with centred windows; joins that use the latest value | split by time with a gap; point-in-time joins |
+    | oversampling before the split | augmented copies of one image on both sides | synthetic variants of one item on both sides | SMOTE before CV | split first, then oversample the training part only |
+    | test reuse and model selection | tuning on the benchmark test set for years | picking the prompt that wins on the eval set | grid search scored on the test set | validation for choices, test once; nested CV |
+
+    </div>
+
+    **Preprocessing leaks are small per step but add up.** A scaler fitted on all data leaks only a mean and a standard deviation, which is usually harmless with lots of data. Feature selection and target encoding leak the *labels*, which is serious, as the [code](#code) above shows. Make the safe way the default way: one `Pipeline` that holds every fitted step, so nobody has to remember.
+
+    **Target leakage hides in features that are recorded later.** Ask of every feature: "at the moment of prediction, would I already know this value?" A field such as "treatment started" in a model that predicts the condition, or "number of support calls in the month" in a churn model scored at the start of that month, fails the test. Shortcuts in images count too. Zech et al. (2018) trained pneumonia classifiers on chest X-rays from several hospital systems. A CNN could tell the hospital system of an X-ray almost perfectly (above 99% for two of the systems). Because pneumonia rates differed by hospital, sorting by hospital alone reached an AUC of 0.861 on the combined data. And the models did better on internal than on external test data in 3 of 5 comparisons.
+
+    **Duplicates are more common than people think.** Barz and Denzler (2020) found that about 3.3% of CIFAR-10 and about 10% of CIFAR-100 test images have near-duplicates in the training set. They released cleaned test sets (ciFAIR). Tools: exact hashes (MD5 of the file) find copies; perceptual hashes find resized and re-encoded copies; embedding similarity (for example CLIP or DINO features, see [CLIP for dedup](../../cv/contrastive-clip/#product)) finds crops and edits. For text, use n-gram overlap and MinHash. Then report the score on the duplicate and the clean parts separately.
+
+    **Temporal leaks come from code, not only from the split.** Three patterns:
+
+    - a rolling mean with a *centred* window (`rolling(7, center=True)` in pandas) uses the next three days;
+    - a join to a table that holds only the latest value (the current credit limit, today's user segment) gives past rows values from the future. The fix is a **point-in-time join**: for each row, take the last value with a timestamp before the prediction time. `pandas.merge_asof` does this; feature stores such as Feast do it when they build training data;
+    - a label that covers a window ("defaulted within 90 days") overlaps the test period if train and test touch. In finance López de Prado (2018) calls the fix **purging** (drop training rows whose label window overlaps the test period) and **embargo** (also drop a buffer right after the test period).
+
+    **Pretrained models can carry the leak in.** A backbone pretrained on web data may have seen your benchmark images, and an LLM may have seen your eval questions. Deduplicate your test set against the pretraining data when you can. Otherwise prefer test data created after the model's training cutoff (see [contamination](../../llm/llm-evaluation/#bench)).
+  ru: |
+    Ответ уровня Senior называет вид утечки, даёт конкретный пример из своей области и говорит, как её исправить.
+
+    <div class="table-wrap">
+
+    | Утечка | Компьютерное зрение | LLM / NLP | Табличные данные | Как исправить |
+    |---|---|---|---|---|
+    | предобработка или отбор признаков на всех данных | статистики нормализации или PCA посчитаны на train + test | словарь или TF-IDF построены и по тестовым текстам | scaler, imputer, target encoding, отбор признаков до CV | обучать каждый шаг внутри фолда (`Pipeline`) |
+    | утечка целевой переменной (target leakage): признак кодирует метку | метка больницы или маркер на снимке, которые идут вместе с диагнозом | ответ есть в промпте или в найденном контексте | «дата закрытия счёта» при предсказании оттока | для каждого признака спросить, *когда* он записан; выбросить то, что появляется после метки |
+    | утечка по группам | кадры одного видео, фото одного объекта, снимки одного пациента по обе стороны | куски одного документа по обе стороны | строки одного клиента по обе стороны | делить по группам |
+    | дубли | перезалитые или уменьшенные копии по обе стороны | перефразированные или скопированные тестовые вопросы в обучающих данных | продублированные записи | точные хеши, перцептивные хеши, дедупликация по эмбеддингам или MinHash |
+    | утечка во времени | случайное разбиение по месяцам, хотя камеры, сезоны и товары меняются со временем | обучающие данные написаны позже вопросов для оценки | скользящие признаки с центрированным окном; join по последнему значению | делить по времени с зазором; join на момент предсказания |
+    | oversampling до разбиения | аугментированные копии одной картинки по обе стороны | синтетические варианты одного примера по обе стороны | SMOTE до CV | сначала разбить, потом размножать только обучающую часть |
+    | повторное использование теста и выбор модели | годами подбирать настройки на тесте бенчмарка | выбрать промпт, который выигрывает на наборе для оценки | grid search с оценкой на тесте | validation для выбора, test один раз; вложенная CV |
+
+    </div>
+
+    **Утечки в предобработке малы на каждом шаге, но складываются.** Scaler, обученный на всех данных, выдаёт только среднее и стандартное отклонение, и при большом объёме данных это обычно безвредно. Отбор признаков и target encoding выдают *метки*, а это серьёзно, как показывает [код](#code) выше. Сделайте безопасный путь путём по умолчанию: один `Pipeline` со всеми обучаемыми шагами, чтобы никому не приходилось помнить.
+
+    **Утечка целевой переменной прячется в признаках, которые записываются позже.** Спросите про каждый признак: «в момент предсказания я уже знал бы это значение?» Поле вроде «лечение начато» в модели, которая предсказывает болезнь, или «число обращений в поддержку за месяц» в модели оттока, которую применяют в начале этого месяца, проверку не проходят. Сюда же относятся «короткие пути» (shortcuts) в картинках. Zech et al. (2018) обучали классификаторы пневмонии на рентгеновских снимках грудной клетки из нескольких больничных систем. CNN почти идеально определяла больничную систему снимка (больше 99% для двух систем). Частота пневмонии в больницах была разной, поэтому одна сортировка по больнице давала AUC 0,861 на объединённых данных. А на внутренних тестовых данных модели работали лучше, чем на внешних, в 3 из 5 сравнений.
+
+    **Дубли встречаются чаще, чем кажется.** Barz и Denzler (2020) нашли, что примерно у 3,3% тестовых картинок CIFAR-10 и примерно у 10% тестовых картинок CIFAR-100 есть почти-дубли в обучающем наборе. Они выпустили очищенные тестовые наборы (ciFAIR). Инструменты: точные хеши (MD5 файла) находят копии; перцептивные хеши находят уменьшенные и пересжатые копии; сходство эмбеддингов (например, признаки CLIP или DINO, см. [CLIP для дедупликации](../../cv/contrastive-clip/#product)) находит кропы и правки. Для текста — пересечение n-грамм и MinHash. Потом покажите оценку отдельно на части с дублями и на чистой части.
+
+    **Утечки во времени появляются из кода, а не только из разбиения.** Три типичных случая:
+
+    - скользящее среднее с *центрированным* окном (`rolling(7, center=True)` в pandas) использует следующие три дня;
+    - join с таблицей, где хранится только последнее значение (текущий кредитный лимит, сегмент пользователя на сегодня), даёт старым строкам значения из будущего. Исправление — **join на момент предсказания (point-in-time join)**: для каждой строки берите последнее значение с отметкой времени до момента предсказания. Так делает `pandas.merge_asof`; так делают feature store вроде Feast, когда собирают обучающие данные;
+    - метка, которая охватывает окно («не вернул кредит в течение 90 дней»), залезает в тестовый период, если train и test соприкасаются. В финансах López de Prado (2018) называет исправление **очисткой (purging)** — выбросить обучающие строки, чьё окно метки пересекается с тестовым периодом, — и **эмбарго (embargo)** — выбросить ещё и буфер сразу после тестового периода.
+
+    **Утечку может принести предобученная модель.** Backbone, предобученный на данных из интернета, мог видеть картинки вашего бенчмарка, а LLM — ваши вопросы для оценки. Когда можете, уберите из теста дубли с данными предобучения. Иначе берите тестовые данные, созданные после даты среза обучения модели (см. [загрязнение](../../llm/llm-evaluation/#bench)).
+
+# ---------- senior: detecting leakage ----------
+h.detect: { en: "Detecting leakage", ru: "Как найти утечку" }
+detect.teaser: { en: "A checklist: too-good scores, dominant features, split comparisons, adversarial validation, dedup reports, point-in-time audits, label shuffling.", ru: "Список проверок: слишком хорошие оценки, доминирующие признаки, сравнение разбиений, adversarial validation, отчёты о дублях, проверка признаков на момент предсказания, перемешивание меток." }
+detect.body:
+  en: |
+    Leaks rarely announce themselves, so check for them on purpose, cheapest first.
+
+    1. **Too good to be true.** Compare the score with published results, a simple baseline and the agreement between human labellers. A model that beats the labellers' agreement, or a near-perfect AUC on a hard problem, is a leak until proven otherwise.
+    2. **One feature dominates.** Look at feature importance (or the top coefficients, or a saliency map for images). If one feature or one image region carries most of the signal, find out when and how it is recorded.
+    3. **Compare splits.** Score the same model with a random split and with a group or time split. A large gap means rows of one group or one period are alike, and the random split is the wrong one to report.
+    4. **Shuffle the labels.** Run the *whole* pipeline, preprocessing included, on shuffled labels. The score must fall to chance. If it does not, something outside the folds sees the labels.
+    5. **Adversarial validation.** Label every training row 0 and every test row 1, and train a classifier (gradient boosting is common) to tell them apart. A cross-validated AUC near 0.5 means the two sets look alike. A high AUC means they differ, and the most important features of this classifier show where: an id that grows with time, a timestamp, a source. This is a well-known practice from Kaggle. It is a diagnostic, not a verdict: in a time split some difference is expected.
+    6. **A dedup report.** For every test item, find its nearest training items (hashes, embeddings, n-grams). Report how many test items have near-duplicates, and the score on those items versus the rest.
+    7. **A point-in-time audit.** For a sample of training rows, recompute every feature from raw logs using only events before the prediction time, and compare with the stored values. Columns such as `updated_at` or "current status" are the usual suspects.
+    8. **Ablate suspicious features.** Remove one and retrain. If the score falls from excellent to ordinary, that feature was doing the work. Decide whether it will really exist at prediction time.
+    9. **A prospective test.** Freeze the model, wait, and score it on data collected afterwards. Nothing beats this, but it takes time.
+  ru: |
+    Утечки редко заявляют о себе сами, поэтому ищите их специально, начиная с самых дешёвых проверок.
+
+    1. **Слишком хорошо, чтобы быть правдой.** Сравните оценку с опубликованными результатами, с простым baseline и с согласием между разметчиками. Модель, которая обгоняет согласие разметчиков, или почти идеальный AUC на трудной задаче — утечка, пока не доказано обратное.
+    2. **Один признак доминирует.** Посмотрите на важность признаков (или на самые большие коэффициенты, или на карту значимости для картинок). Если один признак или одна область картинки несёт почти весь сигнал, выясните, когда и как он записывается.
+    3. **Сравните разбиения.** Оцените одну и ту же модель на случайном разбиении и на разбиении по группам или по времени. Большой разрыв значит, что строки одной группы или одного периода похожи и случайное разбиение для отчёта не годится.
+    4. **Перемешайте метки.** Прогоните *весь* пайплайн, вместе с предобработкой, на перемешанных метках. Оценка должна упасть до случайной. Если не падает, что-то вне фолдов видит метки.
+    5. **Adversarial validation.** Пометьте каждую строку train как 0, каждую строку test как 1 и обучите классификатор (часто gradient boosting) их различать. AUC на кросс-валидации около 0,5 значит, что наборы похожи. Высокий AUC значит, что они различаются, а самые важные признаки этого классификатора показывают, чем: id, который растёт со временем, отметка времени, источник. Это известная практика с Kaggle. Это диагностика, а не приговор: при разбиении по времени какая-то разница ожидаема.
+    6. **Отчёт о дублях.** Для каждого тестового примера найдите ближайшие обучающие (хеши, эмбеддинги, n-граммы). Покажите, у скольких тестовых примеров есть почти-дубли и какая оценка на них по сравнению с остальными.
+    7. **Проверка на момент предсказания (point-in-time audit).** Для выборки обучающих строк пересчитайте каждый признак из сырых логов, используя только события до момента предсказания, и сравните с сохранёнными значениями. Обычные подозреваемые — колонки вроде `updated_at` или «текущий статус».
+    8. **Уберите подозрительные признаки (ablation).** Выбросьте один и переобучите. Если оценка упала с отличной до обычной, всю работу делал этот признак. Решите, будет ли он на самом деле в момент предсказания.
+    9. **Проспективный тест.** Заморозьте модель, подождите и оцените её на данных, собранных после этого. Лучше ничего нет, но это требует времени.
+
+# ---------- senior: test-set size ----------
+h.size: { en: "How big must the test set be?", ru: "Каким должен быть тестовый набор?" }
+size.teaser: { en: "The standard error of accuracy, a worked example, and why many rows per user shrink your real sample.", ru: "Стандартная ошибка accuracy, разобранный пример и почему много строк на пользователя уменьшают настоящий объём выборки." }
+size.body:
+  en: |
+    A test score has noise even without any leak. For an accuracy $p$ measured on $n$ independent examples, the standard error is
+
+    $$
+    \mathrm{SE} = \sqrt{p\,(1 - p) / n}
+    $$
+
+    In words: the typical size of the random error, which shrinks with the square root of the test size.
+
+    **Worked example.** You want accuracy near 90% to within ±1 point at 95% confidence, so $1.96 \cdot \mathrm{SE} \le 0.01$. Then $n \ge 1.96^2 \cdot 0.9 \cdot 0.1 / 0.01^2 = 3.8416 \cdot 0.09 / 0.0001 \approx 3{,}457.4$, so about **3,458 examples**. For ±0.5 points you need 4× as many, about 13,830.
+
+    **Clustered data.** That formula assumes independent examples. With 10 examples per user, examples of one user tend to be right or wrong together. The usual correction is the *design effect* $1 + (m - 1)\rho$, where $m$ is the number of examples per user and $\rho$ is how strongly results within one user are correlated. With $m = 10$ and $\rho = 0.2$: $1 + 9 \cdot 0.2 = 2.8$, so you need about $3{,}458 \cdot 2.8 \approx 9{,}700$ examples (about 970 users) for the same precision. When you bootstrap, resample whole users, not rows.
+
+    Comparing two models on the same test set needs fewer examples than this, because their errors overlap. Paired tests, the bootstrap and statistical power are on the [metrics](../metrics/#trust) page.
+  ru: |
+    Оценка на тесте шумит даже без всякой утечки. Для accuracy $p$, измеренной на $n$ независимых примерах, стандартная ошибка равна
+
+    $$
+    \mathrm{SE} = \sqrt{p\,(1 - p) / n}
+    $$
+
+    Словами: типичный размер случайной ошибки, который уменьшается как корень из размера теста.
+
+    **Разобранный пример.** Нужно знать accuracy около 90% с точностью ±1 пункт при 95%-й уверенности, то есть $1.96 \cdot \mathrm{SE} \le 0.01$. Тогда $n \ge 1.96^2 \cdot 0.9 \cdot 0.1 / 0.01^2 = 3.8416 \cdot 0.09 / 0.0001 \approx 3457.4$, то есть примерно **3458 примеров**. Для ±0,5 пункта нужно в 4 раза больше, около 13 830.
+
+    **Сгруппированные данные.** Формула предполагает независимые примеры. Если на пользователя приходится 10 примеров, примеры одного пользователя чаще бывают верными или неверными вместе. Обычная поправка — *эффект дизайна (design effect)* $1 + (m - 1)\rho$, где $m$ — число примеров на пользователя, а $\rho$ — насколько сильно связаны результаты внутри одного пользователя. При $m = 10$ и $\rho = 0.2$: $1 + 9 \cdot 0.2 = 2.8$, поэтому для той же точности нужно около $3458 \cdot 2.8 \approx 9700$ примеров (около 970 пользователей). При бутстрэпе пересэмплируйте целых пользователей, а не строки.
+
+    Для сравнения двух моделей на одном тесте примеров нужно меньше, потому что их ошибки во многом совпадают. Парные тесты, бутстрэп и статистическая мощность — на странице [метрик](../metrics/#trust).
+
+# ---------- senior: offline vs online ----------
+h.online: { en: "Offline vs online", ru: "Офлайн против онлайна" }
+online.teaser: { en: "Why a clean offline test can still disagree with production: feedback loops, logging bias, drift, metric mismatch; backtests, shadow mode, A/B tests.", ru: "Почему чистый офлайн-тест всё равно может расходиться с продом: петли обратной связи, смещение в логах, дрейф, несовпадение метрик; бэктесты, теневой режим, A/B-тесты." }
+online.body:
+  en: |
+    Even a leak-free offline test is a model of production, and models can be wrong. Know why the two disagree, and test in stages.
+
+    **Why offline and online results disagree:**
+
+    - **Feedback loops.** A recommender only gets clicks on the items it showed. The logged data reflect the old model's choices, so a new model is scored on the old model's world.
+    - **Position and selection bias in logs.** Items at the top get more clicks because they are at the top. Unlabelled cases (rejected loan applications never get a "repaid" label) are missing from the test set.
+    - **Distribution shift.** The test period is in the past; production is now. New products, new users, a new camera model.
+    - **Metric mismatch.** Offline AUC or NDCG is a proxy for what the business measures online: revenue, retention, time to resolve a ticket.
+    - **Training–serving skew.** A feature is computed one way in the batch pipeline and another way in the online service.
+
+    **A staged path to production:**
+
+    1. **Backtest** on several past periods, each with the time split from [above](#choose), and check that the gain holds in every period, not only on average.
+    2. **Shadow mode.** Run the new model on live traffic, log its predictions, but do not act on them. This catches training–serving skew and latency problems at no risk.
+    3. **An online A/B test** with a primary metric and guardrail metrics (a page on online experiments is planned). For logged data with known logging probabilities, off-policy estimates such as inverse propensity weighting can rank candidates before the test.
+
+    More on online evaluation for LLM products: [LLM evaluation](../../llm/llm-evaluation/#online).
+  ru: |
+    Даже офлайн-тест без утечек — это модель продакшена, а модели бывают неверны. Знайте, почему они расходятся, и проверяйте по этапам.
+
+    **Почему офлайн и онлайн расходятся:**
+
+    - **Петли обратной связи (feedback loops).** Рекомендательная система получает клики только на те товары, которые показала. Логи отражают выбор старой модели, поэтому новую модель оценивают в мире старой.
+    - **Смещение по позиции и по отбору в логах.** Товары наверху получают больше кликов, потому что они наверху. Случаи без меток (отклонённые заявки на кредит никогда не получают метку «вернул») в тест не попадают.
+    - **Сдвиг распределения.** Тестовый период в прошлом, а продакшен — сейчас. Новые товары, новые пользователи, новая модель камеры.
+    - **Несовпадение метрик.** Офлайн-AUC или NDCG — заменитель того, что бизнес измеряет онлайн: выручки, удержания, времени решения обращения.
+    - **Расхождение между обучением и продом (training–serving skew).** Признак считается одним способом в batch-пайплайне и другим в онлайн-сервисе.
+
+    **Путь в продакшен по этапам:**
+
+    1. **Бэктест (backtest)** на нескольких прошлых периодах, каждый с разбиением по времени, как [выше](#choose). Проверьте, что выигрыш держится в каждом периоде, а не только в среднем.
+    2. **Теневой режим (shadow mode).** Запустите новую модель на живом трафике, логируйте её предсказания, но не действуйте по ним. Это без риска ловит training–serving skew и проблемы с latency.
+    3. **Онлайн A/B-тест (A/B test)** с главной метрикой и guardrail-метриками (страница про онлайн-эксперименты запланирована). Для логов с известными вероятностями показа кандидатов можно ранжировать ещё до теста оценками off-policy, например взвешиванием по обратной вероятности (inverse propensity weighting).
+
+    Подробнее об онлайн-оценке LLM-продуктов: [оценка LLM](../../llm/llm-evaluation/#online).
+
+# ---------- lead: governance ----------
+h.governance: { en: "Keeping test sets honest across a team", ru: "Как держать тестовые наборы честными в команде" }
+governance.teaser: { en: "Hash-based split assignment, versioned splits, a frozen golden set and a rarely opened final holdout, refreshing test data with a fixed anchor, contamination policy for LLM work.", ru: "Назначение разбиения через хеш, версии разбиений, замороженный золотой набор и редко открываемый финальный holdout, обновление теста с фиксированным якорем, политика против загрязнения для LLM." }
+governance.body:
+  en: |
+    At Lead level the question is not "is this split right" but "how does every experiment in my team use honest splits without anyone having to remember".
+
+    **Assign splits by hashing a stable id.** Hash the unit id (user, patient, video, document) with a salt, and take the result modulo 100:
+
+    ```python
+    import hashlib
+
+    def split_of(unit_id: str, salt: str = "split-v1") -> str:
+        bucket = int(hashlib.sha256(f"{salt}:{unit_id}".encode()).hexdigest(), 16) % 100
+        return "test" if bucket < 10 else "val" if bucket < 20 else "train"
+    ```
+
+    On 100,000 ids this gives about 80% / 10% / 10%. The benefits: a unit never changes sides when new data arrive; every team and every pipeline computes the same split with no shared file; changing the salt gives a new, independent split. Do not use Python's built-in `hash()` for this: for strings it is randomised per process.
+
+    **Version the split.** Store the split as a list of ids (a *manifest*) next to the dataset version, for example with DVC. Log the split version with every experiment, so two numbers are only compared on the same split.
+
+    **A frozen golden set and a final holdout.**
+
+    - The **golden test set** is fixed, versioned and carefully labelled: several labellers, disagreements resolved by an expert, agreement measured. It is the number in every report.
+    - A small **final holdout** is opened rarely, for example once per release, with access logged. It catches overfitting to the golden set, which happens slowly as the team looks at it every week.
+    - A CI check rejects any training data whose ids or near-duplicates appear in the test manifests.
+
+    **Refresh, but keep an anchor.** The world changes, so a test set built two years ago slowly stops describing production. Add a fresh test slice from recent production data on a schedule. But keep the old set frozen as an **anchor**: if the model improves on the anchor and drops on the fresh slice, the data changed, not the model. Report both.
+
+    **Golden sets from production.** Sample real traffic with a stratified sample, so rare but important slices have enough examples. Keep the sampling weights, so the overall metric still matches the production mix. Hard cases from production incidents are valuable, but put them in a separate "challenge" set: if they go into the main set, its mix no longer matches production.
+
+    **LLM work needs an explicit contamination policy.** Decontaminate training and synthetic data against every eval set (n-gram and embedding matches), before each run. Keep private eval sets that never go into prompts, few-shot examples or fine-tuning data. Put canary strings in them. Record each model's training-data cutoff, and prefer eval items written after it. Details: [LLM evaluation](../../llm/llm-evaluation/#bench) and [evaluating during training](../training-eval/#setup).
+  ru: |
+    На уровне Lead вопрос не «правильное ли это разбиение», а «как каждый эксперимент в команде использует честные разбиения, чтобы никому не приходилось об этом помнить».
+
+    **Назначайте разбиение через хеш стабильного id.** Посчитайте хеш id единицы (пользователя, пациента, видео, документа) вместе с «солью» (salt) и возьмите остаток от деления на 100:
+
+    ```python
+    import hashlib
+
+    def split_of(unit_id: str, salt: str = "split-v1") -> str:
+        bucket = int(hashlib.sha256(f"{salt}:{unit_id}".encode()).hexdigest(), 16) % 100
+        return "test" if bucket < 10 else "val" if bucket < 20 else "train"
+    ```
+
+    На 100 000 id это даёт примерно 80% / 10% / 10%. Что это даёт: единица никогда не переходит на другую сторону, когда приходят новые данные; каждая команда и каждый пайплайн считают одно и то же разбиение без общего файла; смена соли даёт новое независимое разбиение. Не используйте для этого встроенный `hash()` в Python: для строк он случайный в каждом процессе.
+
+    **Храните версии разбиения.** Сохраняйте разбиение как список id (*манифест*, manifest) рядом с версией датасета, например в DVC. Записывайте версию разбиения в каждый эксперимент, чтобы два числа сравнивались только на одном разбиении.
+
+    **Замороженный золотой набор и финальный holdout.**
+
+    - **Золотой тестовый набор (golden set)** фиксирован, хранится по версиям и тщательно размечен: несколько разметчиков, споры решает эксперт, согласие измерено. Это число из каждого отчёта.
+    - Маленький **финальный holdout** открывают редко, например раз за релиз, с записью доступа в журнал. Он ловит переобучение на золотой набор, которое медленно накапливается, пока команда смотрит на него каждую неделю.
+    - Проверка в CI отклоняет любые обучающие данные, чьи id или почти-дубли есть в манифестах теста.
+
+    **Обновляйте, но держите якорь.** Мир меняется, и тестовый набор двухлетней давности постепенно перестаёт описывать продакшен. По расписанию добавляйте свежий тестовый срез из недавних данных продакшена. Но старый набор держите замороженным как **якорь (anchor)**: если модель улучшилась на якоре и упала на свежем срезе, изменились данные, а не модель. Показывайте оба числа.
+
+    **Золотые наборы из продакшена.** Берите реальный трафик стратифицированной выборкой, чтобы в редких, но важных срезах было достаточно примеров. Сохраняйте веса выборки, чтобы общая метрика по-прежнему соответствовала смеси в продакшене. Трудные случаи из инцидентов ценны, но кладите их в отдельный набор «испытаний» (challenge set): если они попадут в основной набор, его смесь перестанет совпадать с продакшеном.
+
+    **Работе с LLM нужна явная политика против загрязнения.** Перед каждым прогоном очищайте обучающие и синтетические данные от совпадений с каждым набором для оценки (по n-граммам и эмбеддингам). Держите приватные наборы, которые никогда не попадают в промпты, few-shot примеры или данные для fine-tuning. Кладите в них canary-строки. Записывайте дату среза обучающих данных каждой модели и предпочитайте вопросы, написанные после неё. Подробности: [оценка LLM](../../llm/llm-evaluation/#bench) и [оценка во время обучения](../training-eval/#setup).
+
+# ---------- lead: reviews and incidents ----------
+h.review: { en: "Reviewing experiment reports and handling a found leak", ru: "Ревью отчётов об экспериментах и что делать с найденной утечкой" }
+review.teaser: { en: "Eight questions to ask of every result, and what to do when a leak turns up after decisions were made on it.", ru: "Восемь вопросов к каждому результату и что делать, когда утечка находится после решений, принятых по ней." }
+review.body:
+  en: |
+    Most leaks are found in review, not in code. A Lead sets the questions every result must answer.
+
+    **Eight questions for every experiment report:**
+
+    1. **Which split, by which unit, and why does it match deployment?**
+    2. **Were validation and test separate?** How many configurations were tried, and how many times was the test score looked at?
+    3. **Is every fitted step inside the folds?** Scalers, encoders, feature selection, oversampling.
+    4. **Is every feature available at prediction time?** Has anyone checked the joins?
+    5. **Deduplicated against what?** Training against test, and pretraining data against test where possible.
+    6. **What is the uncertainty?** A confidence interval, with the right resampling unit (users, queries, images).
+    7. **Is the baseline on the same split and the same test version?**
+    8. **What happens per slice?** And is the overall score suspiciously high?
+
+    **When a leak turns up after decisions were made.**
+
+    1. **Stop quoting the number.** Mark the affected results as invalid in the experiment tracker.
+    2. **Measure the damage.** Re-evaluate the current model and its main competitors on a clean split. Often the ranking holds and only the level drops; sometimes the ranking flips.
+    3. **Revisit the decisions that relied on it:** model choice, launch, a roadmap promise. If the model is already live, its online metrics are the truth: check that it still beats the old model there.
+    4. **Tell people early,** with the old and the new numbers side by side and what changes for them. Bad news that arrives late costs more trust than the leak itself.
+    5. **Make it impossible to repeat:** a blameless postmortem and one automatic check, for example a CI test for split overlap or a feature-timestamp test.
+  ru: |
+    Большинство утечек находят на ревью, а не в коде. Lead задаёт вопросы, на которые должен отвечать каждый результат.
+
+    **Восемь вопросов к каждому отчёту об эксперименте:**
+
+    1. **Какое разбиение, по какой единице и почему оно совпадает с реальным использованием?**
+    2. **Были ли validation и test разными?** Сколько конфигураций попробовали и сколько раз смотрели на оценку на тесте?
+    3. **Все ли обучаемые шаги внутри фолдов?** Scaler, энкодеры, отбор признаков, oversampling.
+    4. **Каждый ли признак доступен в момент предсказания?** Кто-нибудь проверял join?
+    5. **Дедупликация против чего?** Обучающие данные против теста и, где можно, данные предобучения против теста.
+    6. **Какова неопределённость?** Доверительный интервал с правильной единицей пересэмплирования (пользователи, запросы, картинки).
+    7. **Baseline на том же разбиении и той же версии теста?**
+    8. **Что по срезам?** И не подозрительно ли высока общая оценка?
+
+    **Когда утечка находится после того, как по ней приняли решения.**
+
+    1. **Перестаньте приводить это число.** Пометьте затронутые результаты как недействительные в трекере экспериментов.
+    2. **Оцените ущерб.** Переоцените текущую модель и её главных конкурентов на чистом разбиении. Часто порядок сохраняется и падает только уровень; иногда порядок меняется.
+    3. **Пересмотрите решения, которые на нём держались:** выбор модели, запуск, обещание в роадмапе. Если модель уже в проде, правда — её онлайн-метрики: проверьте, что там она всё ещё лучше старой модели.
+    4. **Сообщите рано,** со старыми и новыми числами рядом и с тем, что для людей меняется. Плохая новость, пришедшая поздно, стоит больше доверия, чем сама утечка.
+    5. **Сделайте повторение невозможным:** разбор без поиска виноватых (blameless postmortem) и одна автоматическая проверка, например тест в CI на пересечение разбиений или тест на отметки времени признаков.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "A random split is fine, the dataset is large." Size does not help when one user, patient or video has many rows: the model is tested on units it has already seen. Split by the unit you will meet as new.
+    - "I scaled and selected features first, then ran cross-validation." Feature selection on all labels can give a high CV score on pure noise. Fit every step inside the folds with a `Pipeline`.
+    - "I tuned on the test set, but only a little." Every look at a score is a choice made on it. Tune on validation or inner CV, and report the test once.
+    - "I balanced the classes with SMOTE, then split." Synthetic points made from one minority example end up on both sides. Split first, then oversample only the training part.
+    - "Shuffling time series makes the folds more representative." It lets the model learn from the future. Train on the past, test on a later period, and leave a gap when labels span a window.
+    - "99% accuracy, the model is great." A near-perfect score on a hard problem is first a reason to look for a leak: a dominant feature, duplicates, a random split of grouped data.
+    - "The best model scored 0.91 in cross-validation, so expect 0.91." That score was used to pick the winner, so it is optimistic. Estimate the whole selection procedure with nested CV, or confirm on an untouched test set.
+  ru: |
+    - «Случайное разбиение подойдёт, датасет большой». Размер не помогает, если у одного пользователя, пациента или видео много строк: модель проверяют на единицах, которые она уже видела. Делите по той единице, которую модель встретит как новую.
+    - «Я сначала отмасштабировал и отобрал признаки, а потом запустил кросс-валидацию». Отбор признаков по всем меткам может дать высокую оценку CV даже на чистом шуме. Обучайте каждый шаг внутри фолдов через `Pipeline`.
+    - «Я подбирал настройки на тесте, но совсем чуть-чуть». Каждый взгляд на оценку — выбор, сделанный по ней. Подбирайте на validation или внутренней CV, а тест показывайте один раз.
+    - «Я сбалансировал классы через SMOTE, а потом разбил». Синтетические точки, сделанные из одного примера редкого класса, оказываются по обе стороны. Сначала разбейте, потом размножайте только обучающую часть.
+    - «Если перемешать временной ряд, фолды станут представительнее». Так модель учится на будущем. Учитесь на прошлом, тестируйте на более позднем периоде и оставляйте зазор, если метка охватывает окно времени.
+    - «Accuracy 99%, модель отличная». Почти идеальная оценка на трудной задаче — прежде всего повод искать утечку: доминирующий признак, дубли, случайное разбиение сгруппированных данных.
+    - «Лучшая модель набрала 0,91 на кросс-валидации, значит, ждём 0,91». По этой оценке выбирали победителя, поэтому она оптимистична. Оцените всю процедуру выбора вложенной CV или подтвердите на нетронутом тесте.

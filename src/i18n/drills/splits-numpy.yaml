@@ -1,0 +1,104 @@
+# Text of the splits-numpy drill. Code and tests: src/content/drills/splits-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Data splits and leakage in numpy: group folds, time splits, hash splits, near-duplicates", ru: "Разбиения данных и утечки на numpy: группы, время, хеш, почти-дубликаты" }
+body:
+  en: |
+    A validation score is only useful if the split looks like deployment. Ask two questions. **What will be new in production?** New users, new patients, new days. That is your *unit of generalisation*: whole units must go to either train or test, never both. **When will the model run?** If it always predicts the future, test on rows that come after the training rows. Break either rule and the score goes up while the real quality does not.
+
+    Write the split tools and one leakage demo with **numpy only** (no scikit-learn). Inputs may be Python lists or numpy arrays. **Do not modify them.**
+
+    1. `group_kfold(groups, k)` → int array, one fold id (0…k−1) per row. Rows of one user (or patient, or video) are similar, so if they sit on both sides the model is tested on people it has already seen. Keep every group in exactly one fold, and balance the folds by number of rows with a greedy rule:
+       - sort the groups by size, biggest first; groups of equal size keep the order of `np.unique` (sorted ids);
+       - put each group into the fold that has the fewest rows so far; on a tie, take the lowest fold index.
+
+       Example: sizes 4, 3, 2, 1 and k = 2 → folds 0, 1, 1, 0, so each fold has 5 rows. Raise `ValueError` if `k` is larger than the number of groups. Hints: `np.unique(..., return_inverse=True, return_counts=True)`, `np.argsort(-sizes, kind="stable")`, `np.argmin`. scikit-learn's `GroupKFold` (without shuffling) uses the same greedy idea.
+
+    2. `time_series_splits(n, n_splits, test_size, gap=0)` → list of `(train_idx, test_idx)` int arrays. Rows 0…n−1 are in time order. This is *forward chaining*: the test sets are the last `n_splits` blocks of `test_size` rows, oldest first. Each train set is every row before its test block, minus the `gap` rows just before it. The gap matters when features or labels look across time: a 7-day rolling feature or a "churned within 30 days" label for a row just before the test block already contains test-period information.
+
+       Example: n = 10, 3 splits, test_size = 2, gap = 1. The first test block starts at 10 − 3·2 = 4. Splits: train [0, 1, 2], test [4, 5]; train [0…4], test [6, 7]; train [0…6], test [8, 9]. Row 3 is dropped from the first train set because of the gap. Raise `ValueError` if the first train set would be empty. The result matches scikit-learn's `TimeSeriesSplit(n_splits, test_size=..., gap=...)`.
+
+    3. `stable_split(ids, test_percent, salt="")` → boolean mask, True = test. An id goes to test if
+
+       $$
+       \text{int}(\text{sha256}(\text{salt} + \text{str}(id)),\ 16) \bmod 100 < \text{test\_percent}
+       $$
+
+       In words: hash the id, turn the hash into a number from 0 to 99, and compare it with the percentage. The side depends only on the id, not on its position or on the other rows. So when you add new data next month, no old example moves from test into train, and copies of the same id always land together. Change the salt to get a fresh, independent split. Use `hashlib.sha256(...).hexdigest()`. Do not use Python's built-in `hash()`: for strings it changes between runs of Python.
+
+    4. `near_duplicates(train_emb, test_emb, threshold)` → int array, one entry per test row: the index of the train row with the highest cosine similarity if that similarity is at least `threshold`, else −1 (ties go to the lowest index). Then `dedup_rate(...)`: the share of test rows that have a near-duplicate (0.0 for an empty test set). Web images, re-uploads and slightly edited texts often appear in both train and test. The model then scores well by memory.
+       - Vectorise it: divide each row by its length, then one matrix product gives all cosine similarities.
+       - A zero vector has no direction. Give it similarity 0 with everything instead of dividing by zero.
+
+    5. `cv_score_with_selection(X, y, k_features, folds, select_inside=True)` → float, the mean of the fold accuracies. This is the "wrong way to do cross-validation" from *The Elements of Statistical Learning* (§7.10.2). For each fold `f` (in `np.unique(folds)` order), train rows are `folds != f` and test rows are `folds == f`:
+       - score every feature by the absolute Pearson correlation with `y`, computed on the **training rows only** (`select_inside=True`) or on **all rows** (`select_inside=False`, the classic mistake). A constant feature scores 0;
+       - keep the `k_features` best columns, fit the given `nearest_centroid_fit_predict` on the training rows and measure accuracy on the test rows.
+
+       Correlation of feature $j$ with the labels:
+
+       $$
+       r_j = \frac{\sum_i (x_{ij} - \bar x_j)(y_i - \bar y)}{\sqrt{\sum_i (x_{ij} - \bar x_j)^2 \cdot \sum_i (y_i - \bar y)^2}}
+       $$
+
+       In words: center each column and the labels, take their dot product, divide by both lengths. With centered `X` this is one matrix product for all features. On pure noise (60 rows, 2,000 random features, k = 20) the wrong version scores far above chance, because the test rows helped choose the features. The right version stays near 0.5. Every step that learns from data (feature selection, scaling, target encoding, tuning) belongs inside the fold.
+
+    **Stretch (Senior):** random 5-fold CV gives AUC 0.93; folds grouped by user give 0.81; the A/B test later shows 0.80. Explain the gap. Which number goes in the report, and how would you tune hyperparameters without leaking the test folds?
+  ru: |
+    Оценка на валидации полезна, только если разбиение похоже на работу в проде. Задайте два вопроса. **Что будет новым в проде?** Новые пользователи, новые пациенты, новые дни. Это ваша *единица обобщения* (unit of generalisation): каждая единица целиком идёт либо в train, либо в test, но не в оба. **Когда модель будет работать?** Если она всегда предсказывает будущее, тестируйте на строках, которые идут после строк train. Нарушите любое правило — оценка вырастет, а реальное качество нет.
+
+    Напишите инструменты разбиения и одну демонстрацию утечки **только на numpy** (без scikit-learn). Входы могут быть списками Python или массивами numpy. **Не изменяйте их.**
+
+    1. `group_kfold(groups, k)` → массив int, номер фолда (0…k−1) для каждой строки. Строки одного пользователя (пациента, видео) похожи. Если они попадут в обе части, модель проверят на людях, которых она уже видела. Каждая группа целиком идёт в один фолд, а фолды балансируются по числу строк жадным правилом:
+       - отсортируйте группы по размеру, от большей к меньшей; группы одного размера идут в порядке `np.unique` (отсортированные id);
+       - кладите каждую группу в фолд, где пока меньше всего строк; при равенстве берите фолд с меньшим номером.
+
+       Пример: размеры 4, 3, 2, 1 и k = 2 → фолды 0, 1, 1, 0, в каждом фолде по 5 строк. Бросьте `ValueError`, если `k` больше числа групп. Подсказки: `np.unique(..., return_inverse=True, return_counts=True)`, `np.argsort(-sizes, kind="stable")`, `np.argmin`. `GroupKFold` из scikit-learn (без перемешивания) использует ту же жадную идею.
+
+    2. `time_series_splits(n, n_splits, test_size, gap=0)` → список пар `(train_idx, test_idx)` из массивов int. Строки 0…n−1 идут по времени. Это *скользящая проверка вперёд* (forward chaining): test — последние `n_splits` блоков по `test_size` строк, от старых к новым. Train для каждого блока — все строки до него, кроме `gap` строк прямо перед ним. Зазор (gap) нужен, когда признаки или метки смотрят через время. Скользящее среднее за 7 дней или метка «ушёл в течение 30 дней» у строки прямо перед test уже содержат информацию из периода test.
+
+       Пример: n = 10, 3 разбиения, test_size = 2, gap = 1. Первый блок test начинается с 10 − 3·2 = 4. Разбиения: train [0, 1, 2], test [4, 5]; train [0…4], test [6, 7]; train [0…6], test [8, 9]. Строка 3 выпадает из первого train из-за зазора. Бросьте `ValueError`, если первый train пустой. Результат совпадает с `TimeSeriesSplit(n_splits, test_size=..., gap=...)` из scikit-learn.
+
+    3. `stable_split(ids, test_percent, salt="")` → булева маска, True = test. Id идёт в test, если
+
+       $$
+       \text{int}(\text{sha256}(\text{salt} + \text{str}(id)),\ 16) \bmod 100 < \text{test\_percent}
+       $$
+
+       Словами: возьмите хеш id, превратите его в число от 0 до 99 и сравните с процентом. Сторона зависит только от id, а не от позиции и не от других строк. Поэтому, когда через месяц вы добавите новые данные, ни один старый пример не переедет из test в train, а копии одного id всегда окажутся вместе. Смените соль (salt), чтобы получить новое независимое разбиение. Используйте `hashlib.sha256(...).hexdigest()`. Не берите встроенный `hash()` Python: для строк он меняется между запусками Python.
+
+    4. `near_duplicates(train_emb, test_emb, threshold)` → массив int, по одному числу на строку test: индекс строки train с наибольшим косинусным сходством, если оно не меньше `threshold`, иначе −1 (при равенстве — меньший индекс). Затем `dedup_rate(...)`: доля строк test, у которых есть почти-дубликат (0.0 для пустого test). Картинки из интернета, повторные загрузки и слегка изменённые тексты часто есть и в train, и в test. Тогда модель получает высокую оценку за счёт памяти.
+       - Векторизуйте: разделите каждую строку на её длину, и одно матричное произведение даст все косинусные сходства.
+       - У нулевого вектора нет направления. Дайте ему сходство 0 со всеми, а не делите на ноль.
+
+    5. `cv_score_with_selection(X, y, k_features, folds, select_inside=True)` → float, среднее accuracy по фолдам. Это «неправильный способ делать кросс-валидацию» из *The Elements of Statistical Learning* (§7.10.2). Для каждого фолда `f` (в порядке `np.unique(folds)`) train — строки с `folds != f`, test — строки с `folds == f`:
+       - оцените каждый признак модулем корреляции Пирсона с `y`, посчитанной **только на строках train** (`select_inside=True`) или **на всех строках** (`select_inside=False`, классическая ошибка). Постоянный признак получает 0;
+       - оставьте `k_features` лучших столбцов, обучите данный `nearest_centroid_fit_predict` на строках train и посчитайте accuracy на строках test.
+
+       Корреляция признака $j$ с метками:
+
+       $$
+       r_j = \frac{\sum_i (x_{ij} - \bar x_j)(y_i - \bar y)}{\sqrt{\sum_i (x_{ij} - \bar x_j)^2 \cdot \sum_i (y_i - \bar y)^2}}
+       $$
+
+       Словами: вычтите среднее из каждого столбца и из меток, возьмите скалярное произведение и поделите на обе длины. С центрированной `X` это одно матричное произведение для всех признаков. На чистом шуме (60 строк, 2000 случайных признаков, k = 20) неправильная версия даёт оценку намного выше случайной: строки test помогли выбрать признаки. Правильная остаётся около 0.5. Каждый шаг, который учится на данных (отбор признаков, масштабирование, target encoding, подбор гиперпараметров), должен быть внутри фолда.
+
+    **Со звёздочкой (Senior):** случайная 5-fold CV даёт AUC 0.93; фолды по пользователям дают 0.81; A/B-тест потом показывает 0.80. Объясните разницу. Какое число писать в отчёт и как подбирать гиперпараметры, не подглядывая в test-фолды?
+
+test.test_group_kfold_example: { en: "group_kfold: hand examples (biggest group first, into the smallest fold; ties go to the lowest fold)", ru: "group_kfold: ручные примеры (сначала самая большая группа, в самый маленький фолд; при равенстве — меньший номер)" }
+test.test_group_kfold_groups_intact: { en: "group_kfold: no group is split across folds, every row gets a fold in 0..k−1, all k folds are used", ru: "group_kfold: ни одна группа не разрезана между фолдами, у каждой строки фолд 0..k−1, все k фолдов заняты" }
+test.test_group_kfold_balance: { en: "group_kfold: fold sizes differ by at most the largest group; deterministic; ValueError if k > number of groups", ru: "group_kfold: размеры фолдов отличаются не больше чем на самую большую группу; детерминированно; ValueError, если k больше числа групп" }
+test.test_ts_example: { en: "time_series_splits: n = 10, 3 splits, test_size = 2, gap = 1 → train [0..2] test [4, 5]; [0..4] [6, 7]; [0..6] [8, 9]", ru: "time_series_splits: n = 10, 3 разбиения, test_size = 2, gap = 1 → train [0..2] test [4, 5]; [0..4] [6, 7]; [0..6] [8, 9]" }
+test.test_ts_properties: { en: "time_series_splits: train ends gap rows before the test block, test blocks are consecutive and end at n, train grows", ru: "time_series_splits: train кончается за gap строк до блока test, блоки test идут подряд и кончаются на n, train растёт" }
+test.test_ts_errors: { en: "time_series_splits: ValueError when the first train set would be empty (n = 6, 3 × 2); works with one train row (n = 7)", ru: "time_series_splits: ValueError, когда первый train пустой (n = 6, 3 × 2); работает с одной строкой train (n = 7)" }
+test.test_stable_rule: { en: "stable_split: exactly int(sha256(salt + str(id)), 16) % 100 < test_percent, for int and str ids; returns a bool array", ru: "stable_split: ровно int(sha256(salt + str(id)), 16) % 100 < test_percent, для id типа int и str; возвращает булев массив" }
+test.test_stable_stability: { en: "stable_split: an id keeps its side when the list is shuffled or extended; duplicates of an id always agree", ru: "stable_split: id остаётся на своей стороне, если список перемешать или дополнить; копии одного id всегда вместе" }
+test.test_stable_share_salt: { en: "stable_split: about test_percent of 10,000 ids land in test; a different salt gives a different assignment", ru: "stable_split: в test попадает около test_percent из 10 000 id; другая соль даёт другое разбиение" }
+test.test_neardup_exact: { en: "near_duplicates: exact and rescaled copies are found with the right index; ties go to the lowest index; similarity = threshold counts", ru: "near_duplicates: точные и масштабированные копии найдены с верным индексом; при равенстве — меньший индекс; сходство, равное порогу, считается" }
+test.test_neardup_perturbed: { en: "near_duplicates: slightly perturbed copies are found at 0.99, unrelated random vectors are not (any norm)", ru: "near_duplicates: слегка изменённые копии найдены при пороге 0.99, несвязанные случайные векторы — нет (при любой длине)" }
+test.test_neardup_zero: { en: "near_duplicates: zero vectors give −1 and never match; no NaN, no division warnings", ru: "near_duplicates: нулевые векторы дают −1 и ни с чем не совпадают; без NaN и без предупреждений о делении" }
+test.test_neardup_bruteforce: { en: "near_duplicates and dedup_rate match a brute-force loop over all pairs", ru: "near_duplicates и dedup_rate совпадают с перебором всех пар" }
+test.test_cv_noise_leak: { en: "cv_score_with_selection: on pure noise (60 rows, 2,000 features, k = 20) selecting on ALL rows scores far above chance (> 0.8)", ru: "cv_score_with_selection: на чистом шуме (60 строк, 2000 признаков, k = 20) отбор на ВСЕХ строках даёт оценку намного выше случайной (> 0.8)" }
+test.test_cv_noise_honest: { en: "cv_score_with_selection: on the same noise, selecting inside each fold stays near chance (0.3–0.65)", ru: "cv_score_with_selection: на том же шуме отбор внутри каждого фолда остаётся около случайного уровня (0.3–0.65)" }
+test.test_cv_signal: { en: "cv_score_with_selection: with 10 real features (shift 1.5) both versions score above 0.85", ru: "cv_score_with_selection: с 10 настоящими признаками (сдвиг 1.5) обе версии дают больше 0.85" }
+test.test_cv_reference: { en: "cv_score_with_selection matches a reference (|Pearson r| on the right rows, top k, nearest centroid, mean over folds)", ru: "cv_score_with_selection совпадает с эталоном (|r Пирсона| на нужных строках, top k, ближайший центроид, среднее по фолдам)" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет входы" }
