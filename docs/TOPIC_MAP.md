@@ -59,7 +59,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | LoRA | Low-rank adapters, QLoRA, rank choice | Mid | Published |
 | Prompting and structured output | In-context learning, few-shot, JSON/grammar-constrained output, prompt versioning | Mid | New idea |
 | Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Published |
-| RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Taken (Mac, `rag`, writing since 2026-12-31) |
+| RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Published |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Published |
@@ -67,7 +67,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |
 | Reasoning models | Chain of thought, RL with verifiable rewards, test-time compute, distilling reasoning | Senior | Taken (Linux, `reasoning-models`, 2026-12-31) |
-| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, 2026-12-31) |
+| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, `distillation`, writing since 2026-12-31) |
 | Model merging and continual learning | Weight averaging, task arithmetic, catastrophic forgetting, continued pretraining on new domains | Senior | New idea |
 | Quantization | Number formats, GPTQ/AWQ, fp8, what breaks | Senior | Published |
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
