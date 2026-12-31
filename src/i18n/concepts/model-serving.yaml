@@ -116,7 +116,7 @@ latency.body:
 
     </div>
 
-    The budget gives each team its limit and shows where to look first when the target is missed. Percentiles do not add exactly: the slow cases of different steps rarely happen in the same request, so the p99 of the sum is usually below the sum of the p99s. Adding per-step p99s therefore gives a cautious plan. Calls made one after another add their latencies. Calls made in parallel take the time of the slowest one, which is the subject of the Senior block below.
+    The budget gives each team its limit and shows where to look first when the target is missed. Percentiles do not add exactly: the slow cases of different steps rarely happen in the same request, so the p99 of the sum is usually below the sum of the p99s. This is a rule of thumb, not a guarantee: if each step has its own rare slow case just under 1% of requests, the sum can be slower. Adding per-step p99s therefore usually gives a cautious plan. Calls made one after another add their latencies. Calls made in parallel take the time of the slowest one, which is the subject of the Senior block below.
 
     **Inside the model step**, latency = queue wait + batch wait + compute. The next two sections explain the first two terms.
   ru: |
@@ -144,7 +144,7 @@ latency.body:
 
     </div>
 
-    Бюджет даёт каждой команде её лимит и показывает, куда смотреть первым делом, если цель не выполнена. Перцентили не складываются точно: медленные случаи разных шагов редко совпадают в одном запросе, поэтому p99 суммы обычно меньше суммы p99. Значит, сложение p99 по шагам даёт осторожный план. Вызовы один за другим складывают свои задержки. Параллельные вызовы занимают время самого медленного из них — об этом блок Senior ниже.
+    Бюджет даёт каждой команде её лимит и показывает, куда смотреть первым делом, если цель не выполнена. Перцентили не складываются точно: медленные случаи разных шагов редко совпадают в одном запросе, поэтому p99 суммы обычно меньше суммы p99. Это эмпирическое правило, а не гарантия: если у каждого шага свой редкий медленный случай чуть реже 1% запросов, сумма может оказаться медленнее. Значит, сложение p99 по шагам обычно даёт осторожный план. Вызовы один за другим складывают свои задержки. Параллельные вызовы занимают время самого медленного из них — об этом блок Senior ниже.
 
     **Внутри шага модели** задержка = ожидание в очереди + ожидание набора batch + вычисление. Следующие два раздела объясняют первые два слагаемых.
 
@@ -172,7 +172,7 @@ tail.body:
     - **Good-enough answers.** For search-like tasks, answer when an acceptable share of shards has replied instead of waiting for the last one.
     - **Canary requests** (not the deployment canary). Before fanning a request out to thousands of servers, send it to one or two first. Only if they answer in time does it go to the rest, so a request that hits an untested code path cannot crash or stall all servers at once.
 
-    The paper also separates request classes and keeps background work, such as maintenance jobs, away from serving traffic.
+    The paper also serves interactive requests before background ones, and limits background work such as log compaction or garbage collection: throttle it, split it into small pieces, run it when load is low.
 
     **For ML, a caution:** a hedge duplicates the work. That is cheap for a key-value read and expensive for a large model on a GPU. Hedge only idempotent calls (safe to repeat), and count the copies in your capacity plan.
   ru: |
@@ -197,7 +197,7 @@ tail.body:
     - **«Достаточно хорошие» ответы (good-enough).** Для задач вроде поиска отвечайте, когда ответила приемлемая доля шардов, а не ждите последний.
     - **Canary requests** (не путать с canary-выкаткой). Прежде чем разослать запрос тысячам серверов, отправьте его одному-двум. Только если они ответили вовремя, запрос идёт остальным. Так запрос, который попал в непроверенную ветку кода, не уронит и не подвесит все серверы сразу.
 
-    Ещё статья разделяет классы запросов и держит фоновую работу, например обслуживающие задачи, подальше от боевого трафика.
+    Ещё статья обслуживает интерактивные запросы раньше фоновых и ограничивает фоновую работу, например уплотнение логов или сборку мусора: её притормаживают, режут на маленькие куски и запускают, когда нагрузка низкая.
 
     **Предупреждение для ML:** страховочный запрос удваивает работу. Для чтения из key-value хранилища это дёшево, для большой модели на GPU — дорого. Страхуйте только идемпотентные вызовы (их безопасно повторить) и учитывайте копии в плане мощностей.
 
@@ -239,7 +239,7 @@ queue.body:
 
     **Why production keeps headroom.** The curve is flat at low load and turns up like a hockey stick near 100%. Near that bend, a small traffic spike or one slow replica pushes the system up the steep part. So many teams target well below 100% utilisation. Set the target from your own measured latency-vs-load curve, not from a rule of thumb. Headroom also covers losing a replica or a zone, and the minutes autoscaling needs to react.
 
-    Real servers are not M/M/1: service times vary less than exponential ones, and batching changes the picture. The numbers change, but the shape stays: flat, then a wall. Measure your curve with a load test.
+    Real servers are not M/M/1: service times can vary less than exponential ones (a fixed-size input) or more (a mix of tiny and huge inputs), and batching changes the picture. The numbers change, but the shape stays: flat, then a wall. Measure your curve with a load test.
   ru: |
     Любой сервер — это очередь. Запросы приходят, ждут своей очереди и обслуживаются. Два результата объясняют большую часть вопросов о мощностях.
 
@@ -275,7 +275,7 @@ queue.body:
 
     **Зачем в проде держат запас (headroom).** Кривая плоская при малой нагрузке и загибается вверх, как клюшка, около 100%. Рядом с изгибом небольшой всплеск трафика или одна медленная реплика выталкивают систему на крутой участок. Поэтому многие команды держат загрузку заметно ниже 100%. Цель берите из своей измеренной кривой «задержка от нагрузки», а не из эмпирического правила. Запас ещё покрывает потерю реплики или зоны и те минуты, которые нужны autoscaling, чтобы среагировать.
 
-    Настоящие серверы — не M/M/1: время обслуживания меняется меньше, чем экспоненциальное, а batching меняет картину. Цифры будут другими, но форма та же: плоско, а потом стена. Измерьте свою кривую нагрузочным тестом.
+    Настоящие серверы — не M/M/1: время обслуживания может меняться меньше, чем экспоненциальное (вход фиксированного размера), или больше (смесь крошечных и огромных входов), а batching меняет картину. Цифры будут другими, но форма та же: плоско, а потом стена. Измерьте свою кривую нагрузочным тестом.
 
 queuedeep.teaser: { en: "Many servers: the Erlang C formula, why one shared queue beats one queue per replica, and how variable request sizes hurt (Kingman's approximation).", ru: "Много серверов: формула Erlang C, почему одна общая очередь лучше очереди на каждую реплику и как вредит разный размер запросов (приближение Кингмана)." }
 queuedeep.body:
@@ -293,9 +293,9 @@ queuedeep.body:
     - **12 separate queues**, requests assigned at random, 16.7 requests per second each. Each is an M/M/1: $W = 1/(20 - 16.7) = 0.3$ s, so 300 ms on average.
     - **One shared queue** (M/M/12): about 61 ms on average.
 
-    Same hardware, same load, five times lower mean latency. With a shared queue, no replica sits idle while another one has a line. This is why load balancers that send each request to the least busy replica (fewest outstanding requests) beat blind assignment (random or round-robin) for slow and variable requests. A cheap version: pick two replicas at random and send to the less busy one.
+    Same hardware, same load, five times lower mean latency. With a shared queue, no replica sits idle while another one has a line. This is why load balancers that send each request to the least busy replica (fewest outstanding requests) beat blind assignment (random or round-robin) for slow and variable requests. A cheap version: pick two replicas at random and send to the less busy one (the "power of two choices", Mitzenmacher). It works far better than a purely random pick.
 
-    **Variable service times hurt.** Kingman's approximation for one server with general arrivals and service times:
+    **Variable service times hurt.** Kingman's approximation (Kingman, 1961) for one server with general arrivals and service times. It is most accurate near full load:
 
     $$
     W_q \approx \frac{\rho}{1-\rho}\cdot\frac{c_a^2 + c_s^2}{2}\cdot S
@@ -318,9 +318,9 @@ queuedeep.body:
     - **12 отдельных очередей**, запросы раздаются случайно, по 16,7 запроса в секунду на каждую. Каждая — это M/M/1: $W = 1/(20 - 16.7) = 0.3$ с, то есть в среднем 300 мс.
     - **Одна общая очередь** (M/M/12): в среднем около 61 мс.
 
-    То же железо, та же нагрузка, средняя задержка в пять раз ниже. С общей очередью ни одна реплика не простаивает, пока у другой есть очередь. Поэтому балансировщики, которые отправляют запрос наименее занятой реплике (с наименьшим числом незавершённых запросов), выигрывают у слепой раздачи (случайной или по кругу, round-robin) для медленных и неровных запросов. Дешёвый вариант: выбрать две реплики наугад и отправить менее занятой.
+    То же железо, та же нагрузка, средняя задержка в пять раз ниже. С общей очередью ни одна реплика не простаивает, пока у другой есть очередь. Поэтому балансировщики, которые отправляют запрос наименее занятой реплике (с наименьшим числом незавершённых запросов), выигрывают у слепой раздачи (случайной или по кругу, round-robin) для медленных и неровных запросов. Дешёвый вариант: выбрать две реплики наугад и отправить менее занятой («power of two choices», Mitzenmacher). Это работает намного лучше чисто случайного выбора.
 
-    **Разное время обслуживания вредит.** Приближение Кингмана (Kingman) для одного сервера с произвольными приходами и обслуживанием:
+    **Разное время обслуживания вредит.** Приближение Кингмана (Kingman, 1961) для одного сервера с произвольными приходами и обслуживанием. Точнее всего оно около полной загрузки:
 
     $$
     W_q \approx \frac{\rho}{1-\rho}\cdot\frac{c_a^2 + c_s^2}{2}\cdot S
@@ -415,6 +415,8 @@ code.body:
 
     import numpy as np
     from fastapi import FastAPI, HTTPException
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
     from pydantic import BaseModel, Field
 
     N_FEATURES = 4
@@ -489,6 +491,12 @@ code.body:
         task.cancel()
 
     app = FastAPI(lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_input(request, exc):
+        # FastAPI's default 422 echoes the input back, and NaN cannot be written as JSON: that would be a 500
+        errors = [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.post("/v1/predict", response_model=PredictResponse)
     async def predict(req: PredictRequest) -> PredictResponse:
@@ -505,7 +513,7 @@ code.body:
 
     What each part is for:
 
-    - **Validation first.** A wrong length, NaN or infinity never reaches the model; FastAPI answers 422. Many production incidents are bad inputs, not bad models.
+    - **Validation first.** A wrong length, NaN or infinity never reaches the model; FastAPI answers 422. The small `bad_input` handler is needed for NaN: FastAPI's default 422 response repeats the bad value, NaN cannot be written as JSON, and the client would get a 500 instead. Many production incidents are bad inputs, not bad models.
     - **Micro-batching.** The first request opens a batch. The loop collects more for up to `MAX_WAIT_S`, at most `MAX_BATCH`, and one forward pass serves them all.
     - **Deadline.** `wait_for` gives up after `DEADLINE_S`, and the caller gets the fallback instead of hanging. A timeout does not stop work already running on the GPU. But the batcher skips callers that have already given up, which saves compute exactly when the server is overloaded.
     - **Load shedding.** The queue is bounded. When it is full, the service answers 503 at once with `Retry-After`. A fast "no" beats a slow timeout, and it keeps latency low for the requests you accept.
@@ -522,6 +530,8 @@ code.body:
 
     import numpy as np
     from fastapi import FastAPI, HTTPException
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
     from pydantic import BaseModel, Field
 
     N_FEATURES = 4
@@ -597,6 +607,12 @@ code.body:
 
     app = FastAPI(lifespan=lifespan)
 
+    @app.exception_handler(RequestValidationError)
+    async def bad_input(request, exc):
+        # FastAPI's default 422 echoes the input back, and NaN cannot be written as JSON: that would be a 500
+        errors = [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": errors})
+
     @app.post("/v1/predict", response_model=PredictResponse)
     async def predict(req: PredictRequest) -> PredictResponse:
         # bad input never gets here: FastAPI answers 422 when validation fails
@@ -612,7 +628,7 @@ code.body:
 
     Зачем нужна каждая часть:
 
-    - **Сначала проверка входа.** Неправильная длина, NaN или бесконечность не доходят до модели; FastAPI отвечает 422. Многие инциденты в проде — это плохие входные данные, а не плохие модели.
+    - **Сначала проверка входа.** Неправильная длина, NaN или бесконечность не доходят до модели; FastAPI отвечает 422. Маленький обработчик `bad_input` нужен из-за NaN: стандартный ответ 422 в FastAPI повторяет плохое значение, NaN нельзя записать в JSON, и клиент получил бы 500. Многие инциденты в проде — это плохие входные данные, а не плохие модели.
     - **Micro-batching.** Первый запрос открывает batch. Цикл добирает ещё запросы в течение `MAX_WAIT_S`, но не больше `MAX_BATCH`, и один прямой проход обслуживает всех.
     - **Дедлайн.** `wait_for` сдаётся через `DEADLINE_S`, и вызывающий получает запасной ответ, а не зависает. Таймаут не останавливает работу, которая уже идёт на GPU. Но batcher пропускает тех, кто уже перестал ждать, и это экономит вычисления как раз тогда, когда сервер перегружен.
     - **Сброс нагрузки (load shedding).** Очередь ограничена. Когда она полна, сервис сразу отвечает 503 с `Retry-After`. Быстрое «нет» лучше медленного таймаута, и задержка принятых запросов остаётся низкой.
@@ -648,7 +664,7 @@ packaging.body:
     | BentoML | Python-first packaging: wrap the model and its pre- and post-processing in a service, build a container; adaptive batching |
     | Ray Serve | serving on Ray: Python apps that combine several models and business logic, with each part scaled on its own |
     | ONNX Runtime, OpenVINO | inference runtimes (libraries, not servers) that you embed in your own service |
-    | vLLM, SGLang | LLM engines with continuous batching and paged KV memory; Hugging Face's TGI is now in maintenance mode. See [choosing an engine](../../llm/inference-optimization/#choose) |
+    | vLLM, SGLang | LLM engines with continuous batching and paged KV memory; Hugging Face's TGI went into maintenance mode, and as of late 2026 its GitHub repository is archived. See [choosing an engine](../../llm/inference-optimization/#choose) |
     | managed endpoints | cloud services (for example SageMaker, Vertex AI or Azure ML endpoints) that run your container with autoscaling |
 
     </div>
@@ -680,7 +696,7 @@ packaging.body:
     | BentoML | упаковка с упором на Python: модель с пред- и постобработкой оборачивается в сервис и собирается в контейнер; адаптивный batching |
     | Ray Serve | сервинг на Ray: приложения на Python, которые объединяют несколько моделей и бизнес-логику и масштабируют каждую часть отдельно |
     | ONNX Runtime, OpenVINO | рантаймы для инференса (библиотеки, а не серверы), которые встраивают в свой сервис |
-    | vLLM, SGLang | движки для LLM с непрерывным batching и страничной памятью под KV; TGI от Hugging Face теперь в режиме поддержки (maintenance mode). См. [выбор движка](../../llm/inference-optimization/#choose) |
+    | vLLM, SGLang | движки для LLM с непрерывным batching и страничной памятью под KV; TGI от Hugging Face перешёл в режим поддержки (maintenance mode), а на конец 2026 года его репозиторий на GitHub в архиве. См. [выбор движка](../../llm/inference-optimization/#choose) |
     | управляемые endpoint (managed endpoints) | облачные сервисы (например, endpoint в SageMaker, Vertex AI или Azure ML), которые запускают ваш контейнер с autoscaling |
 
     </div>
@@ -702,7 +718,7 @@ scaling.body:
     - **requests per second per replica**, compared with the safe rate you measured in a load test;
     - GPU utilisation as reported by `nvidia-smi` is a weak signal: it says that some kernel was running, not how much of the GPU it used.
 
-    HPA can scale on such custom metrics, for example from Prometheus through an adapter. KServe in its serverless mode uses Knative, which scales on concurrency or requests per second and can scale to zero when there is no traffic.
+    HPA can scale on such custom metrics, for example from Prometheus through an adapter. KServe in its Knative (serverless) mode uses Knative, which scales on concurrency or requests per second and can scale to zero when there is no traffic.
 
     **Cold starts.** A new GPU replica is not ready in seconds. It needs:
 
@@ -774,7 +790,7 @@ scaling.body:
     - **запросы в секунду на реплику** в сравнении с безопасной частотой, измеренной в нагрузочном тесте;
     - загрузка GPU, которую показывает `nvidia-smi`, — слабый сигнал: она говорит, что какое-то ядро работало, а не какую долю GPU оно занимало.
 
-    HPA умеет масштабироваться по таким своим метрикам, например из Prometheus через адаптер. KServe в serverless-режиме использует Knative, который масштабирует по concurrency или по запросам в секунду и умеет уменьшать число реплик до нуля, когда трафика нет (scale-to-zero).
+    HPA умеет масштабироваться по таким своим метрикам, например из Prometheus через адаптер. KServe в режиме Knative (serverless) использует Knative, который масштабирует по concurrency или по запросам в секунду и умеет уменьшать число реплик до нуля, когда трафика нет (scale-to-zero).
 
     **Холодный старт (cold start).** Новая реплика на GPU не готова за секунды. Ей нужны:
 
@@ -1023,7 +1039,7 @@ skew.body:
   en: |
     The model is fine, the deployment is fine, and the predictions are still worse than offline, because the inputs differ. Nothing crashes; the metrics just drift down.
 
-    **Training-serving skew** is a difference between performance during training and performance during serving. Google's "Rules of Machine Learning" (Martin Zinkevich) names three causes: different handling of data in the training and serving pipelines, a change in the data between training and serving, and a feedback loop between the model and the system around it.
+    **Training-serving skew** is a difference between performance during training and performance during serving. Google's "Rules of Machine Learning" (Martin Zinkevich) names three causes: different handling of data in the training and serving pipelines, a change in the data between training and serving, and a feedback loop between your model and your algorithm.
 
     **Examples:**
 
@@ -1037,7 +1053,7 @@ skew.body:
     **Fixes:**
 
     - **One feature definition, used in both places.** The same code, or the same declarative definition, for training and for serving. The Rules of ML put it as "Re-use code between your training pipeline and your serving pipeline whenever possible" (rule #32).
-    - **A feature store.** It keeps feature definitions and serves them two ways: an *offline store* (a warehouse or files with full history, for building training sets) and an *online store* (a low-latency key-value store with the latest values, for serving). Feast is a common open-source example. When it builds training data, it uses **point-in-time correct joins**: each training row gets each feature's value as it was at prediction time, not its latest value. This is the same rule as on the [data splits and leakage](../data-splits-leakage/#taxonomy) page.
+    - **A feature store.** It keeps feature definitions and serves them two ways: an *offline store* (a warehouse or files with full history, for building training sets) and an *online store* (a low-latency key-value store with the latest values, for serving). Feast is a common open-source example. When it builds training data, it uses **point-in-time correct joins**: each training row gets each feature's value as it was at prediction time, not its latest value. By default Feast compares only the feature's event time, so a value backfilled or corrected later can still slip in; Feast has an option to also filter by when the value was written. This is the same rule as on the [data splits and leakage](../data-splits-leakage/#taxonomy) page.
     - **Log features at serving time and train on the logs.** Store exactly what the model saw with each prediction, with the request id and model version, and join the labels later. This removes most skew by construction. Rule #29 of the Rules of ML: "The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time."
     - **Measure skew** (rule #37 is "Measure Training/Serving Skew"). Recompute the features offline for a sample of logged requests and compare them value by value with what was served. Compare offline and online feature distributions. A shadow deployment catches much of this before launch.
     - **Validate inputs** against the schema and the training ranges. Count missing values and defaults per feature.
@@ -1046,7 +1062,7 @@ skew.body:
   ru: |
     С моделью всё хорошо, с деплоем всё хорошо, а предсказания всё равно хуже, чем офлайн, потому что входы другие. Ничего не падает; метрики просто тихо ползут вниз.
 
-    **Training-serving skew (расхождение обучения и сервинга)** — разница между качеством при обучении и качеством при сервинге. «Rules of Machine Learning» от Google (автор Martin Zinkevich) называют три причины: разную обработку данных в конвейерах обучения и сервинга, изменение данных между обучением и сервингом и петлю обратной связи между моделью и системой вокруг неё.
+    **Training-serving skew (расхождение обучения и сервинга)** — разница между качеством при обучении и качеством при сервинге. «Rules of Machine Learning» от Google (автор Martin Zinkevich) называют три причины: разную обработку данных в конвейерах обучения и сервинга, изменение данных между обучением и сервингом и петлю обратной связи между моделью и алгоритмом (feedback loop between your model and your algorithm).
 
     **Примеры:**
 
@@ -1060,7 +1076,7 @@ skew.body:
     **Как исправлять:**
 
     - **Одно определение признака для обоих мест.** Один и тот же код или одно декларативное определение для обучения и для сервинга. В Rules of ML это сказано так: «Re-use code between your training pipeline and your serving pipeline whenever possible» (правило №32).
-    - **Feature store (хранилище признаков).** Он хранит определения признаков и отдаёт их двумя способами: *offline store* (хранилище данных или файлы с полной историей, чтобы собирать обучающие наборы) и *online store* (key-value хранилище с низкой задержкой и последними значениями, для сервинга). Частый пример с открытым кодом — Feast. Собирая обучающие данные, он делает **join на момент предсказания (point-in-time correct join)**: каждая обучающая строка получает значение каждого признака таким, каким оно было в момент предсказания, а не последним. Это то же правило, что на странице про [разбиение данных и утечки](../data-splits-leakage/#taxonomy).
+    - **Feature store (хранилище признаков).** Он хранит определения признаков и отдаёт их двумя способами: *offline store* (хранилище данных или файлы с полной историей, чтобы собирать обучающие наборы) и *online store* (key-value хранилище с низкой задержкой и последними значениями, для сервинга). Частый пример с открытым кодом — Feast. Собирая обучающие данные, он делает **join на момент предсказания (point-in-time correct join)**: каждая обучающая строка получает значение каждого признака таким, каким оно было в момент предсказания, а не последним. По умолчанию Feast сравнивает только время события признака, поэтому значение, которое позже досчитали или исправили, всё ещё может просочиться; у Feast есть опция фильтровать ещё и по времени записи значения. Это то же правило, что на странице про [разбиение данных и утечки](../data-splits-leakage/#taxonomy).
     - **Логируйте признаки при сервинге и учитесь на логах.** Сохраняйте ровно то, что видела модель при каждом предсказании, вместе с id запроса и версией модели, а метки присоединяйте потом. Так большая часть skew исчезает по самому устройству процесса. Правило №29 из Rules of ML: «The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time».
     - **Измеряйте skew** (правило №37 так и называется: «Measure Training/Serving Skew»). Для выборки залогированных запросов пересчитайте признаки офлайн и сравните значение за значением с тем, что отдавалось. Сравнивайте распределения признаков офлайн и онлайн. Shadow-деплой ловит многое из этого ещё до запуска.
     - **Проверяйте входы** по схеме и по диапазонам из обучения. Считайте пропуски и значения по умолчанию для каждого признака.
@@ -1263,7 +1279,7 @@ h.release: { en: "SLOs, release policy and incidents", ru: "SLO, политик�
 release.teaser: { en: "SLOs and error budgets for an ML service, who approves a model release, automated gates, incident response and blameless post-mortems.", ru: "SLO и бюджет ошибок для ML-сервиса, кто одобряет релиз модели, автоматические проверки, реакция на инциденты и разборы без поиска виноватых." }
 release.body:
   en: |
-    **SLOs for ML services.** An *SLO* (service level objective) is a target for a measured indicator over a time window. For example: "99.9% of requests answered successfully within 150 ms over 30 days". The *error budget* is what is left over: 0.1% of requests in 30 days may be slow or failed. In time, that is 30 × 24 × 60 = 43,200 minutes × 0.001 ≈ 43 minutes of full outage per month. While budget remains, teams ship. When it is spent, releases pause and the team works on reliability. This practice comes from Google's SRE book.
+    **SLOs for ML services.** An *SLO* (service level objective) is a target for a measured indicator over a time window. For example: "99.9% of requests answered successfully within 150 ms over 30 days". The *error budget* is what is left over: 0.1% of requests in 30 days may be slow or failed. In time, that is 30 × 24 × 60 = 43,200 minutes × 0.001 ≈ 43 minutes of full outage per month. While budget remains, teams ship. When it is spent, releases pause and the team works on reliability. This practice is described in Google's SRE book.
 
     For ML, add quality indicators where you can measure them: the fallback rate, the share of requests with all features present, the prediction distribution staying within bounds, and delayed quality metrics (for example, weekly precision at the decision threshold). Be careful: a quality SLO based on labels that arrive a month later cannot wake anyone at 3 a.m. Pair it with fast proxies.
 
@@ -1281,7 +1297,7 @@ release.body:
     - **Usual causes, in the order to check:** a recent change (model, code or config); a broken upstream feature or data pipeline; a traffic shift (a new client, a new country, a bot); capacity (a lost node, a quota).
     - **Blameless post-mortem:** timeline, impact, root causes, why detection was late, and action items with owners. For example: "add a schema check for feature X", "add a canary guardrail on the mean prediction".
   ru: |
-    **SLO для ML-сервисов.** *SLO* (service level objective, цель уровня сервиса) — целевое значение измеряемого показателя за окно времени. Например: «99,9% запросов получают успешный ответ быстрее 150 мс за 30 дней». *Бюджет ошибок (error budget)* — то, что остаётся: 0,1% запросов за 30 дней могут быть медленными или неудачными. Во времени это 30 × 24 × 60 = 43 200 минут × 0,001 ≈ 43 минуты полного простоя в месяц. Пока бюджет есть, команды выкатывают. Когда он потрачен, релизы ставят на паузу, и команда занимается надёжностью. Эта практика пришла из книги Google SRE.
+    **SLO для ML-сервисов.** *SLO* (service level objective, цель уровня сервиса) — целевое значение измеряемого показателя за окно времени. Например: «99,9% запросов получают успешный ответ быстрее 150 мс за 30 дней». *Бюджет ошибок (error budget)* — то, что остаётся: 0,1% запросов за 30 дней могут быть медленными или неудачными. Во времени это 30 × 24 × 60 = 43 200 минут × 0,001 ≈ 43 минуты полного простоя в месяц. Пока бюджет есть, команды выкатывают. Когда он потрачен, релизы ставят на паузу, и команда занимается надёжностью. Эта практика описана в книге Google SRE.
 
     Для ML добавьте показатели качества, где их можно измерить: долю запасных ответов, долю запросов со всеми признаками, распределение предсказаний в допустимых границах и отложенные метрики качества (например, precision при рабочем пороге раз в неделю). Осторожно: SLO качества на метках, которые приходят через месяц, никого не разбудит в 3 часа ночи. Ставьте рядом быстрые заменители.
 
