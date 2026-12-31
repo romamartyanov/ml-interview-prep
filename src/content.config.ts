@@ -74,10 +74,14 @@ export const VIZ = [
   "AnnExplorer",
   "AnnRecallLab",
   "VectorMemoryCalc",
+  "OverfitLab",
+  "DoubleDescent",
   "CnnBlockLab",
   "ResidualFlow",
   "TestTimeScaling",
   "RlvrSignal",
+  "RagPipelineLab",
+  "RagCostCalc",
 ] as const;
 
 export type Block =

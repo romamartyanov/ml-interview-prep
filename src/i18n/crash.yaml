@@ -1343,3 +1343,190 @@ vector-search.a:
       Фильтр проходит лишь около 1 из 100 результатов ANN, поэтому в top 100 примерно 1 совпадение; для k = 10 нужно около 1 000 кандидатов (если прошедшие документы разбросаны равномерно), больше, если рядом с запросом их меньше. Используйте pre-filtering (точный поиск по подмножеству), фильтр во время поиска или партиции по клиентам.
     - |-
       ANN recall сравнивает индекс с точным поиском на тех же эмбеддингах; это не релевантность. Если узкое место — модель эмбеддингов, чанки или префиксы, индекс получше вернёт те же неправильные чанки; пропущенные соседи могут быть почти так же близки. Измеряйте recall@k по золотым чанкам, MRR, nDCG.
+
+regularization.answer:
+  en: |
+    **Overfitting:** training loss keeps falling, validation loss turns up; the gap is the problem. Measure both in eval mode (no dropout, no augmentation). If both are high, it is underfitting: remove regularisation.
+
+    **Weight decay / L2:** for SGD, $w \leftarrow (1 - \eta\lambda)w - \eta g$, so L2 = weight decay. In Adam the L2 gradient is divided by $\sqrt{\hat v}$; **AdamW** decays the weights directly. `Adam(weight_decay=…)` is L2. Decay matrices only, not biases or norm gains. With normalisation after a layer, decay mainly raises the effective LR ($\approx \eta/\lVert w\rVert^2$).
+
+    **Dropout:** zero each unit with probability $p$ (PyTorch: drop probability), scale kept units by $1/(1-p)$, so $\mathbb{E}$ is unchanged and `model.eval()` turns it off. Ensemble of $2^n$ thinned nets / multiplicative noise. Many LLM pretraining runs use none (PaLM, one epoch); fine-tuning adds it back. Before BatchNorm it causes variance shift. **DropPath** skips whole residual blocks (ViT, ConvNeXt).
+
+    **Label smoothing:** target $(1-\varepsilon)$ one-hot $+\ \varepsilon/K$ everywhere; logits stay finite. **Mixup:** blend inputs and labels, $\lambda \sim \text{Beta}(\alpha, \alpha)$. **CutMix:** paste a box, mix labels by area. **Augmentation:** must not change the label. **Early stopping:** best validation checkpoint after `patience` evaluations without improvement; ≈ L2 (stay near $w_0$).
+
+    **Double descent:** test error peaks near the interpolation threshold, then falls; optimally tuned ℓ2 can remove the peak. **Strategy:** more and cleaner data first; tune LR and weight decay together; regularisation does not fix distribution shift.
+  ru: |
+    **Переобучение:** training loss продолжает падать, validation loss пошёл вверх; разрыв — это и есть проблема. Считайте оба в режиме eval (без dropout и аугментаций). Если оба высокие — это недообучение: убирайте регуляризацию.
+
+    **Weight decay / L2:** для SGD $w \leftarrow (1 - \eta\lambda)w - \eta g$, значит, L2 = weight decay. В Adam градиент L2 делится на $\sqrt{\hat v}$; **AdamW** уменьшает веса напрямую. `Adam(weight_decay=…)` — это L2. Decay только для матриц, не для bias и масштабов нормализаций. С нормализацией после слоя decay в основном повышает эффективный LR ($\approx \eta/\lVert w\rVert^2$).
+
+    **Dropout:** обнулить каждый нейрон с вероятностью $p$ (в PyTorch — вероятность выкинуть), оставшиеся умножить на $1/(1-p)$, ожидание не меняется, `model.eval()` выключает. Ансамбль из $2^n$ прореженных сетей / мультипликативный шум. Во многих претрейнах LLM его нет (PaLM, одна эпоха); fine-tuning возвращает. Перед BatchNorm вызывает variance shift. **DropPath** пропускает целые residual-блоки (ViT, ConvNeXt).
+
+    **Label smoothing:** цель $(1-\varepsilon)$ one-hot $+\ \varepsilon/K$ на все классы; логиты остаются конечными. **Mixup:** смешать входы и метки, $\lambda \sim \text{Beta}(\alpha, \alpha)$. **CutMix:** вставить прямоугольник, метки смешать по площади. **Аугментация:** не должна менять метку. **Ранняя остановка:** лучший checkpoint по validation после `patience` оценок без улучшения; ≈ L2 (остаться рядом с $w_0$).
+
+    **Double descent:** ошибка на тесте достигает пика около порога интерполяции, потом падает; оптимально настроенный ℓ2 может убрать пик. **Стратегия:** сначала больше чистых данных; LR и weight decay настраивать вместе; регуляризация не лечит сдвиг распределения.
+regularization.faster:
+  en: |
+    - **Cheapest first:** weight decay, dropout and label smoothing cost almost nothing per step; augmentation can be moved to GPU (torchvision v2, DALI) when the data loader becomes the bottleneck.
+    - **Mixup / CutMix:** done on the batch after loading (`v2.MixUp`, `v2.CutMix`), so no extra data reads.
+    - **Stochastic depth** saves compute in training when a block is skipped for the whole mini-batch, as in the paper: skipped blocks are not computed (the paper reports a 25% training speedup with the linear rule and $p_L = 0.5$). Per-sample DropPath, as in timm, still computes the block and only zeroes some samples, so it saves nothing.
+    - **Early stopping** saves the remaining epochs; evaluate on a fixed subset if the full validation set is slow, and keep only the best checkpoint plus the last.
+    - **Weight averaging:** EMA costs one extra copy of the weights and an update per step; SWA needs one extra pass to recompute BatchNorm statistics.
+    - **Tuning:** sweep LR × weight decay on a log grid with short runs, then confirm the top 2–3 at full length with 2–3 seeds.
+  ru: |
+    - **Сначала дешёвое:** weight decay, dropout и label smoothing почти ничего не стоят за шаг; аугментации можно перенести на GPU (torchvision v2, DALI), когда узким местом становится загрузчик данных.
+    - **Mixup / CutMix:** делаются над батчем после загрузки (`v2.MixUp`, `v2.CutMix`), лишних чтений данных нет.
+    - **Stochastic depth** экономит вычисления при обучении, если блок пропускается для всего mini-batch, как в статье: пропущенные блоки не считаются (статья сообщает об ускорении обучения на 25% при линейном правиле и $p_L = 0.5$). DropPath по примерам, как в timm, всё равно считает блок и лишь обнуляет часть примеров, поэтому ничего не экономит.
+    - **Ранняя остановка** экономит оставшиеся эпохи; если полный validation медленный, оценивайте на фиксированном подмножестве и храните только лучший и последний checkpoint.
+    - **Усреднение весов:** EMA стоит одной лишней копии весов и обновления на каждом шаге; SWA нужен один дополнительный проход для пересчёта статистик BatchNorm.
+    - **Настройка:** перебирайте LR × weight decay по логарифмической сетке короткими прогонами, потом проверьте 2–3 лучших на полной длине с 2–3 seed.
+regularization.numbers:
+  en: |
+    - **L2 = WD for SGD:** w = 2, g = 0.5, η = 0.1, λ = 0.01 → 1.948 both ways.
+    - **AdamW strength:** constant η = 3·10⁻⁴, λ = 0.1, 100k steps → an unused weight keeps $e^{-3} \approx 5\%$.
+    - **Dropout:** PyTorch `p = 0.2` → 20% zeros, kept units ×1.25; paper's hidden keep 0.5, input keep 0.8.
+    - **Label smoothing:** K = 5, ε = 0.1 → 0.92 / 0.02; minimum loss = entropy of the target (> 0).
+    - **Mixup α:** Beta(0.2, 0.2) puts about 2/3 of λ below 0.1 or above 0.9; α = 1 is uniform. **CutMix:** λ = 0.75 on 224² → 112² box.
+    - **Typical AdamW decay:** 0.01 (PyTorch default, BERT), 0.05 (DeiT, ConvNeXt), 0.1 (GPT-3, Llama 2, nanoGPT). Label smoothing 0.1; DeiT-B drop-path 0.1.
+    - **Stochastic depth:** linear survival from 1 to 0.5 over 54 blocks → about 40 blocks per step on average.
+  ru: |
+    - **L2 = WD для SGD:** w = 2, g = 0.5, η = 0.1, λ = 0.01 → 1.948 обоими способами.
+    - **Сила AdamW:** постоянный η = 3·10⁻⁴, λ = 0.1, 100k шагов → ненужный вес сохранит $e^{-3} \approx 5\%$.
+    - **Dropout:** в PyTorch `p = 0.2` → 20% нулей, оставшиеся ×1.25; в статье для скрытых сохраняют 0.5, для входов 0.8.
+    - **Label smoothing:** K = 5, ε = 0.1 → 0.92 / 0.02; минимальный loss = энтропия цели (> 0).
+    - **α у mixup:** при Beta(0.2, 0.2) около 2/3 значений λ меньше 0.1 или больше 0.9; α = 1 — равномерное. **CutMix:** λ = 0.75 на 224² → прямоугольник 112².
+    - **Типичный decay в AdamW:** 0.01 (по умолчанию в PyTorch, BERT), 0.05 (DeiT, ConvNeXt), 0.1 (GPT-3, Llama 2, nanoGPT). Label smoothing 0.1; drop-path у DeiT-B 0.1.
+    - **Stochastic depth:** линейная вероятность выживания от 1 до 0.5 на 54 блоках → в среднем около 40 блоков за шаг.
+regularization.q:
+  en:
+    - "How does dropout work in training and at inference?"
+    - "Are L2 regularisation and weight decay the same? What about Adam?"
+    - "Which parameters do you exclude from weight decay, and why?"
+    - "What do label smoothing, mixup and CutMix do to the targets?"
+    - "Why do many LLM pretraining runs use no dropout?"
+    - "What is double descent, and what does regularisation do to it?"
+  ru:
+    - "Как работает dropout при обучении и на инференсе?"
+    - "L2-регуляризация и weight decay — одно и то же? А в Adam?"
+    - "Какие параметры вы исключаете из weight decay и почему?"
+    - "Что label smoothing, mixup и CutMix делают с целями?"
+    - "Почему во многих претрейнах LLM нет dropout?"
+    - "Что такое double descent и что с ним делает регуляризация?"
+regularization.a:
+  en:
+    - |-
+      In training each unit is zeroed with probability $p$ (a new mask per example and step), and kept units are divided by $1 - p$ (inverted dropout), so the expected output is unchanged. At inference `model.eval()` switches it off and nothing else changes. PyTorch's `p` is the drop probability; the original paper's $p$ is the keep probability.
+    - |-
+      For SGD yes: $w - \eta(g + \lambda w) = (1-\eta\lambda)w - \eta g$. In Adam, the $\lambda w$ added to the gradient is divided by $\sqrt{\hat v}$, so weights with large gradients are barely decayed. AdamW applies the decay to the weights directly. `torch.optim.Adam(weight_decay=…)` is L2; `AdamW` is decoupled.
+    - |-
+      Biases and the gains and biases of LayerNorm / RMSNorm / BatchNorm (1-D tensors), often position embeddings and special tokens. Decaying them does not simplify the function and shrinks the output scale. nanoGPT decays tensors with 2+ dimensions; timm also excludes names ending in `.bias` and a model's `no_weight_decay()` list.
+    - |-
+      Label smoothing replaces one-hot with $(1-\varepsilon)$ on the true class plus $\varepsilon/K$ on all classes, so the loss cannot reach 0 and logits stay finite. Mixup blends two inputs and their one-hot labels with $\lambda \sim \text{Beta}(\alpha, \alpha)$. CutMix pastes a box from one image into another and mixes labels by the box's area share.
+    - |-
+      When each token is seen about once there is little to memorise; train and validation loss move together, and dropout only slows learning. PaLM trained without dropout for one epoch (0.1 for fine-tuning); nanoGPT sets 0.0 for pretraining. Deduplication, data quality and weight decay do the work instead. BERT, with about 40 epochs, used 0.1.
+    - |-
+      As model size grows, test error falls, peaks near the interpolation threshold (the model just fits all training points, needing huge weights), then falls again as the method picks smooth solutions among many perfect fits. Strongest with label noise; also epoch-wise and sample-wise. Optimally tuned ℓ2 regularisation can remove the peak.
+  ru:
+    - |-
+      При обучении каждый нейрон обнуляется с вероятностью $p$ (новая маска на каждый пример и шаг), а оставшиеся делятся на $1 - p$ (inverted dropout), поэтому ожидание выхода не меняется. На инференсе `model.eval()` его выключает, больше ничего не меняется. В PyTorch `p` — вероятность выкинуть; в исходной статье $p$ — вероятность сохранить.
+    - |-
+      Для SGD да: $w - \eta(g + \lambda w) = (1-\eta\lambda)w - \eta g$. В Adam добавка $\lambda w$ к градиенту делится на $\sqrt{\hat v}$, и веса с большими градиентами почти не затухают. AdamW применяет decay к весам напрямую. `torch.optim.Adam(weight_decay=…)` — это L2; `AdamW` — отделённый decay.
+    - |-
+      Bias, а также масштабы и bias у LayerNorm / RMSNorm / BatchNorm (1-D тензоры), часто позиционные embedding и специальные токены. Их decay не упрощает функцию и уменьшает масштаб выхода. nanoGPT применяет decay к тензорам с 2+ измерениями; timm ещё исключает имена на `.bias` и список `no_weight_decay()` модели.
+    - |-
+      Label smoothing заменяет one-hot на $(1-\varepsilon)$ на правильном классе плюс $\varepsilon/K$ на всех классах, поэтому loss не доходит до 0, а логиты остаются конечными. Mixup смешивает два входа и их one-hot метки с $\lambda \sim \text{Beta}(\alpha, \alpha)$. CutMix вставляет прямоугольник из одной картинки в другую и смешивает метки по доле площади.
+    - |-
+      Когда каждый токен виден примерно один раз, запоминать почти нечего; training и validation loss идут вместе, и dropout только замедляет обучение. PaLM обучали без dropout одну эпоху (0.1 для fine-tuning); в nanoGPT для претрейна 0.0. Работу делают дедупликация, качество данных и weight decay. BERT, обученный около 40 эпох, использовал 0.1.
+    - |-
+      С ростом модели ошибка на тесте падает, достигает пика около порога интерполяции (модель ровно проходит через все точки, и ей нужны огромные веса), потом снова падает, потому что метод выбирает гладкие решения среди многих идеальных. Сильнее всего при шуме в метках; бывает и по эпохам, и по числу примеров. Оптимально настроенная ℓ2-регуляризация может убрать пик.
+rag.answer:
+  en: |
+    **RAG finds the passages that answer a question and puts them into the prompt**, so the model answers from current, private, citable text instead of memory. It fixes the cutoff, missing private data and much of the hallucination, but only when retrieval works.
+
+    **Pipeline:** ingest and parse → **chunk** (a few hundred tokens, structure-aware, small overlap; titles in the chunk text) → embed + BM25 index → optional **query rewrite** (standalone question from the chat, multi-query, HyDE) → **hybrid retrieval** (dense for paraphrases, BM25 for exact codes and names, merged with RRF) → **cross-encoder rerank** of the top ~50–100 → prompt with chunk ids, "answer only from sources, cite, else say not found", long context first and the question last → answer with citations.
+
+    **Chunking trade-off:** too small cuts answers and loses context; too large blurs the vector and multiplies prompt tokens. With size $S$ and overlap $O$ an answer of $L$ tokens is always whole in some chunk only if $L \le O + 1$. **BM25:** Lucene IDF $\ln(1 + (N - n + 0.5)/(n + 0.5))$, $k_1$ = 1.2 saturates term frequency, $b$ = 0.75 normalises length. **Bi-encoder** (precomputed, fast) finds candidates; **cross-encoder** (pair together, accurate, one pass per candidate) orders the top.
+
+    **Senior/Lead:** debug by the gold chunk's rank (retrieval miss / ranking miss / generation), recall@k + MRR/nDCG on gold spans plus faithfulness; permissions filtered inside the search, never by the LLM; retrieved text is untrusted (indirect prompt injection); long context only for small static corpora; knowledge that changes → RAG, behaviour → fine-tuning; deletes reach every copy.
+  ru: |
+    **RAG находит фрагменты, которые отвечают на вопрос, и кладёт их в промпт**, чтобы модель отвечала по актуальному, приватному и проверяемому тексту, а не по памяти. Он закрывает срез знаний, отсутствие приватных данных и большую часть галлюцинаций — но только когда поиск работает.
+
+    **Конвейер:** загрузка и разбор → **чанки** (несколько сотен токенов, по структуре, небольшое перекрытие; заголовки в тексте чанка) → эмбеддинги + индекс BM25 → по желанию **переписать запрос** (самостоятельный вопрос из чата, multi-query, HyDE) → **гибридный поиск** (dense для перефразировок, BM25 для точных кодов и имён, слияние через RRF) → **реранкинг cross-encoder'ом** top ~50–100 → промпт с id чанков, «отвечай только по источникам, ссылайся, иначе скажи «не найдено»», длинный контекст первым, вопрос последним → ответ со ссылками.
+
+    **Компромисс чанков:** слишком маленькие режут ответы и теряют контекст; слишком большие размывают вектор и умножают токены промпта. При размере $S$ и перекрытии $O$ ответ из $L$ токенов всегда целиком в каком-то чанке, только если $L \le O + 1$. **BM25:** IDF из Lucene $\ln(1 + (N - n + 0.5)/(n + 0.5))$, $k_1$ = 1,2 насыщает частоту, $b$ = 0,75 нормирует длину. **Bi-encoder** (заранее посчитан, быстрый) находит кандидатов; **cross-encoder** (пара вместе, точный, проход на каждого кандидата) упорядочивает верх.
+
+    **Senior/Lead:** отладка по месту золотого чанка (промах поиска / промах ранжирования / генерация), recall@k + MRR/nDCG по золотым фрагментам плюс faithfulness; права фильтруются внутри поиска, никогда не через LLM; найденный текст недоверенный (непрямая prompt injection); длинный контекст — только для маленьких статичных корпусов; меняющиеся знания → RAG, поведение → fine-tuning; удаления доходят до каждой копии.
+rag.faster:
+  en: |
+    - **Smaller $k$ with a better reranker:** chunks are most of the input tokens; $k$ 8 → 5 cuts about 35% of input.
+    - **Smaller chunks or small-to-big:** search small chunks, send only the parent section that matters.
+    - **Cache answers** to repeated questions, keyed with the user's permissions.
+    - **Route** easy questions to a smaller model, chit-chat to no retrieval at all.
+    - **Prompt caching** for a long fixed prefix (instructions, few-shot, chat history); below the provider's minimum length (512–4,096 tokens in Anthropic's docs, December 2026) nothing is cached.
+    - **Parallelise** BM25 and dense retrieval; keep the rewrite step optional; cap agentic steps.
+  ru: |
+    - **Меньше $k$ при хорошем реранкере:** чанки — большая часть входных токенов; $k$ с 8 до 5 убирает около 35% входа.
+    - **Меньше чанки или small-to-big:** искать по маленьким чанкам, отдавать только нужный родительский раздел.
+    - **Кэш ответов** на повторяющиеся вопросы с ключом по правам пользователя.
+    - **Маршрутизация** простых вопросов в модель поменьше, болтовни — вообще без поиска.
+    - **Prompt caching** для длинного постоянного префикса (инструкции, few-shot, история чата); ниже минимальной длины у провайдера (512–4 096 токенов в документации Anthropic, декабрь 2026) ничего не кэшируется.
+    - **Параллельно** BM25 и dense-поиск; шаг переписывания — по желанию; ограничить число агентных шагов.
+rag.numbers:
+  en: |
+    - **Chunks:** 2,000 tokens, $S$ = 500, $O$ = 100 → 5 chunks, 2,400 tokens stored; corpus 2B tokens → 4M chunks (no overlap) or ≈ 5M (overlap 100); 4M × 1,024-dim fp32 ≈ 16 GB (5M ≈ 20.5 GB).
+    - **BM25** ($N$ = 1,000): IDF 5.99 for a term in 2 chunks, 1.20 in 300; tf part 1.0 / 1.57 / 1.96 for $f$ = 1 / 3 / 10.
+    - **Cross-encoder:** 50 candidates × 550 tokens = 27,500 tokens per question.
+    - **Prompt:** 250 + 8 × 500 + 50 = 4,300 input, + 300 output; at \$1 / \$5 per 1M → \$0.0058 per question, \$8,700 a month at 50,000/day; $k$ = 3 → \$4,950, $k$ = 10 → \$10,200.
+    - **Scale:** 1M questions/day → ≈ \$204,000 a month (LLM input 63%).
+    - **Long context:** 200K tokens per question = 46× the input of a 4,300-token RAG prompt.
+    - **Metrics:** MRR for ranks 1, 3, none = 0.444; nDCG@5 for [0, 1, 1, 0, 0] = 0.693.
+  ru: |
+    - **Чанки:** 2 000 токенов, $S$ = 500, $O$ = 100 → 5 чанков, хранится 2 400 токенов; корпус 2 млрд токенов → 4 млн чанков (без перекрытия) или ≈ 5 млн (перекрытие 100); 4 млн × 1 024 fp32 ≈ 16 GB (5 млн ≈ 20,5 GB).
+    - **BM25** ($N$ = 1 000): IDF 5,99 у слова в 2 чанках, 1,20 — в 300; часть частоты 1,0 / 1,57 / 1,96 при $f$ = 1 / 3 / 10.
+    - **Cross-encoder:** 50 кандидатов × 550 токенов = 27 500 токенов на вопрос.
+    - **Промпт:** 250 + 8 × 500 + 50 = 4 300 на входе + 300 на выходе; при \$1 / \$5 за 1 млн → \$0,0058 за вопрос, \$8 700 в месяц при 50 000 в день; $k$ = 3 → \$4 950, $k$ = 10 → \$10 200.
+    - **Масштаб:** 1 млн вопросов в день → ≈ \$204 000 в месяц (вход LLM — 63%).
+    - **Длинный контекст:** 200 тыс. токенов на вопрос = в 46 раз больше входа RAG-промпта на 4 300 токенов.
+    - **Метрики:** MRR для мест 1, 3, нет = 0,444; nDCG@5 для [0, 1, 1, 0, 0] = 0,693.
+rag.q:
+  en:
+    - "Why keep BM25 next to embeddings?"
+    - "What goes wrong with chunks that are too small or too large?"
+    - "Bi-encoder vs cross-encoder: why use both?"
+    - "The bot gave a wrong answer. How do you find the cause?"
+    - "Why not put the whole knowledge base into a long-context prompt?"
+    - "RAG or fine-tuning for documentation that changes weekly?"
+  ru:
+    - "Зачем держать BM25 рядом с эмбеддингами?"
+    - "Что ломается, если чанки слишком маленькие или слишком большие?"
+    - "Bi-encoder и cross-encoder: зачем оба?"
+    - "Бот ответил неверно. Как найти причину?"
+    - "Почему бы не положить всю базу знаний в промпт с длинным контекстом?"
+    - "RAG или fine-tuning для документации, которая меняется каждую неделю?"
+rag.a:
+  en:
+    - |-
+      Embeddings match meaning but are weak on exact strings: error codes, ids, part numbers, rare names, new terms. BM25 matches them exactly, and IDF makes a rare term weigh a lot (5.99 for a term in 2 of 1,000 chunks vs 1.20 in 300). Run both and merge with RRF, which uses ranks only, so no score normalisation.
+    - |-
+      Too small: answers are cut across chunks and "it" loses its referent. Too large: the vector averages several topics, the right chunk ranks lower, and the prompt grows to $k \times$ size tokens. Start at a few hundred tokens with structure-aware splits and measure recall@k at 2–3 sizes.
+    - |-
+      A bi-encoder encodes question and chunk separately: chunk vectors are precomputed, so it scales to millions with an ANN index. A cross-encoder reads the pair together and ranks much better, but needs one forward pass per candidate (50 × 550 = 27,500 tokens). So: retrieve ~100, rerank, send 5–8.
+    - |-
+      Check the gold chunk's rank in the logged candidates. Not in the top 100: retrieval miss (ingestion, parsing, chunking, wording, filters). In the candidates but not the top $k$: ranking miss (reranker, $k$). In the prompt: generation (lost in the middle, weak instructions) or an outdated source. Oracle test: put the gold chunk in by hand.
+    - |-
+      Fine for a small, static corpus (Anthropic: under about 200,000 tokens). Otherwise: 2B tokens fit no window; 200K tokens per question is 46× the input of a 4,300-token RAG prompt; prefill latency; per-user permissions and freshness; and models use long inputs unreliably (lost in the middle, RULER).
+    - |-
+      RAG: knowledge that changes, citations and access control. Updating means re-indexing a document, not retraining. Ovadia et al. found RAG beat unsupervised fine-tuning for knowledge, and models struggled to learn new facts by fine-tuning. Fine-tune for behaviour: citation format, "not found", style, or the embedding model and reranker.
+  ru:
+    - |-
+      Эмбеддинги ловят смысл, но слабы на точных строках: коды ошибок, id, артикулы, редкие имена, новые термины. BM25 находит их точно, а IDF делает редкое слово весомым (5,99 у слова в 2 из 1 000 чанков против 1,20 в 300). Запускайте оба и сливайте через RRF: он использует только места, нормировать оценки не нужно.
+    - |-
+      Слишком маленькие: ответы разрезаны между чанками, «это» теряет, к чему относится. Слишком большие: вектор усредняет несколько тем, нужный чанк оказывается ниже, а промпт растёт до $k \times$ размер токенов. Начните с нескольких сотен токенов с разбиением по структуре и измерьте recall@k на 2–3 размерах.
+    - |-
+      Bi-encoder кодирует вопрос и чанк отдельно: векторы чанков посчитаны заранее, поэтому он масштабируется на миллионы с ANN-индексом. Cross-encoder читает пару вместе и ранжирует намного лучше, но нужен проход на каждого кандидата (50 × 550 = 27 500 токенов). Поэтому: найти ~100, переранжировать, отдать 5–8.
+    - |-
+      Проверьте место золотого чанка среди залогированных кандидатов. Не в top 100 — промах поиска (загрузка, разбор, нарезка, формулировка, фильтры). Среди кандидатов, но не в top $k$ — промах ранжирования (реранкер, $k$). В промпте — генерация (lost in the middle, слабые инструкции) или устаревший источник. Тест с оракулом: положить золотой чанк вручную.
+    - |-
+      Годится для маленького статичного корпуса (Anthropic: меньше примерно 200 000 токенов). Иначе: 2 млрд токенов не влезают ни в одно окно; 200 тыс. токенов на вопрос — в 46 раз больше входа RAG-промпта на 4 300 токенов; задержка prefill; права каждого пользователя и свежесть; и длинный вход модели используют ненадёжно (lost in the middle, RULER).
+    - |-
+      RAG: меняющиеся знания, ссылки и права доступа. Обновление — переиндексировать документ, а не переобучать. Ovadia и др. нашли, что RAG обгоняет unsupervised fine-tuning для знаний, а новые факты через дообучение модели усваивают с трудом. Fine-tuning — для поведения: формат ссылок, «не найдено», стиль или модель эмбеддингов и реранкер.

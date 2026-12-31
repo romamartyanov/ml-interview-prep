@@ -1,0 +1,121 @@
+# Text of the rag-retrieval-numpy drill. Code and tests: src/content/drills/rag-retrieval-numpy/.
+# test.<test function name> = the label shown for each hidden test.
+
+title: { en: "RAG retrieval in numpy: chunking, BM25, RRF and the retrieval metrics", ru: "Поиск для RAG на numpy: чанки, BM25, RRF и метрики поиска" }
+body:
+  en: |
+    Write the retrieval half of a RAG pipeline with **numpy only**: cut documents into chunks, score them with BM25, fuse two rankings with reciprocal rank fusion, and measure the result with recall@k, MRR and nDCG. Interviewers check that you know the exact definitions and the edge cases, not only the idea.
+
+    Inputs may be Python lists or numpy arrays. **Do not modify them.** Ids are integers.
+
+    1. `chunk_tokens(tokens, size, overlap)` → a list of `(start, end)` tuples over the token list, `end` exclusive.
+
+       $$
+       \text{start}_j = j \cdot (\text{size} - \text{overlap}), \qquad \text{end}_j = \min(\text{start}_j + \text{size},\ n)
+       $$
+
+       In words: every chunk has `size` tokens and starts `size − overlap` tokens after the previous one, so neighbours share `overlap` tokens. **Stop right after the first chunk that reaches the end.** So the last chunk may be shorter, and there is never an extra tiny chunk that only repeats the overlap. Fewer than `size` tokens gives one chunk; an empty list gives `[]`. Raise `ValueError` unless `size ≥ 1` and `0 ≤ overlap < size` (with `overlap ≥ size` the window would never move forward). Example: 2,000 tokens, size 500, overlap 100 → `[(0, 500), (400, 900), (800, 1300), (1200, 1700), (1600, 2000)]`. For $n > \text{size}$ the number of chunks is $1 + \lceil (n - \text{size}) / (\text{size} - \text{overlap}) \rceil$.
+    2. `bm25_scores(query_terms, docs_terms, k1=1.2, b=0.75)` → a float array with one score per document. `docs_terms` is a list of documents, each a list of terms.
+
+       $$
+       \text{IDF}(t) = \ln\!\left(1 + \frac{N - n_t + 0.5}{n_t + 0.5}\right)
+       $$
+
+       $$
+       \text{score}(D) = \sum_{t \in Q} \text{IDF}(t) \cdot \frac{f_{t,D}\,(k_1 + 1)}{f_{t,D} + k_1 \left(1 - b + b\, \dfrac{|D|}{\text{avgdl}}\right)}
+       $$
+
+       In words: $N$ is the number of documents, $n_t$ the number of documents that contain term $t$, $f_{t,D}$ how many times $t$ occurs in $D$, $|D|$ the length of $D$ and avgdl the average length. This is **Lucene's IDF**: the "1 +" keeps it positive even for a term in every document (the classic $\ln\frac{N - n + 0.5}{n + 0.5}$ goes negative). Lucene itself also drops the constant factor $(k_1 + 1)$; that changes the scores but not the ranking, and this task keeps it. Sum over the query terms **with repeats**: a term written twice in the query counts twice. A document without the term adds 0 for it, also when $k_1 = 0$ (avoid computing $0/0$). If every document is empty, return zeros. Example: documents `["x", "y"]` and `["x", "x", "z", "w"]`, query `["x"]`: avgdl = 3, IDF = ln 1.2, scores ≈ `[0.2111, 0.2292]`.
+    3. `rrf(rankings, k=60)` → a list of all ids that appear in any ranking, best first.
+
+       $$
+       \text{RRF}(d) = \sum_{\text{rankings } r} \frac{1}{k + \text{rank}_r(d)}, \qquad \text{rank from 1}
+       $$
+
+       In words: each ranking gives a document a small bonus that shrinks with its rank; a ranking that does not contain the document gives nothing. Sort by the fused score, highest first; **equal scores: smaller id first.** RRF uses ranks only, so it can fuse BM25 scores and cosine similarities that live on different scales. Example: rankings `[A, C, D]` and `[B, C, A]` give A = 1/61 + 1/63 ≈ 0.03227 and C = 2/62 ≈ 0.03226, so A comes just before C.
+    4. `recall_at_k(retrieved, relevant, k)` → float.
+
+       $$
+       \text{recall@}k = \frac{|\{r_1, \dots, r_k\} \cap G|}{|G|}
+       $$
+
+       In words: the share of the relevant ids $G$ found among the first $k$ retrieved. If $G$ is empty, return 0.0. If fewer than $k$ were retrieved, use what there is. With one relevant chunk per question this is the hit rate.
+    5. `mrr(list_of_retrieved, list_of_relevant)` → float: the mean over questions of the reciprocal rank.
+
+       $$
+       \text{RR} = \frac{1}{\text{rank of the first relevant id}}, \qquad \text{RR} = 0 \text{ if no relevant id is in the list}
+       $$
+
+       In words: look at the whole retrieved list of each question (no cut-off); rank 1 scores 1, rank 3 scores 1/3. Return 0.0 for an empty input. Example: first relevant at rank 1, at rank 3, and missing: $(1 + 1/3 + 0) / 3 = 0.444$.
+    6. `ndcg_at_k(retrieved, gains, k)` → float. `gains` is a dict id → relevance grade; ids not in it have grade 0. **The gain is the grade itself** (binary labels: 1 or 0).
+
+       $$
+       \text{DCG@}k = \sum_{i=1}^{k} \frac{\text{grade}(r_i)}{\log_2(i + 1)}, \qquad \text{nDCG@}k = \frac{\text{DCG@}k}{\text{IDCG@}k}
+       $$
+
+       In words: rank 1 divides by 1, rank 3 by 2. IDCG is the DCG of the best possible order: the $k$ largest grades in `gains`, sorted, whether or not they were retrieved. A perfect list scores 1. If IDCG is 0 (nothing relevant), return 0.0. Example: list [no, yes, yes, no, no] with 2 relevant items: $(1/\log_2 3 + 1/\log_2 4) / (1 + 1/\log_2 3) = 1.131 / 1.631 = 0.693$. (Some libraries use gain $2^{\text{grade}} - 1$; for binary labels both agree.)
+  ru: |
+    Напишите поисковую половину RAG-конвейера **только на numpy**: нарезать документы на чанки, оценить их через BM25, слить два ранжирования через reciprocal rank fusion и измерить результат через recall@k, MRR и nDCG. На интервью проверяют, что вы знаете точные определения и крайние случаи, а не только идею.
+
+    Входы могут быть списками Python или массивами numpy. **Не меняйте их.** Id — целые числа.
+
+    1. `chunk_tokens(tokens, size, overlap)` → список кортежей `(start, end)` по списку токенов, `end` не включается.
+
+       $$
+       \text{start}_j = j \cdot (\text{size} - \text{overlap}), \qquad \text{end}_j = \min(\text{start}_j + \text{size},\ n)
+       $$
+
+       Словами: в каждом чанке `size` токенов, и он начинается через `size − overlap` токенов после предыдущего, так что у соседей `overlap` общих токенов. **Остановитесь сразу после первого чанка, который дошёл до конца.** Поэтому последний чанк может быть короче, и никогда не бывает лишнего крошечного чанка, который только повторяет перекрытие. Меньше `size` токенов — один чанк; пустой список — `[]`. Бросайте `ValueError`, если не выполнено `size ≥ 1` и `0 ≤ overlap < size` (при `overlap ≥ size` окно никогда не сдвинется вперёд). Пример: 2 000 токенов, size 500, overlap 100 → `[(0, 500), (400, 900), (800, 1300), (1200, 1700), (1600, 2000)]`. При $n > \text{size}$ число чанков равно $1 + \lceil (n - \text{size}) / (\text{size} - \text{overlap}) \rceil$.
+    2. `bm25_scores(query_terms, docs_terms, k1=1.2, b=0.75)` → массив float, по одной оценке на документ. `docs_terms` — список документов, каждый — список слов.
+
+       $$
+       \text{IDF}(t) = \ln\!\left(1 + \frac{N - n_t + 0.5}{n_t + 0.5}\right)
+       $$
+
+       $$
+       \text{score}(D) = \sum_{t \in Q} \text{IDF}(t) \cdot \frac{f_{t,D}\,(k_1 + 1)}{f_{t,D} + k_1 \left(1 - b + b\, \dfrac{|D|}{\text{avgdl}}\right)}
+       $$
+
+       Словами: $N$ — число документов, $n_t$ — число документов, где есть слово $t$, $f_{t,D}$ — сколько раз $t$ встречается в $D$, $|D|$ — длина $D$, avgdl — средняя длина. Это **IDF из Lucene**: «1 +» держит его положительным даже для слова, которое есть в каждом документе (классический $\ln\frac{N - n + 0.5}{n + 0.5}$ становится отрицательным). Сам Lucene ещё и убирает постоянный множитель $(k_1 + 1)$; это меняет оценки, но не порядок, а в этой задаче он остаётся. Суммируйте по словам запроса **с повторами**: слово, написанное в запросе дважды, считается дважды. Документ без слова добавляет за него 0, и при $k_1 = 0$ тоже (не считайте $0/0$). Если все документы пустые, верните нули. Пример: документы `["x", "y"]` и `["x", "x", "z", "w"]`, запрос `["x"]`: avgdl = 3, IDF = ln 1,2, оценки ≈ `[0.2111, 0.2292]`.
+    3. `rrf(rankings, k=60)` → список всех id, которые есть хоть в одном ранжировании, лучшие первыми.
+
+       $$
+       \text{RRF}(d) = \sum_{\text{rankings } r} \frac{1}{k + \text{rank}_r(d)}, \qquad \text{rank from 1}
+       $$
+
+       Словами: каждое ранжирование даёт документу маленький бонус, который убывает с местом; ранжирование, где документа нет, не даёт ничего. Сортируйте по итоговой оценке, по убыванию; **при равных оценках — меньший id первым.** RRF использует только места, поэтому может сливать оценки BM25 и косинусную близость, у которых разные масштабы. Пример: ранжирования `[A, C, D]` и `[B, C, A]` дают A = 1/61 + 1/63 ≈ 0,03227 и C = 2/62 ≈ 0,03226, так что A идёт чуть раньше C.
+    4. `recall_at_k(retrieved, relevant, k)` → float.
+
+       $$
+       \text{recall@}k = \frac{|\{r_1, \dots, r_k\} \cap G|}{|G|}
+       $$
+
+       Словами: доля релевантных id $G$, найденных среди первых $k$ результатов. Если $G$ пустое, верните 0.0. Если найдено меньше $k$, берите сколько есть. При одном релевантном чанке на вопрос это hit rate.
+    5. `mrr(list_of_retrieved, list_of_relevant)` → float: среднее по вопросам обратного ранга.
+
+       $$
+       \text{RR} = \frac{1}{\text{rank of the first relevant id}}, \qquad \text{RR} = 0 \text{ if no relevant id is in the list}
+       $$
+
+       Словами: смотрите весь найденный список каждого вопроса (без отсечки); 1-е место даёт 1, 3-е — 1/3. Для пустого входа верните 0.0. Пример: первый релевантный на 1-м месте, на 3-м и не найден: $(1 + 1/3 + 0) / 3 = 0.444$.
+    6. `ndcg_at_k(retrieved, gains, k)` → float. `gains` — словарь id → оценка релевантности; у id, которых в нём нет, оценка 0. **Gain — сама оценка** (для бинарной разметки 1 или 0).
+
+       $$
+       \text{DCG@}k = \sum_{i=1}^{k} \frac{\text{grade}(r_i)}{\log_2(i + 1)}, \qquad \text{nDCG@}k = \frac{\text{DCG@}k}{\text{IDCG@}k}
+       $$
+
+       Словами: 1-е место делится на 1, 3-е — на 2. IDCG — это DCG лучшего возможного порядка: $k$ наибольших оценок из `gains` по убыванию, неважно, нашлись они или нет. Идеальный список даёт 1. Если IDCG равен 0 (релевантного нет), верните 0.0. Пример: список [нет, да, да, нет, нет] с 2 релевантными: $(1/\log_2 3 + 1/\log_2 4) / (1 + 1/\log_2 3) = 1.131 / 1.631 = 0.693$. (Некоторые библиотеки берут gain $2^{\text{grade}} - 1$; для бинарной разметки оба варианта совпадают.)
+test.test_chunk_hand: { en: "chunk_tokens: 2,000 tokens, size 500, overlap 100", ru: "chunk_tokens: 2 000 токенов, size 500, overlap 100" }
+test.test_chunk_edges: { en: "chunk_tokens: short, empty and exact-fit inputs, no tiny tail", ru: "chunk_tokens: короткий, пустой и точно делящийся вход, без крошечного хвоста" }
+test.test_chunk_errors: { en: "chunk_tokens: bad size or overlap raises ValueError", ru: "chunk_tokens: неверные size или overlap — ValueError" }
+test.test_chunk_properties: { en: "chunk_tokens: coverage, shared overlap, chunk count", ru: "chunk_tokens: покрытие, общее перекрытие, число чанков" }
+test.test_bm25_hand: { en: "bm25_scores: hand example with two documents", ru: "bm25_scores: пример вручную с двумя документами" }
+test.test_bm25_idf: { en: "bm25_scores: Lucene IDF, positive even for a term in every document", ru: "bm25_scores: IDF из Lucene, положительный даже для слова во всех документах" }
+test.test_bm25_length_and_saturation: { en: "bm25_scores: b = 0, saturation by k1, k1 = 0", ru: "bm25_scores: b = 0, насыщение через k1, k1 = 0" }
+test.test_bm25_empty: { en: "bm25_scores: unknown terms and empty documents", ru: "bm25_scores: неизвестные слова и пустые документы" }
+test.test_rrf_hand: { en: "rrf: the worked example", ru: "rrf: разобранный пример" }
+test.test_rrf_order_and_ties: { en: "rrf: identical rankings keep their order; ties go to the smaller id", ru: "rrf: одинаковые ранжирования сохраняют порядок; при равенстве — меньший id" }
+test.test_recall: { en: "recall_at_k: hand cases", ru: "recall_at_k: примеры вручную" }
+test.test_mrr: { en: "mrr: hand example, and 0 when nothing relevant is found", ru: "mrr: пример вручную и 0, если релевантного не нашли" }
+test.test_ndcg: { en: "ndcg_at_k: binary, ideal, graded and empty cases", ru: "ndcg_at_k: бинарный, идеальный, градуированный и пустой случаи" }
+test.test_no_mutation: { en: "no function changes its inputs", ru: "ни одна функция не меняет входы" }
