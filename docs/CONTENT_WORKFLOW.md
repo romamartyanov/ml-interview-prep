@@ -92,9 +92,9 @@ A session can stop at any moment (usage limits, the other machine taking over), 
 | 9 | vector-search | llm/80 | mid | vs- | ann-numpy | done (fact-checked and published 2026-12-31) |
 | 10 | cnn-architectures | cv/15 | mid | cnn- | cnn-blocks-numpy | done (fact-checked and published 2026-12-31) |
 | 11 | segmentation | cv/35 | mid | seg- | seg-metrics-numpy | done (fact-checked and published 2026-12-31) |
-| 12 | data-splits-leakage | core/42 | senior | split- | splits-numpy | taken: **Linux** (2026-12-31) |
-| 13 | reasoning-models | llm/48 | senior | rsn- | rlvr-numpy | taken: **Linux** (2026-12-31) |
-| 14 | model-serving | core/60 | senior | srv- | serving-numpy | taken: **Linux** (2026-12-31) |
+| 12 | data-splits-leakage | core/42 | senior | split- | splits-numpy | writing (**Linux**, branch concept/data-splits-leakage) |
+| 13 | reasoning-models | llm/48 | senior | rsn- | rlvr-numpy | fact-check (**Linux**, branch concept/reasoning-models) |
+| 14 | model-serving | core/60 | senior | srv- | serving-numpy | taken: **Linux** (2026-12-31), on hold: not started, owner decides next |
 | 15 | regularization (TOPIC_MAP: "Regularisation in deep learning") | core/22 | mid | reg- | regularization-numpy | done (fact-checked and published 2026-12-31) |
 | 16 | rag (TOPIC_MAP: "RAG") | llm/82 | mid | rag- | rag-retrieval-numpy | done (fact-checked and published 2026-12-31) |
 | 17 | distillation (TOPIC_MAP: "Distillation and small models") | llm/52 | senior | kd- (`dist-` is taken by distributed-training) | distill-numpy | writing (**Mac**, 2026-12-31) |
