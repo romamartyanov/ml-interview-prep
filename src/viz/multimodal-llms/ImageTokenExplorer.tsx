@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { fmt } from "../../i18n/locales";
 import { useWidth } from "../distributed-training/useWidth";
 import { numFmt } from "../vector-search/numfmt";
-import { BASE_CFG, countTokens, readability, type Grid, type Strategy, type TokenCfg } from "./logic";
+import { BASE_CFG, countTokens, llavaNextTokens, readability, type Grid, type Strategy, type TokenCfg } from "./logic";
 
 const IMAGES = { a4: [1240, 1754], photo: [1344, 1344], screen: [1920, 1080], receipt: [600, 1800] } as const;
 type ImageId = keyof typeof IMAGES;
@@ -73,6 +73,8 @@ export default function ImageTokenExplorer({ t }: { t: Record<string, string> })
     ctx: f1((100 * r.llm) / CONTEXT), ppp: int(r.patchesPerPass), pw: int(r.passW), ph: int(r.passH),
     tokTile: int(r.passes ? r.visual / r.passes : 0), maxTok: int(cfg.maxTokens), q: cfg.queries, g: r.globalView ? t["cap.g"] : "",
     pad: r.padded ? t["cap.pad"] : "",
+    // LLaVA-NeXT's count after Hugging Face drops the padding and adds newline tokens (fixed grid, 336-px tiles)
+    hf: int(llavaNextTokens(W, H, r.cols, r.rows, cfg.tile, patch).total),
   };
   const caption = tour === null ? fmt(t[`cap.free.${cfg.strategy}`], vars) : fmt(t[`cap.${STEPS[tour].key}`], vars);
 

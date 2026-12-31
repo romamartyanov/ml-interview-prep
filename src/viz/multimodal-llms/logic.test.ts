@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { kvBytesPerToken as kvPage } from "../kv-cache/logic";
 import {
-  BASE_CFG, CALC_STRATEGIES, PRESETS, VIDEO_STYLES, calcVisual, closestGrid, countTokens, kvBytesPerToken, llmAttnFlops,
-  llmLinearFlops, pyRound, qwenTokens, readability, requestCost, smartResize, videoItems, vitFlops, type TokenCfg,
+  BASE_CFG, CALC_STRATEGIES, PRESETS, VIDEO_STYLES, calcVisual, closestGrid, countTokens, kvBytesPerToken, llavaNextTokens,
+  llmAttnFlops, llmLinearFlops, pyRound, qwenTokens, readability, requestCost, smartResize, videoItems, vitFlops, type TokenCfg,
 } from "./logic";
 
 const cfg = (over: Partial<TokenCfg>): TokenCfg => ({ ...BASE_CFG, ...over });
@@ -38,6 +38,7 @@ describe("smartResize (Qwen2-VL)", () => {
   });
   it("grows with ceil below min_pixels", () => {
     const r = smartResize(20, 30);
+    expect(r).toEqual({ h: 56, w: 84 }); // same as transformers' Qwen2VLImageProcessor on a 30 × 20 image
     expect(r.h % 28).toBe(0);
     expect(r.w % 28).toBe(0);
     expect(r.h * r.w).toBeGreaterThanOrEqual(3136);
@@ -104,6 +105,17 @@ describe("token counts per strategy", () => {
     expect(16 * s({ strategy: "tiling", tile: 336, grid: "2x2", merge: 1 })).toBeCloseTo(6.13, 2);
     expect(16 * s({ strategy: "tiling", tile: 448, grid: "auto", merge: 4 })).toBeCloseTo(12.26, 2);
     expect(16 * s({ strategy: "dynamic", maxTokens: 1280 })).toBeCloseTo(10.73, 2);
+  });
+});
+
+describe("llavaNextTokens (Hugging Face LLaVA-NeXT count after unpadding + newline tokens)", () => {
+  it("matches the real LlavaNextProcessor (llava-v1.6-mistral-7b-hf) on the tour images", () => {
+    // 1344²: 2 × 2 grid, nothing to unpad: 48 × 48 + 48 newlines + 576 base = 2,928
+    expect(llavaNextTokens(1344, 1344, 2, 2)).toEqual({ unpadded: 2304, newline: 48, base: 576, total: 2928 });
+    // A4 1240 × 1754 in a 2 × 2 grid: width 48 → 34 patch columns, 48 × 34 + 48 + 576 = 2,256
+    expect(llavaNextTokens(1240, 1754, 2, 2).total).toBe(2256);
+    expect(llavaNextTokens(1920, 1080, 2, 2).total).toBe(1948);
+    expect(llavaNextTokens(600, 1800, 1, 3).total).toBe(2376);
   });
 });
 
