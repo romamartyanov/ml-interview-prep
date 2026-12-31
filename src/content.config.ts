@@ -74,6 +74,8 @@ export const VIZ = [
   "VectorMemoryCalc",
   "CnnBlockLab",
   "ResidualFlow",
+  "LeakageLab",
+  "SplitSchemes",
 ] as const;
 
 export type Block =

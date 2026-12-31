@@ -27,16 +27,6 @@ export function gauss(r: () => number): () => number {
   };
 }
 
-/** Fill an array with standard normals, two per Box–Muller pair (fast path for the many noise columns). */
-function fillGauss(out: Float64Array, seed: number) {
-  const r = rng(seed);
-  for (let i = 0; i < out.length; i += 2) {
-    const rad = Math.sqrt(-2 * Math.log(Math.max(r(), 1e-12))), th = 2 * Math.PI * r();
-    out[i] = rad * Math.cos(th);
-    if (i + 1 < out.length) out[i + 1] = rad * Math.sin(th);
-  }
-}
-
 /** Stable small hash of a string, used to give every stream its own seed. */
 export function hash(s: string): number {
   let h = 2166136261;
@@ -72,10 +62,10 @@ export const NOISE_OPTIONS = [0, 300, 1000, 3000] as const;
 export const MAX_NOISE = 3000;
 export const DUP_FRAC = 0.2; // share of development rows logged a second time
 export const WINDOW = 3; // months in the rolling activity window
-export const KNN_K = 15;
+export const KNN_K = 10;
 export const POST_NOISE = 0.3; // the post-label feature = label + N(0, 0.3²)
-export const SIGMA_U = 1.8; // spread of the per-user offset in the label logit
-export const ACT_GAMMA = 2; // an event raises next month's activity by this much
+export const SIGMA_U = 1.5; // spread of the per-user offset in the label logit
+export const ACT_GAMMA = 1.5; // an event raises next month's activity by this much
 export const ACT_NOISE = 0.6;
 export const PROFILE_NOISE = 0.08;
 const HIST = WINDOW + 1; // months of history before month 0, so every window is full
@@ -215,50 +205,75 @@ export const dupSide = (side: Uint8Array, user: number, month: number) => side[u
 
 // ================================================================ noise columns and feature selection
 
-/** Column j of the extra (pure noise) columns: dev values, regenerated from its own stream (never stored in bulk). */
+const SQRT3 = Math.sqrt(3);
+/** Fill with uniform noise of mean 0 and variance 1 (U(−√3, √3)): pure noise, cheap to regenerate. */
+function fillNoise(out: Float64Array, seed: number) {
+  const r = rng(seed);
+  for (let i = 0; i < out.length; i++) out[i] = (2 * r() - 1) * SQRT3;
+}
+
+/** Column j of the extra (pure noise) columns, regenerated from its own stream (never stored in bulk). */
 export function noiseDev(seed: number, j: number): Float64Array {
   const out = new Float64Array(N_DEV);
-  fillGauss(out, hash(`noise-dev-${seed}-${j}`));
+  fillNoise(out, hash(`noise-dev-${seed}-${j}`));
   return out;
 }
 export function noiseFut(seed: number, j: number): Float64Array {
   const out = new Float64Array(N_FUT);
-  fillGauss(out, hash(`noise-fut-${seed}-${j}`));
+  fillNoise(out, hash(`noise-fut-${seed}-${j}`));
   return out;
 }
 
 /**
- * |correlation with the label| of every noise column over a weighted set of rows (weight = how many times a base row
- * is in the set, so a duplicated row counts twice). Cached per row set and grown as more columns are asked for.
+ * |correlation with the label| of all MAX_NOISE noise columns over every row set the lab can fit on: all development
+ * rows, or the training side of each split (with or without the near-duplicates). One pass over the columns fills
+ * every set, so switching splits or toggles later costs nothing. A duplicated row counts twice.
  */
-const cacheCorr = new Map<string, Float64Array>();
-export function noiseCorr(seed: number, setKey: string, weights: Float64Array, ys: Uint8Array, count: number): Float64Array {
-  const key = `${seed}-${setKey}`;
-  let have = cacheCorr.get(key) ?? new Float64Array(0);
-  if (have.length >= count) return have;
-  const grown = new Float64Array(count);
-  grown.set(have);
-  let n = 0, sy = 0;
-  for (let i = 0; i < N_DEV; i++) { n += weights[i]; sy += weights[i] * ys[i]; }
-  const ym = sy / n;
-  let syy = 0;
-  for (let i = 0; i < N_DEV; i++) syy += weights[i] * (ys[i] - ym) ** 2;
+const cacheCorr = new Map<string, Record<string, Float64Array>>();
+export function noiseCorrSets(w: World, dups: boolean): Record<string, Float64Array> {
+  const key = `${w.seed}-${w.signal}-${dups ? 1 : 0}`;
+  const hit = cacheCorr.get(key);
+  if (hit) return hit;
+  const names = ["all", ...SPLITS];
+  const weights = names.map((name) => {
+    const wt = new Float64Array(N_DEV);
+    const side = name === "all" ? null : assignSides(name as Split, w.seed);
+    for (let i = 0; i < N_DEV; i++) if (!side || side[i] === 0) wt[i] += 1;
+    if (dups) for (const d of w.dup) if (!side || dupSide(side, d.user, d.month) === 0) wt[d.src] += 1;
+    return wt;
+  });
+  const ys = w.dev.y;
+  const stats = weights.map((wt) => {
+    let n = 0, sy = 0;
+    for (let i = 0; i < N_DEV; i++) { n += wt[i]; sy += wt[i] * ys[i]; }
+    const ym = sy / n;
+    let syy = 0;
+    const yc = new Float64Array(N_DEV);
+    for (let i = 0; i < N_DEV; i++) { yc[i] = wt[i] * (ys[i] - ym); syy += wt[i] * (ys[i] - ym) ** 2; }
+    return { n, syy, yc };
+  });
+  const out = names.map(() => new Float64Array(MAX_NOISE));
   const col = new Float64Array(N_DEV);
-  for (let j = have.length; j < count; j++) {
-    fillGauss(col, hash(`noise-dev-${seed}-${j}`));
-    let sx = 0, sxx = 0, sxy = 0;
-    for (let i = 0; i < N_DEV; i++) {
-      const wt = weights[i];
-      if (wt === 0) continue;
-      const v = col[i];
-      sx += wt * v; sxx += wt * v * v; sxy += wt * v * (ys[i] - ym);
+  const S = names.length, sx = new Float64Array(S), sxx = new Float64Array(S), sxy = new Float64Array(S);
+  for (let j = 0; j < MAX_NOISE; j++) {
+    fillNoise(col, hash(`noise-dev-${w.seed}-${j}`));
+    sx.fill(0); sxx.fill(0); sxy.fill(0);
+    for (let k = 0; k < S; k++) {
+      const wt = weights[k], yc = stats[k].yc;
+      let a = 0, b = 0, c = 0;
+      for (let i = 0; i < N_DEV; i++) { const v = col[i], q = wt[i]; a += q * v; b += q * v * v; c += v * yc[i]; }
+      sx[k] = a; sxx[k] = b; sxy[k] = c;
     }
-    const vx = sxx - (sx * sx) / n;
-    grown[j] = Math.abs(sxy) / Math.sqrt(Math.max(vx, 1e-12) * Math.max(syy, 1e-12));
+    for (let k = 0; k < S; k++) {
+      const { n, syy } = stats[k];
+      const vx = sxx[k] - (sx[k] * sx[k]) / n;
+      out[k][j] = Math.abs(sxy[k]) / Math.sqrt(Math.max(vx, 1e-12) * Math.max(syy, 1e-12));
+    }
   }
-  have = grown;
-  cacheCorr.set(key, have);
-  return have;
+  const res: Record<string, Float64Array> = {};
+  names.forEach((name, k) => { res[name] = out[k]; });
+  cacheCorr.set(key, res);
+  return res;
 }
 
 /** Indices of the k largest values among the first `count` (ties → lower index), sorted ascending. */
@@ -325,22 +340,31 @@ export function predictLogistic(w: Float64Array, x: Float64Array): number {
   return z > 0 ? 1 : 0;
 }
 
-/** k nearest neighbours (Euclidean); votes weighted by 1 / (distance + 0.05), so an almost exact copy dominates. */
-export function knnPredict(train: Float64Array[], ty: ArrayLike<number>, x: Float64Array, k = KNN_K): number {
-  const bestD = new Float64Array(k).fill(Infinity), bestY = new Uint8Array(k);
-  const d = x.length;
-  for (let i = 0; i < train.length; i++) {
-    const row = train[i], lim = bestD[k - 1];
-    let s = 0;
-    for (let j = 0; j < d && s < lim; j++) { const t = row[j] - x[j]; s += t * t; }
-    if (s >= lim) continue;
-    let p = k - 1;
-    while (p > 0 && bestD[p - 1] > s) { bestD[p] = bestD[p - 1]; bestY[p] = bestY[p - 1]; p--; }
-    bestD[p] = s; bestY[p] = ty[i];
-  }
-  let v1 = 0, v0 = 0;
-  for (let j = 0; j < k; j++) { const wgt = 1 / (Math.sqrt(bestD[j]) + 0.05); if (bestY[j]) v1 += wgt; else v0 += wgt; }
-  return v1 > v0 ? 1 : 0;
+/**
+ * k nearest neighbours (Euclidean) over a flat copy of the training matrix. Votes are weighted by 1 / (distance + 0.05),
+ * so an almost exact copy of the query dominates the vote.
+ */
+export function makeKnn(train: Float64Array[], ty: ArrayLike<number>, k = KNN_K): (x: Float64Array) => number {
+  const n = train.length, d = n ? train[0].length : 0;
+  const flat = new Float64Array(n * d);
+  for (let i = 0; i < n; i++) flat.set(train[i], i * d);
+  const labels = Uint8Array.from(ty as ArrayLike<number>);
+  const bestD = new Float64Array(k), bestY = new Uint8Array(k);
+  return (x) => {
+    bestD.fill(Infinity);
+    for (let i = 0, off = 0; i < n; i++, off += d) {
+      const lim = bestD[k - 1];
+      let s = 0;
+      for (let j = 0; j < d; j++) { const t = flat[off + j] - x[j]; s += t * t; if (s >= lim) break; }
+      if (s >= lim) continue;
+      let p = k - 1;
+      while (p > 0 && bestD[p - 1] > s) { bestD[p] = bestD[p - 1]; bestY[p] = bestY[p - 1]; p--; }
+      bestD[p] = s; bestY[p] = labels[i];
+    }
+    let v1 = 0, v0 = 0;
+    for (let j = 0; j < k; j++) { const wgt = 1 / (Math.sqrt(bestD[j]) + 0.05); if (bestY[j]) v1 += wgt; else v0 += wgt; }
+    return v1 > v0 ? 1 : 0;
+  };
 }
 
 // ================================================================ clustered test sets
@@ -411,7 +435,7 @@ export interface LabResult {
   dupMark: Uint8Array;
   baseline: number; // accuracy of always predicting the training majority class, on the future
   selected: number; // noise columns that entered the model
-  icc: number; // label ICC inside the offline test, grouped by user
+  icc: number; // ICC of the per-row hit (right / wrong) inside the offline test, grouped by user
   rowsPerUser: number; // average test rows per test user
   designEffect: number;
   nEff: number;
@@ -453,13 +477,7 @@ export function runLab(cfg: LabCfg): LabResult {
 
   // ---- feature selection over the noise columns: |corr| over the fit rows, keep the top K_SELECT
   let sel: number[] = [];
-  if (nNoise > 0) {
-    const selRows = selectAll ? allIdx : trainIdx;
-    const wts = new Float64Array(N_DEV);
-    for (const i of selRows) wts[src[i]] += 1;
-    const setKey = `${signal}|${selectAll ? "all" : cfg.split}|${cfg.dups ? 1 : 0}`;
-    sel = topK(noiseCorr(cfg.seed, setKey, wts, w.dev.y, nNoise), nNoise, K_SELECT);
-  }
+  if (nNoise > 0) sel = topK(noiseCorrSets(w, cfg.dups)[selectAll ? "all" : cfg.split], nNoise, K_SELECT);
   const selDev = sel.map((j) => noiseDev(cfg.seed, j)), selFut = sel.map((j) => noiseFut(cfg.seed, j));
 
   // ---- raw features: real x1..x3, profile p1..p4, rolling activity, [post-label], selected noise columns
@@ -506,11 +524,11 @@ export function runLab(cfg: LabCfg): LabResult {
   if (cfg.model === "logistic") {
     const wts = fitLogistic(Xtr, ytr);
     predict = (x) => predictLogistic(wts, x);
-  } else predict = (x) => knnPredict(Xtr, ytr, x);
-  let hitT = 0;
-  for (const i of testIdx) hitT += predict(raw[i]) === yP(i) ? 1 : 0;
-  let hitF = 0;
-  for (let i = 0; i < N_FUT; i++) hitF += predict(futX[i]) === w.fut.y[i] ? 1 : 0;
+  } else predict = makeKnn(Xtr, ytr);
+  // per-row hit (1 = right): accuracy is their mean, and their ICC within a user sets the design effect
+  const hitsT = testIdx.map((i) => (predict(raw[i]) === yP(i) ? 1 : 0));
+  const hitsF = Array.from({ length: N_FUT }, (_, i) => (predict(futX[i]) === w.fut.y[i] ? 1 : 0));
+  const hitT = hitsT.reduce((s: number, v) => s + v, 0), hitF = hitsF.reduce((s: number, v) => s + v, 0);
   const offline = hitT / testIdx.length, future = hitF / N_FUT;
 
   const trainPos = ytr.reduce((s, v) => s + v, 0) / ytr.length;
@@ -520,9 +538,9 @@ export function runLab(cfg: LabCfg): LabResult {
   const testUsers = new Set(testUserArr);
   let shared = 0;
   for (const u of testUsers) if (trainUsers.has(u)) shared++;
-  const ic = iccOf(testIdx.map(yP), testUserArr);
+  const ic = iccOf(hitsT, testUserArr);
   const de = designEffect(ic.m, ic.icc);
-  const fc = iccOf(w.fut.y, w.fut.user);
+  const fc = iccOf(hitsF, w.fut.user);
   const n = testIdx.length;
   const res: LabResult = {
     offline, future, gap: offline - future, nTrain: trainIdx.length, nTest: n, nUnused: P - trainIdx.length - n,
@@ -535,6 +553,21 @@ export function runLab(cfg: LabCfg): LabResult {
   cacheRun.set(key, res);
   return res;
 }
+
+/** Settings with nothing leaking (the starting point of every tour step). */
+export const CLEAN: Omit<LabCfg, "seed"> = { split: "group", model: "knn", prepAll: false, dups: false, postLabel: false, centred: false, nNoise: 0 };
+export const DEFAULT_SEED = 2;
+
+/** LeakageLab guided tour: each step is a full setting of the controls. */
+export const LAB_TOUR: { key: string; cfg: Omit<LabCfg, "seed"> }[] = [
+  { key: "clean", cfg: { ...CLEAN } },
+  { key: "random", cfg: { ...CLEAN, split: "random" } },
+  { key: "dups", cfg: { ...CLEAN, dups: true } },
+  { key: "prep", cfg: { ...CLEAN, model: "logistic", nNoise: 3000, prepAll: true } },
+  { key: "post", cfg: { ...CLEAN, model: "logistic", postLabel: true } },
+  { key: "centred", cfg: { ...CLEAN, model: "logistic", split: "group_time", centred: true } },
+  { key: "honest", cfg: { ...CLEAN, model: "logistic", split: "group_time" } },
+];
 
 // ================================================================ SplitSchemes: the 24-row toy table
 
