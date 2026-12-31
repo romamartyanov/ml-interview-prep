@@ -96,7 +96,7 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Data augmentation | Flips and crops, colour jitter, mixup, CutMix, mosaic, RandAugment, test-time augmentation | Mid | New idea |
 | IoU and NMS | IoU variants, NMS, Soft-NMS | Mid | Published |
 | Object detection | Two-stage, one-stage, anchors vs anchor-free, DETR | Mid | Published (`object-detection`, 2026-12-30) |
-| Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Taken (Linux, `segmentation`, 2026-12-31) |
+| Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Published (`segmentation`, 2026-12-31) |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
 | Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |
 | Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2, when pretrained features are enough | Senior | New idea |
