@@ -24,7 +24,7 @@ export default function RagCostCalc({ t }: { t: Record<string, string> }) {
 
   const tok = (n: number) => (n >= 1e6 ? fmt(t["tok.m"], { v: nf.fixed(n / 1e6, n % 1e6 ? 1 : 0) }) : n >= 1e3 && n % 1e3 === 0 ? fmt(t["tok.k"], { v: nf.int(n / 1e3) }) : nf.int(n));
   const money = (v: number) => {
-    const digits = v >= 100 ? 0 : v >= 1 ? 2 : v >= 0.01 ? 4 : 5;
+    const digits = v >= 100 ? 0 : v >= 1 ? 2 : v >= 0.001 ? 4 : 5;
     return fmt(t["money"], { v: digits === 0 ? nf.int(v) : nf.fixed(v, digits) });
   };
   const perDayName = (n: number) => t[`perday.${n}`];
