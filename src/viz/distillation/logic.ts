@@ -411,7 +411,7 @@ export function moments(p: readonly number[]): { mean: number; std: number } {
   return { mean, std: Math.sqrt(vari) };
 }
 
-/** Teacher mass the student puts in the "valley": ids where the teacher has less than `thr` probability. */
+/** Student mass in the "valley" and the tails: ids where the teacher has less than `thr` probability. */
 export function massWhereTeacherLow(p: readonly number[], q: readonly number[], thr = 0.005): number {
   return q.reduce((s, v, i) => (p[i] < thr ? s + v : s), 0);
 }

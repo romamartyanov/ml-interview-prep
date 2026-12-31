@@ -24,6 +24,10 @@ function fitsFor(preset: string) {
   return f;
 }
 
+/** The teacher mode whose centre is closest to mu (the mode a reverse-KL fit sits on). */
+const nearestMode = (preset: string, mu: number) =>
+  KL_PRESETS[preset].reduce((a, b) => (Math.abs(b.mu - mu) < Math.abs(a.mu - mu) ? b : a));
+
 /** t = strings from src/i18n/viz/distillation.yaml under "kl." */
 export default function KlFit({ t }: { t: Record<string, string> }) {
   const nf = numFmt(t);
@@ -57,7 +61,7 @@ export default function KlFit({ t }: { t: Record<string, string> }) {
     const base = {
       mean: f1(m.mean), std: f1(m.std),
       fmu: f1(F.fit.mu), fs: f1(F.fit.sigma), fF: f3(F.F), fR: f3(F.R), fv: pc(F.valley), fc: pc(F.cover),
-      rmu: f1(R.fit.mu), rs: f1(R.fit.sigma), rF: f2(R.F), rR: f3(R.R), rv: pc(R.valley), rc: pc(R.cover),
+      rmu: f1(R.fit.mu), rs: f1(R.fit.sigma), rF: f2(R.F), rR: f3(R.R), rv: pc(R.valley), rc: pc(R.cover), rw: f2(nearestMode(cfg.preset, R.fit.mu).w),
       umu: f1(cfg.mu), us: f1(cfg.sigma), uF: f3(U.F), uR: f3(U.R), uv: pc(U.valley), uc: pc(U.cover),
     };
     return fmt(t[tour === null ? "cap.free" : `cap.${STEPS[tour].key}`], base);
