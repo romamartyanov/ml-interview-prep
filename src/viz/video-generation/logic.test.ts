@@ -63,7 +63,18 @@ describe("temporal lab: metrics", () => {
       expect(ind.warp).toBeGreaterThan(0);
     }
   });
-  it("position jitter alone leaves the per-frame score near 100 but the warp error grows with σ", () => {
+  it("tour numbers (σ = 1.5, seed 1): equal frame scores 90.6, warp 30.1 vs 15.0 (2.0× lower), frozen beats real on flicker only", () => {
+    const tr = labMetrics("true", 1.5, 1), ind = labMetrics("independent", 1.5, 1), cpl = labMetrics("coupled", 1.5, 1), fr = labMetrics("frozen", 1.5, 1);
+    expect(ind.frame.toFixed(1)).toBe("90.6");
+    close(ind.frame, cpl.frame, 1e-9);
+    expect(ind.warp.toFixed(1)).toBe("30.1");
+    expect(cpl.warp.toFixed(1)).toBe("15.0");
+    expect((ind.warp / cpl.warp).toFixed(1)).toBe("2.0");
+    close(fr.frame, tr.frame, 1e-9);
+    expect(fr.flicker).toBeLessThan(tr.flicker);
+    expect(fr.warp.toFixed(1)).toBe("16.0");
+  });
+  it("the warp error of independent frames grows with σ", () => {
     const w = [0.5, 1, 2].map((s) => labMetrics("independent", s, 5).warp);
     expect(w[0]).toBeLessThan(w[1]);
     expect(w[1]).toBeLessThan(w[2]);
@@ -170,6 +181,14 @@ describe("planner: attention and FLOPs", () => {
     expect(p.kvPerToken).toBe(2 * 30 * 1536 * 2);
     expect(p.kvPerToken / 1024).toBe(180);
     expect(p.chunked.kvBytes).toBe(6 * 1560 * 184320);
+  });
+  it("tour step 4 (Wan 1.3B, 832×480, 4 steps, no CFG, chunk 3, context 18): ≈ 489 ms GPU per video second, 4.82 GiB KV", () => {
+    const p = plan({ ...base, width: 832, height: 480, model: model("wan13"), steps: 4, cfg: false, chunk: 3, context: 18 });
+    expect(Math.round(p.chunked.perOutSec * 1000)).toBe(489);
+    expect((p.chunked.kvBytes / 2 ** 30).toFixed(2)).toBe("4.82");
+    const l = plan({ ...base, width: 768, height: 512, fps: 24, vae: VAES.ltx, patch: PATCHES.p111, model: model("ltx"), steps: 20 });
+    expect(l.frames).toBe(121);
+    expect(l.tokens).toBe(6144);
   });
   it("sweep returns one point per duration with chunked cheaper than one shot for long clips", () => {
     const s = sweep(base, [5, 30, 60]);
