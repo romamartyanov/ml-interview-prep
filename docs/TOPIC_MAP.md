@@ -34,7 +34,7 @@ The biggest gaps are classic ML, loss functions and training debugging, which co
 | Initialisation, activations, residuals | Xavier/He init, ReLU/GELU/SwiGLU, why residual connections fix deep nets, vanishing and exploding gradients | Mid | New idea |
 | Regularisation in deep learning | Dropout, weight decay, data augmentation, early stopping, double descent | Mid | Published |
 | Metrics | Precision/recall/F1, ROC-AUC vs PR-AUC, calibration, mAP, ranking metrics | Mid | Published (`metrics`, 2026-12-26) |
-| Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | Taken (Linux, `data-splits-leakage`, 2026-12-31) |
+| Data splits and leakage | Train/val/test, cross-validation, time-based splits, leakage, offline vs online metrics | Senior | Published (`data-splits-leakage`, 2026-12-31) |
 | Imbalanced and noisy data | Resampling, class weights, hard-negative mining, label noise, active learning | Senior | New idea |
 | Mixed precision and numerics | fp32/fp16/bf16/fp8 ranges, loss scaling, where NaNs come from | Senior | Part of a page |
 | Debugging training | Loss spikes and NaNs, overfit-one-batch check, gradient norms, dead units, reading loss curves | Senior | Published |
