@@ -727,7 +727,7 @@ export const asymptoticMax = (M: number) => (M <= 1 ? 0 : Math.sqrt(2 * Math.log
 /** CDF table of Binomial(n, p) counts 0..n. */
 export function binomCdf(n: number, p: number): Float64Array {
   const cdf = new Float64Array(n + 1);
-  // log pmf via the recurrence pmf(k+1) = pmf(k) · (n−k)/(k+1) · p/(1−p), started at the mode for stability
+  // log pmf: log C(n, k) is built up by the recurrence C(n, k+1) = C(n, k) · (n−k)/(k+1); working in logs avoids overflow
   const lp = Math.log(p), lq = Math.log(1 - p);
   const logPmf = new Float64Array(n + 1);
   let lg = 0; // log C(n, k)

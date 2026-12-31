@@ -117,7 +117,7 @@ export default function SplitSchemes({ t }: { t: Record<string, string> }) {
     ...(nested ? [{ label: t["grid.outer"], roles: all.map((i): Role => (outerFold[i] === cfg.outer ? "test" : "train")) }] : []),
     ...view.roles.map((roles, i) => ({ label: fmt(t[nested ? "grid.inner" : cfg.scheme === "time" ? "grid.split" : "grid.fold"], { i: i + 1 }), roles })),
   ];
-  const gl = 58, gr = 4, cellH = 18, rowGap = 4, top = 4;
+  const gl = 66, gr = 4, cellH = 18, rowGap = 4, top = 4;
   const cw = (wg - gl - gr) / TOY_N;
   const bandY = top + rowsOfGrid.length * (cellH + rowGap) + 8;
   const gridH = bandY + 2 * (cellH + rowGap) + 30;
