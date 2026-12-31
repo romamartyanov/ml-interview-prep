@@ -1,0 +1,1092 @@
+# Text of the reasoning-models page. Page structure: src/content/concepts/llm/reasoning-models.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# GRPO itself, the short DeepSeek-R1 summary and distillation basics live on the fine-tuning page; this page links there.
+
+title: { en: "Reasoning models and test-time compute", ru: "Reasoning-модели и test-time compute" }
+summary:
+  en: "How reasoning models spend extra tokens thinking before they answer: chain-of-thought prompting and self-consistency, outcome and process reward models, test-time compute (majority vote, best-of-N, verifier-guided search, longer chains, budget forcing) and its cost, RL with verifiable rewards (reward design, reward hacking, difficulty filtering, groups with no signal, length and truncation), the DeepSeek-R1-Zero and R1 pipeline and what failed, distillation into small models, whether RL teaches new reasoning or sharpens old, serving with thinking budgets, honest evaluation, chain-of-thought faithfulness, and how a Lead decides to adopt, buy or build."
+  ru: "Как reasoning-модели тратят дополнительные токены на размышления перед ответом: chain-of-thought в промпте и self-consistency, outcome- и process-модели награды, test-time compute (голосование большинством, best-of-N, поиск с verifier, длинные цепочки, budget forcing) и его цена, RL с проверяемыми наградами (дизайн награды, reward hacking, отбор задач по сложности, группы без сигнала, длина и обрезка), конвейер DeepSeek-R1-Zero и R1 и что не сработало, distillation в маленькие модели, учит ли RL новому или только заостряет старое, сервинг с бюджетом на размышления, честная оценка, правдивость chain of thought и как Lead решает: внедрять, покупать или строить своё."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper.*
+
+    A normal chat model starts writing the answer right away. A **reasoning model** first writes a long chain of intermediate steps, the **chain of thought** (CoT), and only then the answer. These *thinking tokens* can number in the hundreds or in the tens of thousands. Some APIs hide them and show a summary instead.
+
+    An everyday example. Ask someone "what is 17 × 24?" and demand an answer at once: many will guess. Give them paper, and they write 17 × 20 = 340, 17 × 4 = 68, 340 + 68 = 408. The person did not get smarter. They spent more work on the problem, and each step was easy. A reasoning model does the same with tokens. Every generated token is one more forward pass, so a longer chain means more computation spent on this one question.
+
+    There are two levers:
+
+    1. **Train-time.** Teach the model to use long chains well. Today this is mostly **RL with verifiable rewards** (RLVR). The model solves maths and coding problems, a program checks the final answer, and correct answers are rewarded. The algorithm is on the fine-tuning page, in the [GRPO](../fine-tuning/#grpo) section.
+    2. **Test-time** (*test-time compute*, the compute spent while answering). Let the model think longer, or sample many answers and pick one by majority vote or with a checker.
+
+    Well-known examples. OpenAI o1 (September 2024) was the first widely used one. DeepSeek-R1 (January 2025) came with open weights and a paper on how it was trained. Qwen3 (2025) has a thinking and a non-thinking mode in one model.
+
+    <div class="table-wrap">
+
+    | Helps | Does not help much |
+    |---|---|
+    | maths, competitive programming, logic puzzles | a fact the model does not know (thinking adds no knowledge; retrieval does) |
+    | multi-step planning, debugging, agent tasks with many steps | style and tone: rewriting, translation, small talk |
+    | problems whose answer can be checked | latency-critical paths: autocomplete, voice, a real-time classifier |
+
+    </div>
+
+    The price: thinking tokens are output tokens. You pay for them, they take time to generate, and they fill the [KV cache](../kv-cache/). So the main rule is the same as for [agents](../agents/): **measure on your own task whether more thinking really raises accuracy, and what it costs.**
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже.*
+
+    Обычная чат-модель сразу начинает писать ответ. **Reasoning-модель** (модель-рассуждатель) сначала пишет длинную цепочку промежуточных шагов — **chain of thought** (CoT, цепочку рассуждений) — и только потом ответ. Таких *токенов размышления* (thinking tokens) бывают сотни или десятки тысяч. Некоторые API их прячут и показывают только краткое содержание.
+
+    Пример из жизни. Спросите человека «сколько будет 17 × 24?» и потребуйте ответ сразу — многие угадывают. Дайте бумагу, и он напишет: 17 × 20 = 340, 17 × 4 = 68, 340 + 68 = 408. Человек не стал умнее. Он потратил на задачу больше работы, и каждый шаг был простым. Reasoning-модель делает то же самое токенами. Каждый сгенерированный токен — это ещё один прямой проход, поэтому длинная цепочка — это больше вычислений, потраченных на один вопрос.
+
+    Рычагов два:
+
+    1. **На обучении (train-time).** Научить модель хорошо пользоваться длинными цепочками. Сегодня это в основном **RL с проверяемыми наградами** (RL with verifiable rewards, RLVR). Модель решает задачи по математике и программированию, программа проверяет итоговый ответ, и правильные ответы получают награду (reward). Сам алгоритм — на странице про fine-tuning, в разделе про [GRPO](../fine-tuning/#grpo).
+    2. **На инференсе** (*test-time compute* — вычисления в момент ответа). Дать модели думать дольше или сгенерировать много ответов и выбрать один голосованием большинством (majority vote) или с помощью проверки.
+
+    Известные примеры. OpenAI o1 (сентябрь 2024) — первая массово используемая такая модель. DeepSeek-R1 (январь 2025) вышла с открытыми весами и статьёй о том, как её обучали. У Qwen3 (2025) режимы с размышлением и без живут в одной модели.
+
+    <div class="table-wrap">
+
+    | Помогает | Помогает мало |
+    |---|---|
+    | математика, олимпиадное программирование, логические задачи | факт, которого модель не знает (размышления не добавляют знаний, это делает поиск — retrieval) |
+    | многошаговое планирование, отладка, задачи агентов из многих шагов | стиль и тон: переписать текст, перевести, поболтать |
+    | задачи, ответ на которые можно проверить | места, где важна задержка: автодополнение, голос, классификатор в реальном времени |
+
+    </div>
+
+    Цена: токены размышления — это выходные токены. За них платят, их долго генерировать, и они заполняют [KV cache](../kv-cache/). Поэтому главное правило то же, что и для [агентов](../agents/): **измерьте на своей задаче, растёт ли точность от размышлений на самом деле и сколько это стоит.**
+
+# ---------- from prompting to training ----------
+h.cot: { en: "From prompting to training: chain of thought, self-consistency, verifiers", ru: "От промпта к обучению: chain of thought, self-consistency, verifier" }
+cot.body:
+  en: |
+    Reasoning models grew out of three older ideas. All three are still used, and each is a common interview question.
+
+    **Chain-of-thought prompting** (Wei et al., 2022). Put a few examples in the prompt where the answer comes after written-out steps. On multi-step maths and logic this helped a lot, but mainly in large models. Smaller models often wrote fluent but wrong steps, and their accuracy did not improve.
+
+    **Zero-shot CoT** (Kojima et al., 2022). No examples at all: just add "Let's think step by step" before the answer. With InstructGPT (text-davinci-002) this raised accuracy on MultiArith from 17.7% to 78.7% and on GSM8K from 10.4% to 40.7%.
+
+    **Self-consistency** (Wang et al., 2022). Sample several chains of thought with temperature, take the final answer of each, and return the most common one (*majority vote*). The idea: many paths lead to the right answer, while wrong chains tend to end in *different* wrong answers. It is still a strong baseline. It is also the "majority vote" of the next section; see best-of-N on the [decoding](../decoding/#search) page too.
+
+    **Why prompting alone hits a limit.** A prompt can ask for steps. It cannot teach the model *which* steps lead to correct answers, or how to notice and fix its own mistake. And the model never learns whether its answer was right. Training closes this gap: the model learns from the outcomes of its own attempts.
+
+    **Verifiers and reward models.** Something must judge an answer: at test time, to pick among samples, or in training, to give a reward. There are three kinds:
+
+    <div class="table-wrap">
+
+    | Judge | What it scores | Example | Weak point |
+    |---|---|---|---|
+    | **Rule-based checker** | the final answer, with a program | exact match with the reference number; unit tests | exists only for checkable tasks; loose parsing can be gamed |
+    | **Outcome reward model (ORM)** | the whole solution, one score | a model trained to predict "is this solution correct?" | it is learned, so it makes mistakes the policy can exploit |
+    | **Process reward model (PRM)** | every step | a model that marks each step as correct or wrong | step labels are expensive; "what is a step" is fuzzy |
+
+    </div>
+
+    Cobbe et al. (2021, the GSM8K paper) trained a verifier to rank sampled solutions. At test time they generated many candidates and returned the one the verifier ranked highest. They reported that this scaled better with more training data than fine-tuning alone.
+  ru: |
+    Reasoning-модели выросли из трёх более старых идей. Всеми тремя пользуются до сих пор, и про каждую часто спрашивают на собеседованиях.
+
+    **Chain-of-thought в промпте** (Wei et al., 2022). В промпт кладут несколько примеров, где ответ идёт после расписанных шагов. На многошаговой математике и логике это сильно помогло, но в основном большим моделям. Маленькие модели часто писали гладкие, но неверные шаги, и точность у них не росла.
+
+    **Zero-shot CoT** (Kojima et al., 2022). Вообще без примеров: перед ответом просто добавляют «Let's think step by step» («давай думать шаг за шагом»). С InstructGPT (text-davinci-002) это подняло точность на MultiArith с 17,7% до 78,7%, а на GSM8K — с 10,4% до 40,7%.
+
+    **Self-consistency** (Wang et al., 2022). Сгенерировать с температурой несколько цепочек рассуждений, взять итоговый ответ каждой и вернуть самый частый (*голосование большинством, majority vote*). Идея: к правильному ответу ведёт много путей, а неверные цепочки обычно заканчиваются *разными* неверными ответами. Это до сих пор сильный baseline. Это же и есть «majority vote» из следующего раздела; см. также best-of-N на странице про [декодирование](../decoding/#search).
+
+    **Почему одного промпта мало.** Промпт может попросить шаги. Но он не научит модель, *какие* шаги ведут к правильному ответу и как заметить и исправить свою ошибку. К тому же модель так и не узнаёт, был ли её ответ верным. Обучение закрывает этот разрыв: модель учится на результатах своих же попыток.
+
+    **Verifier и модели награды (reward models).** Кто-то должен оценивать ответ: на инференсе — чтобы выбрать из нескольких, на обучении — чтобы дать награду. Есть три вида:
+
+    <div class="table-wrap">
+
+    | Судья | Что оценивает | Пример | Слабое место |
+    |---|---|---|---|
+    | **Проверка по правилам** (rule-based checker) | итоговый ответ, программой | точное совпадение с эталонным числом; unit-тесты | есть только для проверяемых задач; нестрогий разбор ответа можно обмануть |
+    | **Outcome reward model (ORM)** | всё решение, одной оценкой | модель, обученная предсказывать «это решение верное?» | она обучена, значит ошибается, и policy может этим пользоваться |
+    | **Process reward model (PRM)** | каждый шаг | модель, которая помечает каждый шаг верным или неверным | разметка шагов дорогая; что считать «шагом» — неясно |
+
+    </div>
+
+    Cobbe et al. (2021, статья с GSM8K) обучили verifier ранжировать сгенерированные решения. На инференсе они генерировали много кандидатов и возвращали тот, который verifier ставил выше всех. Они сообщили, что с ростом обучающих данных это масштабируется лучше, чем один fine-tuning.
+
+prm.teaser: { en: "PRM800K and process vs outcome supervision, Math-Shepherd's automatic step labels, PRM-guided search, and why PRMs are hard to use as an RL reward.", ru: "PRM800K и разметка процесса против разметки результата, автоматические метки шагов в Math-Shepherd, поиск под управлением PRM и почему PRM трудно сделать наградой в RL." }
+prm.body:
+  en: |
+    Why it matters: "ORM or PRM?" is a standard Senior question, and the honest answer has changed since 2023.
+
+    **Let's Verify Step by Step** (Lightman et al., OpenAI, 2023). People labelled each step of model-written solutions to MATH problems as positive, negative or neutral. The dataset, **PRM800K**, has about 800,000 step-level labels. The PRM scores a whole solution by combining its step scores (the paper multiplies the per-step probabilities of being correct). When used to pick the best of many samples, the process-supervised model beat an outcome-supervised one. It solved 78% of problems from a representative subset of the MATH test set. Note the setting: this is **reranking samples at test time**, with a large base model and expensive human labels.
+
+    **Math-Shepherd** (Wang et al., 2023) removed the human labels. For each step of a solution, the model finishes the solution from that point several times. If some of these completions reach the correct final answer, the step counts as good (or its label is the share that do). This is a Monte Carlo estimate of "can you still win from here?". It is cheap to scale, but noisy: a wrong step can still be followed by a lucky right answer.
+
+    **PRM-guided search.** A PRM can score unfinished solutions, so it can steer generation, not only rerank finished answers:
+
+    - **Beam search over steps:** generate several next steps for each partial solution, keep the ones with the best PRM score, continue.
+    - **Lookahead:** roll each candidate step a little further before scoring it.
+    - **Weighted voting:** for each final answer, add up the PRM scores of the solutions that reach it, instead of counting votes.
+
+    **Why PRMs are hard to use as an RL reward.** The DeepSeek-R1 paper lists PRM under "unsuccessful attempts". It is hard to define a step in general reasoning. It is hard to tell whether an intermediate step is correct. A model-based PRM invites reward hacking, and retraining it adds cost and complexity. Their conclusion: a PRM is useful for reranking or guided search, but in large-scale RL its benefit was small compared with its cost. Most open reasoning recipes since then reward only the final outcome.
+  ru: |
+    Почему это важно: «ORM или PRM?» — стандартный вопрос на Senior, и честный ответ изменился с 2023 года.
+
+    **Let's Verify Step by Step** (Lightman et al., OpenAI, 2023). Люди размечали каждый шаг решений задач MATH, написанных моделью: положительный, отрицательный или нейтральный. В датасете **PRM800K** около 800 000 меток на уровне шагов. PRM оценивает решение целиком, объединяя оценки шагов (в статье перемножают вероятности того, что каждый шаг верный). Когда модель с разметкой процесса (process supervision) выбирала лучшее из многих решений, она обошла модель с разметкой только результата (outcome supervision). Она решила 78% задач из представительного подмножества теста MATH. Обратите внимание на условия: это **переранжирование ответов на инференсе**, с большой базовой моделью и дорогой ручной разметкой.
+
+    **Math-Shepherd** (Wang et al., 2023) обошёлся без ручной разметки. Для каждого шага решения модель несколько раз дописывает решение с этого места. Если часть продолжений приходит к правильному ответу, шаг считается хорошим (или меткой служит доля таких продолжений). Это оценка Монте-Карло для вопроса «можно ли отсюда ещё победить?». Масштабировать дёшево, но шумно: после неверного шага тоже может случайно получиться верный ответ.
+
+    **Поиск под управлением PRM.** PRM умеет оценивать незаконченные решения, поэтому может направлять генерацию, а не только переранжировать готовые ответы:
+
+    - **Beam search по шагам:** для каждого незаконченного решения сгенерировать несколько следующих шагов, оставить те, у которых лучшая оценка PRM, продолжить.
+    - **Заглядывание вперёд (lookahead):** прежде чем оценивать шаг-кандидат, немного его продолжить.
+    - **Взвешенное голосование:** для каждого итогового ответа сложить оценки PRM у решений, которые к нему пришли, вместо подсчёта голосов.
+
+    **Почему PRM трудно сделать наградой в RL.** В статье про DeepSeek-R1 PRM стоит в разделе «неудачные попытки». В общем рассуждении трудно определить, что такое шаг. Трудно понять, верен ли промежуточный шаг. PRM на основе модели провоцирует reward hacking, а переобучать его — лишние затраты и сложность. Их вывод: PRM полезен для переранжирования или направленного поиска, но в большом RL его польза была маленькой по сравнению с ценой. Большинство открытых рецептов с тех пор награждают только итоговый результат.
+
+# ---------- test-time compute ----------
+h.ttc: { en: "Test-time compute: more samples or longer thinking", ru: "Test-time compute: больше ответов или дольше думать" }
+ttc.body:
+  en: |
+    You can spend extra compute on one question in two directions:
+
+    - **Parallel:** sample $N$ independent answers, then pick one. It is easy to run: the samples share the prompt's cache and run as one batch. The wait is set by the slowest sample, not by the sum of all of them.
+    - **Sequential:** one longer chain. The model checks its work, goes back, tries another approach or revises an earlier draft. Each new token can use everything before it, but the wait grows with every token.
+
+    How to pick one answer out of $N$:
+
+    <div class="table-wrap">
+
+    | Method | Needs | Gets better with $N$ until… |
+    |---|---|---|
+    | **Majority vote** (self-consistency) | final answers you can compare (a number, an option) | it settles on the model's most common answer, right or wrong |
+    | **Best-of-N with a perfect checker** | a checker that is always right, such as tests that fully specify the task | almost every problem the model can solve at all is solved: this is just pass@N |
+    | **Best-of-N with a reward model** | a learned ORM or PRM | the reward model's errors start to win: more samples give more chances to find a wrong answer it likes |
+    | **PRM-guided search** | a PRM that scores partial solutions | as in the row above; it helps most when the budget is small |
+
+    </div>
+
+    The chart below runs these selection rules on a toy set of problems of different difficulty and shows the token cost next to accuracy.
+  ru: |
+    Дополнительные вычисления на один вопрос можно тратить в двух направлениях:
+
+    - **Параллельно:** сгенерировать $N$ независимых ответов и выбрать один. Это легко запускать: ответы делят кэш промпта и идут одним batch. Время ожидания задаёт самый медленный ответ, а не сумма всех.
+    - **Последовательно:** одна более длинная цепочка. Модель проверяет себя, возвращается назад, пробует другой подход или переделывает черновик. Каждый новый токен может опираться на всё, что было до него, но ожидание растёт с каждым токеном.
+
+    Как выбрать один ответ из $N$:
+
+    <div class="table-wrap">
+
+    | Метод | Что нужно | Улучшается с ростом $N$, пока… |
+    |---|---|---|
+    | **Голосование большинством** (self-consistency) | итоговые ответы, которые можно сравнить (число, вариант) | не остановится на самом частом ответе модели, верном или нет |
+    | **Best-of-N с идеальной проверкой** | проверка, которая никогда не ошибается, например тесты, полностью задающие задачу | почти каждая задача, которую модель вообще может решить, решена: это просто pass@N |
+    | **Best-of-N с моделью награды** | обученная ORM или PRM | не начнут побеждать ошибки модели награды: больше ответов — больше шансов найти неверный, который ей нравится |
+    | **Поиск под управлением PRM** | PRM, который оценивает незаконченные решения | как в строке выше; больше всего помогает при маленьком бюджете |
+
+    </div>
+
+    График ниже запускает эти правила выбора на игрушечном наборе задач разной сложности и показывает цену в токенах рядом с точностью.
+ttc.after:
+  en: |
+    Two lessons carry over to real systems. First, the selection rule matters as much as the number of samples: voting and an imperfect reward model both level off, and only a reliable checker keeps turning extra samples into solved problems. Second, cost grows linearly with $N$ while accuracy does not, so the first few samples buy the most.
+  ru: |
+    В реальные системы переносятся два урока. Первый: правило выбора важно не меньше числа ответов. И голосование, и неидеальная модель награды выходят на плато, и только надёжная проверка продолжает превращать новые ответы в решённые задачи. Второй: цена растёт линейно с $N$, а точность — нет, поэтому больше всего дают первые несколько ответов.
+
+# ---------- math and cost ----------
+h.math: { en: "The math: voting, verification and cost", ru: "Математика: голосование, проверка и цена" }
+math.body:
+  en: |
+    Take one problem. Each sample gives a correct final answer with probability $p$. Draw $N$ samples with final answers $a_1, \dots, a_N$.
+
+    **Majority vote:**
+
+    $$
+    \hat a = \arg\max_{a} \sum_{i=1}^{N} \mathbb{1}[a_i = a]
+    $$
+
+    In words: count how often each final answer appears and return the most frequent one. As $N$ grows, the vote settles on the model's *most likely* answer. So voting removes random slips, not systematic errors. Suppose the right answer comes out 40% of the time and every wrong answer less often: voting tends to the right answer. If one wrong answer comes out 50% of the time, more samples make the vote wrong more reliably.
+
+    **Best-of-N with a perfect checker:**
+
+    $$
+    \text{pass@}N = 1 - (1 - p)^N
+    $$
+
+    In words: the chance that at least one of $N$ independent samples is right. Example: $p$ = 0.3, $N$ = 8 gives $1 - 0.7^8 = 1 - 0.058 = 0.942$. This is strong, but only if a checker can find that one right sample. To estimate pass@k from $n$ samples, use the unbiased estimator on the [metrics](../../core/metrics/#gen) page.
+
+    **Best-of-N with a reward model** $R$: return $\arg\max_i R(y_i)$, the sample the reward model likes most. If $R$ sometimes gives wrong answers a high score, the chance that the top sample is one of them grows with $N$. Gao et al. (2023) measured this over-optimisation for best-of-n sampling; see [evaluating during training](../../core/training-eval/#pref).
+
+    **Cost.** Every sample pays for its thinking and its answer:
+
+    $$
+    \text{output tokens per question} = N \times (T_\text{think} + T_\text{answer})
+    $$
+
+    Worked example, with a **made-up price** of \$10 per million output tokens (real prices differ a lot by model; input tokens are left out):
+
+    <div class="table-wrap">
+
+    | Setup | Output tokens per question | Cost per question | Per 100,000 questions |
+    |---|---|---|---|
+    | short answer, no thinking | 300 | \$0.003 | \$300 |
+    | one reasoning sample: 4,000 thinking + 300 answer | 4,300 | \$0.043 | \$4,300 |
+    | 8 reasoning samples + majority vote | 8 × 4,300 = 34,400 | \$0.344 | \$34,400 |
+
+    </div>
+
+    Eight samples cost about 115 times the short answer (34,400 / 300 ≈ 115). The real question is whether the accuracy gain is worth that.
+
+    **Latency.** Assume 50 tokens per second per sequence, that is 20 ms per token (check your own serving numbers):
+
+    - short answer: 300 / 50 = **6 s** for the full answer, and the first words appear much sooner;
+    - one reasoning sample: 4,300 / 50 = **86 s**, and the user sees the answer only after the thinking ends;
+    - 8 samples in parallel: still about **86 s**, set by the longest sample, plus a little because a bigger batch makes each step slower;
+    - sequential, with 16,000 thinking tokens: 16,300 / 50 = **326 s**.
+
+    So parallel sampling multiplies the cost, and sequential thinking multiplies the wait.
+
+    **Memory.** Take an 8B-class model with 128 KiB of KV cache per token (worked out on the [KV cache](../kv-cache/#math) page) and a 500-token prompt:
+
+    - short answer: (500 + 300) × 128 KiB = **100 MiB**;
+    - one reasoning sample: (500 + 4,300) × 128 KiB = **600 MiB**;
+    - 8 samples sharing the prompt: (500 + 8 × 4,300) × 128 KiB = 34,900 × 128 KiB ≈ **4.26 GiB**.
+
+    One 8-sample reasoning request holds as much cache as about 43 short requests (4,467,200 KiB / 102,400 KiB ≈ 43.6). That is fewer users per GPU.
+  ru: |
+    Возьмём одну задачу. Каждый ответ даёт верный итог с вероятностью $p$. Сгенерируем $N$ ответов с итогами $a_1, \dots, a_N$.
+
+    **Голосование большинством:**
+
+    $$
+    \hat a = \arg\max_{a} \sum_{i=1}^{N} \mathbb{1}[a_i = a]
+    $$
+
+    Словами: посчитать, сколько раз встречается каждый итоговый ответ, и вернуть самый частый. С ростом $N$ голосование сходится к *самому вероятному* ответу модели. Значит, голосование убирает случайные промахи, но не систематические ошибки. Пусть верный ответ выходит в 40% случаев, а каждый неверный — реже: голосование тянется к верному. Если же один неверный ответ выходит в 50% случаев, то чем больше ответов, тем надёжнее голосование ошибается.
+
+    **Best-of-N с идеальной проверкой:**
+
+    $$
+    \text{pass@}N = 1 - (1 - p)^N
+    $$
+
+    Словами: шанс, что хотя бы один из $N$ независимых ответов верный. Пример: $p$ = 0,3, $N$ = 8 даёт $1 - 0{,}7^8 = 1 - 0{,}058 = 0{,}942$. Это сильно, но только если проверка умеет найти этот один верный ответ. Чтобы оценить pass@k по $n$ ответам, используйте несмещённую оценку со страницы про [метрики](../../core/metrics/#gen).
+
+    **Best-of-N с моделью награды** $R$: вернуть $\arg\max_i R(y_i)$ — ответ, который модели награды нравится больше всех. Если $R$ иногда ставит высокую оценку неверным ответам, шанс, что лучший по оценке ответ окажется одним из них, растёт с $N$. Gao et al. (2023) измерили такую переоптимизацию для best-of-n; см. [оценку во время обучения](../../core/training-eval/#pref).
+
+    **Цена.** Каждый ответ платит за свои размышления и свой итог:
+
+    $$
+    \text{output tokens per question} = N \times (T_\text{think} + T_\text{answer})
+    $$
+
+    Пример с **выдуманной ценой** \$10 за миллион выходных токенов (настоящие цены сильно различаются между моделями; входные токены не считаем):
+
+    <div class="table-wrap">
+
+    | Вариант | Выходных токенов на вопрос | Цена вопроса | На 100 000 вопросов |
+    |---|---|---|---|
+    | короткий ответ без размышлений | 300 | \$0,003 | \$300 |
+    | один ответ с размышлением: 4 000 токенов размышления + 300 ответа | 4 300 | \$0,043 | \$4 300 |
+    | 8 ответов с размышлением + голосование | 8 × 4 300 = 34 400 | \$0,344 | \$34 400 |
+
+    </div>
+
+    Восемь ответов стоят примерно в 115 раз дороже короткого (34 400 / 300 ≈ 115). Настоящий вопрос — стоит ли прирост точности таких денег.
+
+    **Задержка.** Допустим, 50 токенов в секунду на одну последовательность, то есть 20 мс на токен (сверьтесь со своими цифрами сервинга):
+
+    - короткий ответ: 300 / 50 = **6 с** на весь ответ, а первые слова появляются намного раньше;
+    - один ответ с размышлением: 4 300 / 50 = **86 с**, и пользователь видит ответ только после конца размышлений;
+    - 8 ответов параллельно: всё ещё около **86 с** — их задаёт самый длинный ответ, плюс немного, потому что больший batch делает каждый шаг медленнее;
+    - последовательно, с 16 000 токенов размышления: 16 300 / 50 = **326 с**.
+
+    Итак, параллельные ответы умножают цену, а последовательные размышления умножают ожидание.
+
+    **Память.** Возьмём модель класса 8B со 128 KiB KV cache на токен (расчёт — на странице про [KV cache](../kv-cache/#math)) и промпт на 500 токенов:
+
+    - короткий ответ: (500 + 300) × 128 KiB = **100 MiB**;
+    - один ответ с размышлением: (500 + 4 300) × 128 KiB = **600 MiB**;
+    - 8 ответов с общим промптом: (500 + 8 × 4 300) × 128 KiB = 34 900 × 128 KiB ≈ **4,26 GiB**.
+
+    Один запрос с 8 ответами держит столько же кэша, сколько примерно 43 коротких запроса (4 467 200 KiB / 102 400 KiB ≈ 43,6). Значит, меньше пользователей на одну GPU.
+
+ttcdeep.teaser: { en: "Compute-optimal allocation by difficulty (Snell et al.), sequential revision vs parallel samples, budget forcing in s1, and o1's two scaling curves.", ru: "Распределение вычислений по сложности (Snell et al.), последовательные правки против параллельных ответов, budget forcing в s1 и две кривые масштабирования o1." }
+ttcdeep.body:
+  en: |
+    Why it matters: "you have a fixed compute budget per query, how do you spend it?" is the central Senior question on this topic.
+
+    **Compute-optimal scaling** (Snell et al., 2024). The paper studied two ways to use test-time compute on MATH. One was search against a PRM verifier. The other was letting the model revise its own answer step by step (with a model fine-tuned to revise). The main finding: the best method depends on how hard the problem is for the model. Roughly, in their setting:
+
+    - On easier problems, sequential revisions beat parallel samples. The first answer is nearly right and needs polishing.
+    - On harder problems, a mix of sequential and parallel did better. The model needs to explore different approaches.
+    - Beam search with the PRM helped most at small budgets and on harder problems. On easy problems with a large budget it over-optimised the PRM, and plain best-of-N did as well or better.
+
+    Besides an oracle that uses the true answers, they also estimated difficulty without them, from a verifier's scores on the model's own samples, and picked the strategy per question. This *compute-optimal* allocation beat best-of-N while using about 4× less test-time compute. In a FLOPs-matched comparison, on problems where the small model already had some success, it plus extra test-time compute beat a model about 14× larger. On the hardest problems, spending the compute on pretraining a bigger model was still better. Quote these as "in their setting": specific models, MATH and their verifiers.
+
+    **Budget forcing** (s1, Muennighoff et al., 2025). The authors fine-tuned Qwen2.5-32B-Instruct on only 1,000 curated questions with reasoning traces (the s1K set). Then they controlled the thinking length at decode time:
+
+    - to stop early, append the end-of-thinking delimiter, so the model moves on to the answer;
+    - to think longer, block the end-of-thinking delimiter and append "Wait". The model then often re-checks its work and fixes mistakes.
+
+    Accuracy grew with the thinking budget, up to a point. Forcing more and more "Wait"s eventually stops helping. The same mechanism sits under the "thinking budget" knobs of serving systems (see the serving section).
+
+    **o1's two curves.** OpenAI's post "Learning to reason with LLMs" (September 2024) described o1 as trained with large-scale RL to think in a long chain before answering. It showed AIME accuracy rising smoothly with more RL training compute and, separately, with more thinking at test time. The message: test-time compute became a second axis to scale, next to model size and data.
+
+    **A Senior answer to "fixed budget per query":**
+
+    1. Estimate difficulty cheaply: a short first attempt, the model's confidence, or whether 2–3 samples agree.
+    2. Easy: one short answer. Medium: longer thinking, or a few samples with a vote. Hard and checkable: many samples plus the checker.
+    3. Stop early when the answer is decided: once the leading answer can no longer be overtaken, more samples change nothing.
+    4. Measure accuracy per token on your own data before choosing. The curves differ by task and by model.
+  ru: |
+    Почему это важно: «у вас фиксированный бюджет вычислений на запрос — как его потратить?» — центральный вопрос на Senior по этой теме.
+
+    **Оптимальное по вычислениям масштабирование** (Snell et al., 2024). Статья изучала два способа тратить test-time compute на MATH. Первый — поиск с PRM в роли verifier. Второй — модель последовательно правит собственный ответ (для этого модель дообучили на правках). Главный вывод: лучший метод зависит от того, насколько задача трудна для модели. Примерно, в их условиях:
+
+    - На более лёгких задачах последовательные правки обходили параллельные ответы. Первый ответ почти верен, его нужно лишь доработать.
+    - На более трудных задачах лучше работала смесь последовательного и параллельного. Модели нужно попробовать разные подходы.
+    - Beam search с PRM помогал больше всего при маленьком бюджете и на трудных задачах. На лёгких задачах с большим бюджетом он переоптимизировал PRM, и обычный best-of-N был не хуже или лучше.
+
+    Кроме оракула, который знает правильные ответы, они оценивали сложность и без них — по оценкам verifier на ответах самой модели — и выбирали стратегию для каждого вопроса. Такое *оптимальное по вычислениям* (compute-optimal) распределение обошло best-of-N, потратив примерно в 4 раза меньше вычислений на инференсе. В сравнении при равных FLOPs, на задачах, где маленькая модель уже иногда справлялась, она вместе с дополнительным test-time compute обошла модель примерно в 14 раз больше. На самых трудных задачах потратить вычисления на предобучение большей модели всё равно было выгоднее. Цитируйте это как «в их условиях»: конкретные модели, MATH и их verifier.
+
+    **Budget forcing** (s1, Muennighoff et al., 2025). Авторы дообучили Qwen2.5-32B-Instruct всего на 1 000 отобранных вопросов с цепочками рассуждений (набор s1K). Затем они управляли длиной размышлений прямо при генерации:
+
+    - чтобы остановить раньше, дописать разделитель конца размышлений, и модель переходит к ответу;
+    - чтобы думать дольше, запретить разделитель конца размышлений и дописать «Wait» («Подожди»). Тогда модель часто перепроверяет себя и исправляет ошибки.
+
+    Точность росла с бюджетом размышлений, но до какого-то предела. Если навязывать всё больше «Wait», в какой-то момент это перестаёт помогать. Тот же механизм лежит под настройками «бюджета размышлений» в системах сервинга (см. раздел про сервинг).
+
+    **Две кривые o1.** В посте OpenAI «Learning to reason with LLMs» (сентябрь 2024) o1 описана как модель, обученная большим RL думать длинной цепочкой перед ответом. Там показано, что точность на AIME плавно растёт с ростом вычислений на RL-обучение и, отдельно, с ростом размышлений на инференсе. Смысл: test-time compute стал второй осью масштабирования, рядом с размером модели и данными.
+
+    **Ответ уровня Senior на «фиксированный бюджет на запрос»:**
+
+    1. Дёшево оценить сложность: короткая первая попытка, уверенность модели или совпадают ли 2–3 ответа.
+    2. Лёгкая задача — один короткий ответ. Средняя — размышление подлиннее или несколько ответов с голосованием. Трудная и проверяемая — много ответов плюс проверка.
+    3. Останавливаться рано, когда ответ уже решён: если лидера уже нельзя обогнать, новые ответы ничего не меняют.
+    4. Прежде чем выбирать, измерить точность на токен на своих данных. Кривые разные для разных задач и моделей.
+
+# ---------- code ----------
+h.code: { en: "Code: voting, best-of-N and a rule-based reward", ru: "Код: голосование, best-of-N и награда по правилам" }
+code.body:
+  en: |
+    The selection rules and an R1-Zero-style reward in plain Python. The drill builds a stricter checker and the training-side pieces (group advantages, silent groups) plus majority vote and maj@k in numpy.
+
+    ```python
+    import re
+    from collections import Counter
+
+    def extract_answer(text):
+        """Last \\boxed{...} in the text, or None (for example, the output was cut off)."""
+        found = re.findall(r"\\boxed\{([^{}]*)\}", text)
+        return found[-1].strip() if found else None
+
+    def majority_vote(samples):
+        answers = [a for a in map(extract_answer, samples) if a is not None]
+        return Counter(answers).most_common(1)[0][0] if answers else None
+
+    def best_of_n(samples, score):        # score: a checker or a reward model
+        return max(samples, key=score)
+
+    def reward(text, gold):
+        """Rule-based reward: accuracy and format, kept separate for logging."""
+        fmt = 1.0 if re.fullmatch(r"(?s)\s*<think>.+?</think>.+", text) else 0.0
+        ans = extract_answer(text)
+        acc = 1.0 if ans is not None and ans == gold else 0.0
+        return acc, fmt                   # e.g. total = acc + 0.1 * fmt (made-up weight)
+
+    def silent_share(q, G):
+        """Share of GRPO groups where all G samples get the same 0/1 reward."""
+        return q**G + (1 - q)**G
+    ```
+
+    Things to notice:
+
+    - **The parser is part of the reward.** This regex fails on nested braces such as `\boxed{\frac{1}{2}}`, and string equality says "0.5" ≠ "1/2". Real checkers parse LaTeX and compare the maths, for example Hugging Face's Math-Verify library. A loose checker is a reward-hacking hole. A too strict one marks right answers wrong, and that makes the reward noisy.
+    - **No answer means reward 0.** A chain cut off at the length limit has no `\boxed{}`. Log how often this happens: it is a separate failure from "wrong answer".
+    - **Log accuracy and format separately.** The format reward reaches 100% early, and a total that rises only because of it says nothing about reasoning.
+    - **Majority vote skips samples with no answer.** Decide how to break ties, and what to return when no sample has an answer.
+  ru: |
+    Правила выбора и награда в стиле R1-Zero на обычном Python. В drill вы соберёте на numpy более строгую проверку, части для обучения (advantage по группе, группы без сигнала), а также голосование большинством и maj@k.
+
+    ```python
+    import re
+    from collections import Counter
+
+    def extract_answer(text):
+        """Последний \\boxed{...} в тексте или None (например, вывод обрезан)."""
+        found = re.findall(r"\\boxed\{([^{}]*)\}", text)
+        return found[-1].strip() if found else None
+
+    def majority_vote(samples):
+        answers = [a for a in map(extract_answer, samples) if a is not None]
+        return Counter(answers).most_common(1)[0][0] if answers else None
+
+    def best_of_n(samples, score):        # score: проверка или модель награды
+        return max(samples, key=score)
+
+    def reward(text, gold):
+        """Награда по правилам: точность и формат, раздельно для логов."""
+        fmt = 1.0 if re.fullmatch(r"(?s)\s*<think>.+?</think>.+", text) else 0.0
+        ans = extract_answer(text)
+        acc = 1.0 if ans is not None and ans == gold else 0.0
+        return acc, fmt                   # например, total = acc + 0.1 * fmt (вес выдуман)
+
+    def silent_share(q, G):
+        """Доля групп GRPO, где все G ответов получили одинаковую награду 0/1."""
+        return q**G + (1 - q)**G
+    ```
+
+    На что обратить внимание:
+
+    - **Парсер — часть награды.** Это регулярное выражение ломается на вложенных скобках вроде `\boxed{\frac{1}{2}}`, а сравнение строк считает, что «0.5» ≠ «1/2». Настоящие проверки разбирают LaTeX и сравнивают математику, например библиотека Math-Verify от Hugging Face. Нестрогая проверка — дыра для reward hacking. Слишком строгая помечает верные ответы неверными, и награда становится шумной.
+    - **Нет ответа — награда 0.** У цепочки, обрезанной на лимите длины, нет `\boxed{}`. Логируйте, как часто это случается: это отдельная поломка, не то же самое, что «неверный ответ».
+    - **Точность и формат логируйте раздельно.** Награда за формат рано доходит до 100%, и общая награда, которая растёт только из-за неё, ничего не говорит о рассуждениях.
+    - **Голосование пропускает ответы без итога.** Решите, как разбивать ничьи и что возвращать, если итога нет ни у одного ответа.
+
+# ---------- training with RL ----------
+h.train: { en: "Training reasoning models: RL with verifiable rewards", ru: "Обучение reasoning-моделей: RL с проверяемыми наградами" }
+train.intro:
+  en: |
+    The training loop, one step at a time (the algorithm itself is in the [GRPO](../fine-tuning/#grpo) section of the fine-tuning page):
+
+    1. Take a batch of problems with checkable answers.
+    2. For each problem, sample a **group** of $G$ answers from the current model, each with its chain of thought. These samples are called **rollouts**.
+    3. A checker scores each answer: 1 if correct, 0 if not, sometimes plus a small reward for the right format.
+    4. Compare each answer's reward with the rest of its group (the *advantage*). Update the model so that better-than-average answers become more likely.
+
+    Nobody writes the chains of thought. The model writes them, and only the final answer is judged. Whatever habits lead to correct answers more often get reinforced: checking the work, trying another approach, thinking longer on hard problems.
+
+    One consequence matters a lot for the data. The model learns only from groups whose rewards *differ*. If all $G$ answers are right, or all are wrong, every advantage is 0, and the problem teaches nothing in this step. So the useful training problems are the ones the current model solves *sometimes*.
+
+    The chart below shows how often such "silent" groups appear, depending on group size and problem difficulty. A second view shows, on a toy policy, what RL does to pass@1 and to pass@k.
+  ru: |
+    Цикл обучения по шагам (сам алгоритм — в разделе про [GRPO](../fine-tuning/#grpo) на странице про fine-tuning):
+
+    1. Взять batch задач с проверяемыми ответами.
+    2. Для каждой задачи сгенерировать текущей моделью **группу** из $G$ ответов, каждый со своей цепочкой рассуждений. Такие прогоны называют **rollout**.
+    3. Проверка оценивает каждый ответ: 1, если верный, 0, если нет, иногда плюс небольшая награда за правильный формат.
+    4. Сравнить награду каждого ответа с остальной группой (это *advantage*, преимущество). Обновить модель так, чтобы ответы лучше среднего стали вероятнее.
+
+    Цепочки рассуждений никто не пишет. Их пишет сама модель, а оценивается только итоговый ответ. Закрепляются те привычки, которые чаще ведут к верным ответам: проверить себя, попробовать другой подход, дольше думать над трудной задачей.
+
+    Из этого следует важная вещь для данных. Модель учится только на группах, где награды *различаются*. Если все $G$ ответов верны или все неверны, все advantage равны 0, и задача на этом шаге ничему не учит. Поэтому полезные для обучения задачи — те, которые текущая модель решает *иногда*.
+
+    График ниже показывает, как часто встречаются такие «молчащие» группы в зависимости от размера группы и сложности задачи. Второй вид показывает на игрушечной policy, что RL делает с pass@1 и с pass@k.
+train.after:
+  en: |
+    Silent groups waste generation, which is the most expensive part of an RL step. That is why recipes filter problems by difficulty and why larger groups help on problems the model rarely solves. The second view previews a debate covered further down: RL can raise pass@1 a lot while changing pass@k at large k much less.
+  ru: |
+    Молчащие группы зря тратят генерацию — самую дорогую часть шага RL. Поэтому рецепты отбирают задачи по сложности, и поэтому группы побольше помогают на задачах, которые модель решает редко. Второй вид — заход на спор, о котором ниже: RL может сильно поднять pass@1 и намного слабее изменить pass@k при большом k.
+
+traindeep.teaser: { en: "Reward design and how checkers still get hacked, data and difficulty filtering, silent groups as a formula and dynamic sampling, length growth and truncation, the DAPO and Dr. GRPO fixes.", ru: "Дизайн награды и как проверки всё равно обманывают, данные и отбор по сложности, молчащие группы формулой и dynamic sampling, рост длины и обрезка, исправления DAPO и Dr. GRPO." }
+traindeep.body:
+  en: |
+    Why it matters: an RLVR run is mostly expensive generation, and most failures come from the reward and the data, not from the optimiser.
+
+    **Reward design.**
+
+    - **Accuracy:** the final answer matches the reference. For maths, parse the answer from a fixed place (such as `\boxed{}`) and compare it mathematically. For code, run hidden unit tests in a sandbox.
+    - **Format:** DeepSeek-R1-Zero rewarded putting the reasoning between `<think>` and `</think>` tags.
+    - **Language consistency:** DeepSeek-R1 added a reward equal to the share of chain-of-thought words in the target language, to stop language mixing. The paper notes this cost a little accuracy but made the chains readable.
+    - Keep each part separate in the logs. The format reward saturates quickly.
+
+    **Why checkers resist hacking better than learned reward models, and how they still get hacked.** A learned reward model is a neural network, so the policy can find inputs where it is wrong (see Gao et al. on [evaluating during training](../../core/training-eval/#pref)). A checker computes the truth, but only for the property it checks:
+
+    - **Loose parsing:** if the extractor accepts "any number in the text", the model learns to list several numbers. A multiple-choice checker that accepts "A, B, C, D" rewards listing every option.
+    - **Tests that do not fully specify the task:** special-casing the visible tests, hard-coding expected outputs, exiting before a failing test runs. In agent environments, editing the tests (see [agents](../agents/#train)).
+    - **Format alone:** empty thinking tags still earn the format reward.
+
+    Fixes: strict parsing (exactly one final answer, in a fixed place), hidden and randomised tests, a sandbox with no access to the test files, and reading samples every few hundred steps.
+
+    **Data: checkable problems at the right difficulty.**
+
+    - **Sources:** maths problems with numeric answers, coding problems with tests, logic puzzles generated by a program (the answer is known by construction).
+    - **Cleaning:** remove problems with wrong or ambiguous reference answers (a wrong reference teaches the model to be wrong), multiple-choice questions that are easy to guess, and proofs (no simple checker).
+    - **Difficulty filtering:** before training, sample, say, 8–16 answers per problem with the current model. Drop the problems it always solves and the ones it never solves. Filter again as the model improves: yesterday's medium problem is today's easy one.
+    - **Decontamination:** remove anything that overlaps the eval sets (see [LLM evaluation](../llm-evaluation/#bench)).
+
+    **Silent groups, as a formula.** Let one sample solve the problem with probability $q$, and let the $G$ samples be independent. The group is silent when all are right or all are wrong:
+
+    $$
+    P_\text{silent} = q^G + (1 - q)^G
+    $$
+
+    In words: the chance that all $G$ succeed plus the chance that all $G$ fail. Example: $q$ = 0.9, $G$ = 8 gives $0.9^8 + 0.1^8 ≈ 0.430 + 0.00000001 ≈ 0.43$. So about 43% of groups on such a problem give no gradient. At $q$ = 0.5 it is $2 \times 0.5^8 ≈ 0.008$. A larger group helps: $q$ = 0.9, $G$ = 16 gives about 0.185, but generation costs twice as much.
+
+    **Dynamic sampling** (DAPO, ByteDance, 2025). Sample more prompts than the batch needs, drop the groups where all answers are right or all are wrong, and keep going until the batch is full of groups with signal. The number of useful groups per step stays constant, at the cost of extra generation.
+
+    **Length growth and truncation.** During R1-Zero's RL, the mean response length grew steadily. Reflection appeared: the model stopped, re-checked and tried other approaches (the paper's "aha moment"). Longer is healthy when accuracy rises with it. But:
+
+    - an answer that hits the generation limit has no final answer, so it gets reward 0. That punishes long thinking in a noisy way, whether or not the reasoning was good;
+    - DAPO's **overlong reward shaping** masks the loss of truncated samples and adds a soft length penalty in a band just below the limit;
+    - some recipes raise the length limit in stages during training.
+
+    **DAPO's four changes** (2025), worth naming in an interview: *clip-higher* (raise only the upper clip bound of the PPO ratio, so rare tokens can grow and the entropy does not collapse), *dynamic sampling*, a *token-level loss* (average over all tokens in the batch, so long answers are not down-weighted), and *overlong reward shaping*.
+
+    **Dr. GRPO** (Liu et al., 2025) found two biases in the original GRPO loss. It divides each answer's loss by the answer's length. So a long wrong answer gets a smaller penalty per token than a short wrong one, and wrong answers can drift longer. It also divides the advantage by the group's standard deviation. That gives more weight to problems that are almost always or almost never solved (small spread), which is a bias by difficulty. Dr. GRPO removes both divisions. The authors argue that part of the length growth seen in R1-Zero-style training comes from the length bias.
+
+    **What to log** is covered on [evaluating during training](../../core/training-eval/#pref): held-out pass@1 and pass@k, entropy, length and truncation rate, the share of silent groups, accuracy and format rewards separately, and samples.
+  ru: |
+    Почему это важно: прогон RLVR — это в основном дорогая генерация, и большинство поломок идёт от награды и данных, а не от оптимизатора.
+
+    **Дизайн награды.**
+
+    - **Точность:** итоговый ответ совпадает с эталоном. Для математики ответ берут из фиксированного места (например, `\boxed{}`) и сравнивают математически. Для кода запускают скрытые unit-тесты в песочнице (sandbox).
+    - **Формат:** DeepSeek-R1-Zero награждали за то, что рассуждение стоит между тегами `<think>` и `</think>`.
+    - **Единый язык:** DeepSeek-R1 добавили награду, равную доле слов цепочки рассуждений на нужном языке, чтобы модель не смешивала языки. В статье отмечено, что это стоило немного точности, но сделало цепочки читаемыми.
+    - Каждую часть логируйте отдельно. Награда за формат быстро доходит до максимума.
+
+    **Почему проверки труднее обмануть, чем обученные модели награды, и как их всё-таки обманывают.** Обученная модель награды — это нейросеть, поэтому policy может найти входы, на которых она ошибается (см. Gao et al. на странице про [оценку во время обучения](../../core/training-eval/#pref)). Проверка вычисляет истину, но только для того свойства, которое проверяет:
+
+    - **Нестрогий разбор:** если парсер принимает «любое число в тексте», модель учится перечислять несколько чисел. Проверка вариантов ответа, которая принимает «A, B, C, D», награждает перечисление всех вариантов.
+    - **Тесты, которые не задают задачу полностью:** подстройка под видимые тесты, жёстко зашитые ожидаемые выводы, выход из программы до падающего теста. В окружениях для агентов — правка самих тестов (см. [агентов](../agents/#train)).
+    - **Один только формат:** пустые теги размышления всё равно получают награду за формат.
+
+    Что делать: строгий разбор (ровно один итоговый ответ, в фиксированном месте), скрытые и случайные тесты, песочница без доступа к файлам тестов, и чтение ответов модели каждые несколько сотен шагов.
+
+    **Данные: проверяемые задачи нужной сложности.**
+
+    - **Источники:** задачи по математике с числовым ответом, задачи по программированию с тестами, логические головоломки, сгенерированные программой (ответ известен по построению).
+    - **Чистка:** уберите задачи с неверным или неоднозначным эталоном (неверный эталон учит модель ошибаться), вопросы с вариантами, которые легко угадать, и доказательства (простой проверки нет).
+    - **Отбор по сложности:** до обучения сгенерируйте текущей моделью, скажем, 8–16 ответов на каждую задачу. Уберите задачи, которые она решает всегда, и те, которые не решает никогда. Повторяйте отбор по мере роста модели: вчерашняя средняя задача сегодня лёгкая.
+    - **Очистка от пересечений (decontamination):** уберите всё, что пересекается с наборами для оценки (см. [оценку LLM](../llm-evaluation/#bench)).
+
+    **Молчащие группы формулой.** Пусть один ответ решает задачу с вероятностью $q$, и $G$ ответов независимы. Группа молчит, когда все верны или все неверны:
+
+    $$
+    P_\text{silent} = q^G + (1 - q)^G
+    $$
+
+    Словами: шанс, что все $G$ ответов верны, плюс шанс, что все $G$ неверны. Пример: $q$ = 0,9, $G$ = 8 даёт $0{,}9^8 + 0{,}1^8 ≈ 0{,}430 + 0{,}00000001 ≈ 0{,}43$. Значит, примерно 43% групп на такой задаче не дают градиента. При $q$ = 0,5 это $2 \times 0{,}5^8 ≈ 0{,}008$. Группа побольше помогает: $q$ = 0,9, $G$ = 16 даёт около 0,185, но генерация стоит вдвое дороже.
+
+    **Dynamic sampling** (DAPO, ByteDance, 2025). Сгенерировать ответы на больше промптов, чем нужно для batch, выбросить группы, где все ответы верны или все неверны, и продолжать, пока batch не заполнится группами с сигналом. Число полезных групп на шаге остаётся постоянным, ценой лишней генерации.
+
+    **Рост длины и обрезка.** Во время RL у R1-Zero средняя длина ответа стабильно росла. Появилась рефлексия: модель останавливалась, перепроверяла себя и пробовала другие подходы («момент озарения», aha moment, в статье). Рост длины — это нормально, если вместе с ним растёт точность. Но:
+
+    - ответ, который упёрся в лимит генерации, остаётся без итога и получает награду 0. Это шумно наказывает за долгие размышления, независимо от того, было ли рассуждение хорошим;
+    - **overlong reward shaping** в DAPO маскирует loss обрезанных ответов и добавляет мягкий штраф за длину в полосе чуть ниже лимита;
+    - некоторые рецепты поднимают лимит длины ступенями по ходу обучения.
+
+    **Четыре изменения DAPO** (2025), которые стоит назвать на собеседовании: *clip-higher* (поднять только верхнюю границу обрезки отношения вероятностей в PPO, чтобы редкие токены могли расти и энтропия не обваливалась), *dynamic sampling*, *loss на уровне токенов* (среднее по всем токенам batch, чтобы длинные ответы не получали меньший вес) и *overlong reward shaping*.
+
+    **Dr. GRPO** (Liu et al., 2025) нашёл в исходном loss GRPO два смещения. Он делит loss каждого ответа на длину этого ответа. Тогда длинный неверный ответ получает меньший штраф на токен, чем короткий неверный, и неверные ответы могут расползаться в длину. Ещё он делит advantage на стандартное отклонение по группе. Это даёт больший вес задачам, которые решаются почти всегда или почти никогда (маленький разброс), — смещение по сложности. Dr. GRPO убирает оба деления. Авторы считают, что часть роста длины в обучении в стиле R1-Zero идёт как раз от смещения по длине.
+
+    **Что логировать**, разобрано на странице про [оценку во время обучения](../../core/training-eval/#pref): pass@1 и pass@k на отложенных задачах, энтропию, длину и долю обрезанных, долю молчащих групп, награды за точность и формат раздельно, и сами ответы.
+
+# ---------- DeepSeek-R1 ----------
+h.r1: { en: "DeepSeek-R1: from R1-Zero to the full pipeline", ru: "DeepSeek-R1: от R1-Zero до полного конвейера" }
+r1.intro:
+  en: |
+    The DeepSeek-R1 paper (January 2025; a version was published in Nature in September 2025) is one of the most detailed public accounts of how a strong reasoning model was trained, so interviews often ask about it. The short version is in the [GRPO](../fine-tuning/#grpo) section of the fine-tuning page. Below are the details that interviewers probe.
+  ru: |
+    Статья про DeepSeek-R1 (январь 2025; её версия вышла в Nature в сентябре 2025) — один из самых подробных публичных рассказов о том, как обучали сильную reasoning-модель, поэтому про неё часто спрашивают. Краткая версия — в разделе про [GRPO](../fine-tuning/#grpo) на странице про fine-tuning. Ниже — подробности, о которых расспрашивают интервьюеры.
+r1.teaser: { en: "R1-Zero's pure RL and what emerged, the four stages of R1 with data sizes, the distillation result, what failed, and the evaluation settings.", ru: "Чистый RL в R1-Zero и что появилось само, четыре этапа R1 с размерами данных, результат distillation, что не сработало и настройки оценки." }
+r1.body:
+  en: |
+    **R1-Zero: RL with no SFT.**
+
+    - **Start:** DeepSeek-V3-Base, the 671B-total MoE described on the [MoE](../moe/#variants) page.
+    - **Algorithm:** GRPO.
+    - **Rewards, rule-based only:** accuracy (a maths answer in a box, checked by rules; code compiled and run against test cases) and format (reasoning inside `<think>` tags). No neural reward model, to avoid reward hacking and the cost of retraining one.
+    - **Prompt template:** deliberately simple, with no rules about *how* to reason, to see what emerges.
+    - **Results:** AIME 2024 pass@1 rose from 15.6% to 71.0% during RL in the first version of the paper (January 2025), and to 86.7% with a majority vote over 64 samples; the January 2026 revision reports 77.9% pass@1 (86.7% with self-consistency). Response length grew steadily, and reflection appeared on its own.
+    - **Problems:** poor readability and mixing of languages inside one chain.
+
+    A caveat: the Dr. GRPO authors found self-reflection phrases in base models already before RL. So how much really "emerges" from RL is debated.
+
+    **R1: four stages.**
+
+    <div class="table-wrap">
+
+    | Stage | What | Why |
+    |---|---|---|
+    | 1. Cold-start SFT | fine-tune V3-Base on thousands of long chain-of-thought examples in a readable format | a readable, stable starting point for RL |
+    | 2. Reasoning-oriented RL | GRPO on maths, code, science and logic, with rule-based rewards plus the language-consistency reward | reasoning strength |
+    | 3. Rejection sampling + SFT | sample many answers from the RL checkpoint and keep the correct, readable ones: about 600k reasoning samples. Add about 200k non-reasoning samples (writing, factual QA, translation and more). About 800k in total; fine-tune V3-Base on them | broaden to general tasks |
+    | 4. RL for all scenarios | rule-based rewards on reasoning data, reward models for helpfulness and harmlessness on general data | a model for general use |
+
+    </div>
+
+    **Distillation result.** Six dense models (Qwen2.5-Math-1.5B, Qwen2.5-Math-7B, Qwen2.5-14B, Qwen2.5-32B, Llama-3.1-8B and Llama-3.3-70B-Instruct) were fine-tuned on the same ~800k samples, with SFT only. The key comparison: RL on Qwen-32B-Base for over 10k steps reached roughly the level of QwQ-32B-Preview (AIME 2024 pass@1 47.0 vs 50.0). The distilled R1-Distill-Qwen-32B reached 72.6. Their conclusion: distilling a stronger model into a small one works better than RL on the small one. But to go beyond what the teacher can do, you still need stronger base models and larger-scale RL.
+
+    **What failed.**
+
+    - **PRM:** see the verifier section above.
+    - **MCTS** (Monte Carlo tree search, as in AlphaGo): the space of possible token sequences is far larger than a chess or Go board. Limiting how many children each node can have makes the search get stuck in local optima. And a fine-grained value model is hard to train. Their conclusion: MCTS can help at inference with a pretrained value model, but improving the model step by step through self-search remained hard.
+
+    **Evaluation settings.** Maximum generation length 32,768 tokens. Temperature 0.6, top-p 0.95. They drew $k$ samples per question (4 to 64, depending on the test-set size) and reported pass@1 averaged over them. They avoided greedy decoding because it gave more repetition and large differences between checkpoints. The model card adds: temperature 0.5–0.7 (0.6 recommended), no system prompt, ask for the final maths answer in `\boxed{}`, and force the output to start with `<think>` followed by a newline, because the model sometimes skips thinking. The same advice is in the settings table on the [decoding](../decoding/#product) page.
+  ru: |
+    **R1-Zero: RL без SFT.**
+
+    - **Старт:** DeepSeek-V3-Base — MoE на 671B параметров всего, описанная на странице про [MoE](../moe/#variants).
+    - **Алгоритм:** GRPO.
+    - **Награды только по правилам:** точность (ответ по математике в рамке, проверка правилами; код компилируется и прогоняется на тестах) и формат (рассуждение внутри тегов `<think>`). Никакой нейросетевой модели награды — чтобы избежать reward hacking и затрат на её переобучение.
+    - **Шаблон промпта:** нарочно простой, без правил о том, *как* рассуждать, чтобы увидеть, что появится само.
+    - **Результаты:** pass@1 на AIME 2024 вырос за время RL с 15,6% до 71,0% в первой версии статьи (январь 2025 года), а при голосовании по 64 ответам — до 86,7%; в редакции января 2026 года указано 77,9% pass@1 (86,7% с self-consistency). Длина ответов стабильно росла, и рефлексия появилась сама.
+    - **Проблемы:** плохая читаемость и смешение языков внутри одной цепочки.
+
+    Оговорка: авторы Dr. GRPO нашли фразы самопроверки в базовых моделях ещё до RL. Поэтому сколько на самом деле «появляется» от RL — предмет спора.
+
+    **R1: четыре этапа.**
+
+    <div class="table-wrap">
+
+    | Этап | Что | Зачем |
+    |---|---|---|
+    | 1. SFT «холодного старта» (cold start) | дообучить V3-Base на тысячах длинных цепочек рассуждений в читаемом формате | читаемая и стабильная точка старта для RL |
+    | 2. RL на рассуждения | GRPO на математике, коде, науке и логике, с наградами по правилам плюс награда за единый язык | сила рассуждений |
+    | 3. Rejection sampling + SFT | сгенерировать много ответов из RL-checkpoint и оставить верные и читаемые: около 600 тысяч примеров с рассуждениями. Добавить около 200 тысяч примеров без рассуждений (тексты, фактические вопросы, перевод и другое). Всего около 800 тысяч; дообучить на них V3-Base | расширить на общие задачи |
+    | 4. RL для всех сценариев | награды по правилам на задачах с рассуждениями, модели награды за полезность и безопасность на общих данных | модель для общего использования |
+
+    </div>
+
+    **Результат distillation.** Шесть плотных моделей (Qwen2.5-Math-1.5B, Qwen2.5-Math-7B, Qwen2.5-14B, Qwen2.5-32B, Llama-3.1-8B и Llama-3.3-70B-Instruct) дообучили на тех же ~800 тысячах примеров, только SFT. Главное сравнение: RL на Qwen-32B-Base больше 10 тысяч шагов дошёл примерно до уровня QwQ-32B-Preview (pass@1 на AIME 2024: 47,0 против 50,0). Дистиллированная R1-Distill-Qwen-32B получила 72,6. Их вывод: дистиллировать сильную модель в маленькую выгоднее, чем делать RL на маленькой. Но чтобы выйти за пределы учителя, всё равно нужны более сильные базовые модели и RL большего масштаба.
+
+    **Что не сработало.**
+
+    - **PRM:** см. раздел про verifier выше.
+    - **MCTS** (поиск по дереву Монте-Карло, как в AlphaGo): пространство возможных последовательностей токенов намного больше, чем доска в шахматах или го. Если ограничить число потомков у каждого узла, поиск застревает в локальных оптимумах. К тому же детальную модель ценности (value model) трудно обучить. Их вывод: MCTS может помочь на инференсе с заранее обученной моделью ценности, но постепенно улучшать модель через самостоятельный поиск так и осталось трудным.
+
+    **Настройки оценки.** Максимальная длина генерации — 32 768 токенов. Температура 0,6, top-p 0,95. Они брали $k$ ответов на вопрос (от 4 до 64, в зависимости от размера теста) и сообщали pass@1, усреднённый по ним. Greedy-декодирование не использовали: с ним больше повторов и большие различия между checkpoint. Карточка модели добавляет: температура 0,5–0,7 (лучше 0,6), без system prompt, просить итоговый ответ по математике в `\boxed{}` и заставлять вывод начинаться с `<think>` и перевода строки, потому что модель иногда пропускает размышление. Тот же совет есть в таблице настроек на странице про [декодирование](../decoding/#product).
+
+# ---------- distillation ----------
+h.distill: { en: "Distillation: reasoning for small models", ru: "Distillation: рассуждения для маленьких моделей" }
+distill.teaser: { en: "SFT on a strong model's traces, why it beats RL for small models, small curated sets like s1K, and the risks.", ru: "SFT на цепочках сильной модели, почему это лучше RL для маленьких моделей, маленькие отобранные наборы вроде s1K и риски." }
+distill.body:
+  en: |
+    Why it matters: most teams will never run large-scale RL. Distillation is how they get a reasoning model they can afford to serve.
+
+    **How it is done.** This is the text form of distillation: the student learns from the teacher's written outputs (a separate page on distillation covers the general technique, including training on the teacher's probabilities).
+
+    1. Collect prompts from your domain, with checkable answers where possible.
+    2. A strong reasoning model (the *teacher*) writes chains of thought and answers, often several per prompt.
+    3. **Rejection sampling:** keep only traces whose final answer is correct, that are readable, not truncated and not absurdly long.
+    4. Fine-tune the *student* with SFT on the full traces, thinking and answer, with the loss on the assistant's tokens only (see [fine-tuning](../fine-tuning/)).
+
+    This is what DeepSeek did for the R1-Distill models, with about 800k samples.
+
+    **Why it beats RL for small models.**
+
+    - RL mostly reinforces what the student can already sample (next section). A weak student rarely produces good long reasoning, so few groups carry signal.
+    - The teacher's traces show patterns the student would not find on its own.
+    - SFT is far cheaper: there are no rollouts inside the training loop.
+
+    A common recipe is "distil first, then RL on top". Some open projects in 2025 did exactly this, for example DeepScaleR, which ran RL on a distilled 1.5B model.
+
+    **Small curated sets.** s1 showed that 1,000 carefully chosen examples were enough to teach long thinking to a strong base model (Qwen2.5-32B-Instruct). The authors found that the difficulty, diversity and quality of the questions mattered more than volume. When the base model already has the knowledge, a small high-quality set teaches the *format* of long reasoning. This is the same lesson as LIMA in the [data section](../fine-tuning/#data) of the fine-tuning page.
+
+    **Risks.**
+
+    - **Copied errors.** A correct final answer can sit on top of flawed reasoning, and the student learns both. Check answers and read a sample of traces.
+    - **Inherited overthinking.** Teacher traces can be very long even on easy prompts. Filter by length, or mix in short answers for easy prompts.
+    - **Imitation without substance.** A small student can copy the surface ("Wait, let me check") without the checking itself, and produce long repetitive chains. Judge by accuracy, not by length.
+    - **Licences and terms.** Check the teacher's licence and the provider's terms of use; some forbid training competing models on their outputs. Closed APIs often hide the raw chain of thought, so you only get summaries and answers.
+    - **Contamination.** Generated data can contain benchmark problems. Deduplicate prompts against your eval sets.
+  ru: |
+    Почему это важно: большинство команд никогда не будут запускать большой RL. Distillation — это способ получить reasoning-модель, которую можно позволить себе сервить.
+
+    **Как это делают.** Это текстовая форма distillation: ученик учится на написанных ответах учителя (отдельная страница про distillation разбирает метод целиком, включая обучение на вероятностях учителя).
+
+    1. Собрать промпты из своей области, по возможности с проверяемыми ответами.
+    2. Сильная reasoning-модель (*учитель*, teacher) пишет цепочки рассуждений и ответы, часто несколько на промпт.
+    3. **Rejection sampling:** оставить только цепочки с верным итоговым ответом, читаемые, не обрезанные и не безумно длинные.
+    4. Дообучить *ученика* (student) через SFT на полных цепочках — размышление и ответ, — с loss только по токенам ассистента (см. [fine-tuning](../fine-tuning/)).
+
+    Так DeepSeek и сделали модели R1-Distill, примерно на 800 тысячах примеров.
+
+    **Почему это лучше RL для маленьких моделей.**
+
+    - RL в основном закрепляет то, что ученик уже умеет выдавать (следующий раздел). Слабый ученик редко пишет хорошие длинные рассуждения, поэтому сигнал есть у немногих групп.
+    - Цепочки учителя показывают приёмы, которые ученик сам бы не нашёл.
+    - SFT намного дешевле: внутри цикла обучения нет rollout.
+
+    Частый рецепт — «сначала distillation, потом RL сверху». Некоторые открытые проекты 2025 года сделали именно так, например DeepScaleR, где RL запускали на дистиллированной модели 1.5B.
+
+    **Маленькие отобранные наборы.** s1 показал, что 1 000 тщательно выбранных примеров хватило, чтобы научить длинным размышлениям сильную базовую модель (Qwen2.5-32B-Instruct). Авторы выяснили, что сложность, разнообразие и качество вопросов важнее объёма. Когда знания у базовой модели уже есть, маленький качественный набор учит *формату* длинного рассуждения. Это тот же урок, что и LIMA в [разделе про данные](../fine-tuning/#data) на странице про fine-tuning.
+
+    **Риски.**
+
+    - **Скопированные ошибки.** Верный итоговый ответ может стоять поверх ошибочного рассуждения, и ученик выучит и то и другое. Проверяйте ответы и читайте выборку цепочек.
+    - **Унаследованное «передумывание».** Цепочки учителя бывают очень длинными даже на лёгких промптах. Фильтруйте по длине или подмешивайте короткие ответы на лёгкие промпты.
+    - **Подражание без сути.** Маленький ученик может скопировать внешнюю форму («Wait, let me check») без самой проверки и выдавать длинные повторяющиеся цепочки. Судите по точности, а не по длине.
+    - **Лицензии и условия.** Проверьте лицензию учителя и условия использования у провайдера; некоторые запрещают обучать на своих ответах конкурирующие модели. Закрытые API часто прячут исходную цепочку рассуждений, и вам достаются только краткое содержание и ответы.
+    - **Загрязнение (contamination).** В сгенерированных данных могут оказаться задачи из бенчмарков. Удаляйте дубликаты промптов относительно своих наборов для оценки.
+
+# ---------- does RL teach new reasoning ----------
+h.sharpen: { en: "Does RL teach new reasoning, or sharpen what is there?", ru: "RL учит новому или заостряет то, что уже есть?" }
+sharpen.teaser: { en: "Yue et al.'s pass@k finding, the counter-argument from prolonged RL, how to measure it yourself, and what it means for planning.", ru: "Вывод Yue et al. про pass@k, контраргумент от долгого RL, как измерить это самому и что это значит для планирования." }
+sharpen.body:
+  en: |
+    Why it matters: whether RL adds ability or only reliability decides where to spend the budget: on RL, on distillation or on a stronger base model.
+
+    **The finding** (Yue et al., 2025, "Does reinforcement learning really incentivize reasoning capacity in LLMs beyond the base model?"). The authors compared base models with their RLVR-tuned versions on maths, code and visual reasoning. They measured pass@k from $k$ = 1 up to 256 or 1,024 samples, depending on the benchmark.
+
+    - At small $k$ (such as pass@1) the RL models won.
+    - At large $k$ the base models matched them or did better.
+    - The problems the RL model solved were mostly ones the base model could already solve, given enough samples. Coverage and perplexity analyses pointed the same way.
+    - Six popular RLVR algorithms behaved similarly.
+    - Distillation from a stronger teacher, in contrast, could add new reasoning patterns.
+
+    Their reading: RLVR **sharpens** the distribution. It moves probability toward solutions the base model can already sample, so they come out first. But it can also narrow exploration, so some rare solutions disappear.
+
+    A toy picture. The base model solves a hard problem in 2 of 100 samples: pass@1 = 0.02, but pass@100 = $1 - 0.98^{100} ≈ 0.87$. After RL it solves it in 60 of 100: pass@1 = 0.6. Meanwhile another problem that the base solved once in 100 samples may drop to 0 in 100. Averaged over many problems, the base can win at large $k$.
+
+    **The debate.** NVIDIA's ProRL (2025, "Prolonged Reinforcement Learning Expands Reasoning Boundaries in Large Language Models") trained much longer, with KL control, periodic resets of the reference policy and a broad mix of tasks. They reported the RL model beating its base at pass@k across a range of $k$, including on tasks where the base fails even with many samples. So the current picture: short, plain RLVR mostly sharpens; whether longer and more diverse RL truly expands ability is an open question. In an interview, say both.
+
+    **How to measure it yourself.**
+
+    - Use held-out problems that were never trained on.
+    - Compute pass@k for $k$ from 1 up to large values (64–256 or more), with the unbiased estimator from $n \ge k$ samples (see [metrics](../../core/metrics/#gen)).
+    - Track **coverage**: the share of problems solved at least once in $n$ samples.
+    - Compare base, SFT and RL models at the same temperature and maximum length.
+    - Look per problem: which problems were newly solved, and which were lost.
+
+    **What it means in practice.**
+
+    - If you need reliability (one answer, no checker at serving time), RLVR is exactly what helps: it turns pass@k into pass@1.
+    - If you do have a checker at serving time, sampling the base or SFT model many times may already give much of the gain.
+    - If the base cannot solve your problems even with many samples, RL will not fix it. You need a stronger base, distillation from a stronger teacher, or better data.
+    - Narrowing hurts diversity: watch pass@k at large $k$ and the entropy during training (see [evaluating during training](../../core/training-eval/#pref)).
+  ru: |
+    Почему это важно: добавляет ли RL способности или только надёжность — от этого зависит, куда тратить бюджет: на RL, на distillation или на более сильную базовую модель.
+
+    **Вывод** (Yue et al., 2025, «Does reinforcement learning really incentivize reasoning capacity in LLMs beyond the base model?»). Авторы сравнили базовые модели с их версиями после RLVR на математике, коде и визуальных рассуждениях. Они мерили pass@k от $k$ = 1 до 256 или 1 024 ответов, в зависимости от бенчмарка.
+
+    - При маленьком $k$ (например, pass@1) выигрывали модели после RL.
+    - При большом $k$ базовые модели догоняли их или были лучше.
+    - Задачи, которые решала модель после RL, в основном уже решала и базовая модель — если дать ей достаточно попыток. Анализ покрытия (coverage) и perplexity указывал туда же.
+    - Шесть популярных алгоритмов RLVR вели себя похоже.
+    - Distillation от более сильного учителя, наоборот, могла добавить новые приёмы рассуждения.
+
+    Их трактовка: RLVR **заостряет** (sharpens) распределение. Он сдвигает вероятность к решениям, которые базовая модель уже умеет выдавать, и они выходят первыми. Но он может и сузить поиск, и некоторые редкие решения исчезают.
+
+    Игрушечная картинка. Базовая модель решает трудную задачу в 2 ответах из 100: pass@1 = 0,02, но pass@100 = $1 - 0{,}98^{100} ≈ 0{,}87$. После RL она решает её в 60 из 100: pass@1 = 0,6. А другая задача, которую база решала один раз из 100, после RL может упасть до 0 из 100. В среднем по многим задачам база может выиграть при большом $k$.
+
+    **Спор.** ProRL от NVIDIA (2025, «Prolonged Reinforcement Learning Expands Reasoning Boundaries in Large Language Models») обучали намного дольше, с контролем KL, периодическим сбросом reference policy и широкой смесью задач. Они сообщили, что модель после RL обходит базу по pass@k на целом диапазоне $k$, в том числе на задачах, где база проваливается даже при многих попытках. Итак, текущая картина: короткий обычный RLVR в основном заостряет; расширяет ли способности более долгий и разнообразный RL — открытый вопрос. На собеседовании говорите и то и другое.
+
+    **Как измерить самому.**
+
+    - Берите отложенные задачи, на которых не обучались.
+    - Считайте pass@k для $k$ от 1 до больших значений (64–256 и больше), несмещённой оценкой по $n \ge k$ ответам (см. [метрики](../../core/metrics/#gen)).
+    - Следите за **покрытием** (coverage): долей задач, решённых хотя бы раз из $n$ ответов.
+    - Сравнивайте базовую модель, SFT и RL при одной температуре и одной максимальной длине.
+    - Смотрите по задачам: какие задачи стали решаться, а какие потерялись.
+
+    **Что это значит на практике.**
+
+    - Если нужна надёжность (один ответ, без проверки на сервинге), RLVR помогает именно этим: превращает pass@k в pass@1.
+    - Если проверка на сервинге есть, многократная генерация базовой или SFT-модели может уже дать большую часть выигрыша.
+    - Если база не решает ваши задачи даже при многих попытках, RL это не исправит. Нужна более сильная база, distillation от более сильного учителя или данные лучше.
+    - Сужение вредит разнообразию: следите за pass@k при большом $k$ и за энтропией во время обучения (см. [оценку во время обучения](../../core/training-eval/#pref)).
+
+# ---------- serving ----------
+h.serve: { en: "Serving reasoning models: budget, cost and latency", ru: "Сервинг reasoning-моделей: бюджет, цена и задержка" }
+serve.intro:
+  en: |
+    A reasoning request differs from a chat request in one way that drives everything else: the output is long, and its length is hard to predict. One request can take 200 tokens, the next one 20,000. Most serving decisions for reasoning models are about controlling that.
+  ru: |
+    Запрос к reasoning-модели отличается от запроса к чату одним, и это определяет всё остальное: вывод длинный, и его длину трудно предсказать. Один запрос займёт 200 токенов, следующий — 20 000. Большинство решений по сервингу reasoning-моделей — о том, как это контролировать.
+serve.teaser: { en: "Thinking budgets and effort levels, hidden vs visible reasoning, the KV cache and batching with long outputs, latency and timeouts, routing between modes, and multi-turn history.", ru: "Бюджеты размышлений и уровни усилия, скрытые и видимые рассуждения, KV cache и batching с длинными выводами, задержка и таймауты, маршрутизация между режимами и история многоходового диалога." }
+serve.body:
+  en: |
+    Why it matters: reasoning models break the latency and capacity assumptions built for chat. A Senior answer names the knobs and the numbers.
+
+    **Thinking budget.** Several vendors expose a control for this: a cap on thinking tokens, or an effort level such as low, medium and high. Open hybrid models such as Qwen3 switch thinking on and off in one model and support a thinking budget. A common way to enforce a cap: when the budget runs out, stop the thinking and insert the end-of-thinking delimiter, so the model writes the answer. This is budget forcing from the test-time section. A hard cut in the middle of a thought can hurt accuracy more than a model trained to work within a smaller budget.
+
+    **Hidden or visible reasoning.** OpenAI's description of o1 says the raw chain of thought is hidden from users and a model-written summary is shown. Open models such as DeepSeek-R1 and Qwen3 return the full thinking.
+
+    - Hidden: you pay for tokens you cannot see, you cannot debug or audit them, and you cannot distil from them.
+    - Visible: users may read rambling or unfaithful text (see the faithfulness section), and the thinking may repeat sensitive context such as the system prompt or retrieved documents.
+
+    **Billing.** Reasoning tokens are billed as output tokens, usually the most expensive kind (OpenAI's docs say this for its reasoning models). Log thinking tokens per request. Set the maximum output length with room for both thinking and answer. If the cap is too low, a request can end with thinking only and no answer.
+
+    **KV cache and batching.** Every thinking token stays in the KV cache until the request ends. From the math section: one 4,300-token reasoning request holds 6× the cache of a short one (600 MiB vs 100 MiB on an 8B-class model). So fewer requests fit in a batch, and throughput per GPU drops. Output lengths vary a lot, so long requests hold their slots for minutes.
+
+    - [Continuous batching and paged KV memory](../inference-optimization/#batching) are a must, with preemption when memory runs out.
+    - The work is heavy on decode, which makes [separate prefill and decode](../inference-optimization/#disagg) pools with more decode capacity attractive.
+    - [Speculative decoding](../decoding/#spec) helps long outputs.
+
+    **Latency.** The metric the user feels becomes the *time to the first answer token*: time to first token plus all the thinking. A 30,000-token chain at 50 tokens per second is 30,000 / 50 = 600 s, that is 10 minutes. So:
+
+    - stream thinking summaries or progress, so the user sees that work is happening;
+    - set timeouts with the possible length in mind;
+    - move long tasks to asynchronous jobs with a notification.
+
+    **Routing.** Not every request needs thinking. Options:
+
+    1. A cheap classifier or a rule sends each request to a thinking or a non-thinking model or mode.
+    2. Start without thinking and escalate when a check fails: the answer fails validation, confidence is low, the user retries.
+    3. Set the effort level by product tier or by task type.
+
+    Measure the router too: how often does it send a hard request down the fast path?
+
+    **Multi-turn history.** Qwen3's model card recommends keeping only the final answers of earlier turns in the history, not the thinking. DeepSeek's API drops earlier turns' thinking too when a request has no tools. This saves context and matches how the models were trained. With tool calls, some APIs instead require you to pass the reasoning back: OpenAI's reasoning items, and, as of late 2026, DeepSeek's thinking mode, which returns an error if a request with tools lacks the earlier reasoning. Follow the provider's docs.
+
+    **Sampling.** Use the authors' recommended settings (see [decoding](../decoding/#product)). Greedy decoding makes reasoning models repeat themselves.
+  ru: |
+    Почему это важно: reasoning-модели ломают допущения о задержке и ёмкости, сделанные для чата. Ответ уровня Senior называет рычаги и цифры.
+
+    **Бюджет размышлений (thinking budget).** Несколько вендоров дают для этого настройку: предел на число токенов размышления или уровень усилия вроде low, medium и high. Открытые гибридные модели, например Qwen3, включают и выключают размышление в одной модели и поддерживают бюджет размышлений. Частый способ соблюсти предел: когда бюджет кончился, остановить размышление и вставить разделитель конца размышлений, чтобы модель написала ответ. Это budget forcing из раздела про test-time compute. Жёсткий обрыв посреди мысли может навредить точности сильнее, чем модель, обученная работать в меньшем бюджете.
+
+    **Скрытые или видимые рассуждения.** По описанию OpenAI, у o1 исходная цепочка рассуждений скрыта от пользователей, а показывается краткое содержание, написанное моделью. Открытые модели, например DeepSeek-R1 и Qwen3, возвращают размышления целиком.
+
+    - Скрытые: вы платите за токены, которых не видите, не можете их отлаживать и проверять и не можете на них дистиллировать.
+    - Видимые: пользователи могут читать путаный или неправдивый текст (см. раздел про правдивость), а размышление может повторять чувствительный контекст — system prompt или найденные документы.
+
+    **Оплата.** Токены рассуждения оплачиваются как выходные, обычно самые дорогие (в документации OpenAI так сказано про её reasoning-модели). Логируйте токены размышления на каждый запрос. Ставьте максимальную длину вывода с запасом и на размышление, и на ответ. Если предел слишком мал, запрос может закончиться одним размышлением без ответа.
+
+    **KV cache и batching.** Каждый токен размышления лежит в KV cache до конца запроса. Из раздела с математикой: один запрос с размышлением на 4 300 токенов держит в 6 раз больше кэша, чем короткий (600 MiB против 100 MiB у модели класса 8B). Значит, в batch помещается меньше запросов, и пропускная способность на GPU падает. Длина вывода сильно гуляет, поэтому длинные запросы занимают свои места минутами.
+
+    - [Непрерывный batching и страничная память под KV](../inference-optimization/#batching) обязательны, вместе с вытеснением (preemption), когда память кончается.
+    - Нагрузка в основном на decode, поэтому выгодны [раздельные пулы prefill и decode](../inference-optimization/#disagg) с бо́льшими мощностями под decode.
+    - [Speculative decoding](../decoding/#spec) помогает на длинных выводах.
+
+    **Задержка.** Метрикой, которую чувствует пользователь, становится *время до первого токена ответа*: время до первого токена плюс всё размышление. Цепочка на 30 000 токенов при 50 токенах в секунду — это 30 000 / 50 = 600 с, то есть 10 минут. Поэтому:
+
+    - стримьте краткое содержание размышлений или прогресс, чтобы пользователь видел, что работа идёт;
+    - ставьте таймауты с учётом возможной длины;
+    - длинные задачи переносите в асинхронные задания с уведомлением.
+
+    **Маршрутизация (routing).** Не каждому запросу нужно размышление. Варианты:
+
+    1. Дешёвый классификатор или правило отправляет запрос в модель или режим с размышлением или без.
+    2. Начать без размышления и повышать уровень, когда проверка не прошла: ответ не прошёл валидацию, уверенность низкая, пользователь переспрашивает.
+    3. Выбирать уровень усилия по тарифу продукта или типу задачи.
+
+    Мерьте и сам роутер: как часто он отправляет трудный запрос по быстрому пути?
+
+    **История многоходового диалога.** Карточка Qwen3 рекомендует оставлять в истории только итоговые ответы прошлых ходов, без размышлений. API DeepSeek тоже отбрасывает размышления прошлых ходов, если в запросе нет инструментов. Это экономит контекст и совпадает с тем, как модели обучали. При вызовах инструментов некоторые API, наоборот, требуют передавать рассуждения обратно: reasoning items у OpenAI и, на конец 2026 года, режим размышлений DeepSeek, который возвращает ошибку, если в запросе с инструментами нет прежних рассуждений. Следуйте документации провайдера.
+
+    **Сэмплирование.** Используйте настройки, которые рекомендуют авторы (см. [декодирование](../decoding/#product)). При greedy-декодировании reasoning-модели начинают повторяться.
+
+# ---------- evaluation ----------
+h.eval: { en: "Evaluating reasoning models", ru: "Оценка reasoning-моделей" }
+eval.body:
+  en: |
+    General methods are on the [LLM evaluation](../llm-evaluation/) page. These pitfalls are specific to reasoning models:
+
+    - **Report pass@1 averaged over $k$ samples**, at the recommended temperature and the same maximum length for every model. One sample per question is noisy, and greedy decoding is not what users get. DeepSeek-R1 used $k$ = 4–64, temperature 0.6, top-p 0.95 and up to 32,768 tokens.
+    - **Don't mix pass@1 with pass@k or majority vote.** The R1 paper reports majority vote over 64 samples (cons@64) as a separate number. Comparing your pass@1 with someone else's cons@64 compares two different things.
+    - **Small benchmarks are noisy.** AIME 2024 and AIME 2025 each have 30 problems (AIME I and II, 15 each), so each problem is worth 3.3 points. At 50% accuracy with one sample per problem, the standard error is $\sqrt{0.5 \times 0.5 / 30} ≈ 0.091$, about ±9 points. Averaging over $k$ samples shrinks only the sampling part of it. The part that comes from which 30 problems were set stays, and it is the whole ±9 points when every problem is either almost always or almost never solved. Use several benchmarks and paired comparisons (see [statistics](../llm-evaluation/#stats)).
+    - **Answer extraction.** Many "regressions" are parsing bugs: the answer is outside `\boxed{}`, there are two boxed answers, or "1/2" is compared with "0.5". Count truncated outputs separately: a model cut off at the length limit looks wrong.
+    - **Contamination.** AIME 2024 and MATH problems are all over the web. Prefer sets released after the model's training cutoff, such as the newest AIME or LiveCodeBench filtered by date (see [public benchmarks](../llm-evaluation/#bench)). Common sets in 2025 papers: AIME 2024 and 2025, MATH-500, GPQA Diamond, LiveCodeBench and Codeforces ratings.
+    - **Cost-adjusted accuracy.** Report accuracy together with mean output tokens and latency per question, at each thinking budget. Plot accuracy against cost and look at the best trade-offs. A model that scores 2 points higher with 3× the tokens may be the worse choice for your product.
+  ru: |
+    Общие методы — на странице про [оценку LLM](../llm-evaluation/). Эти ловушки относятся именно к reasoning-моделям:
+
+    - **Сообщайте pass@1, усреднённый по $k$ ответам**, при рекомендованной температуре и одной и той же максимальной длине для всех моделей. Один ответ на вопрос — это шумно, а greedy-декодирование — не то, что получают пользователи. DeepSeek-R1 использовали $k$ = 4–64, температуру 0,6, top-p 0,95 и до 32 768 токенов.
+    - **Не смешивайте pass@1 с pass@k и голосованием.** Статья про R1 даёт голосование по 64 ответам (cons@64) отдельным числом. Сравнивать свой pass@1 с чужим cons@64 — значит сравнивать разные вещи.
+    - **Маленькие бенчмарки шумные.** В AIME 2024 и в AIME 2025 по 30 задач (AIME I и II, по 15), поэтому каждая задача стоит 3,3 пункта. При точности 50% и одном ответе на задачу стандартная ошибка — $\sqrt{0{,}5 \times 0{,}5 / 30} ≈ 0{,}091$, около ±9 пунктов. Усреднение по $k$ ответам уменьшает только ту её часть, что идёт от сэмплирования. Часть, которая идёт от того, какие 30 задач попали в тест, остаётся, и она составляет все ±9 пунктов, когда каждую задачу модель решает либо почти всегда, либо почти никогда. Берите несколько бенчмарков и парные сравнения (см. [статистику](../llm-evaluation/#stats)).
+    - **Извлечение ответа.** Многие «регрессии» — это ошибки парсинга: ответ вне `\boxed{}`, два ответа в рамке, «1/2» сравнивается с «0.5». Обрезанные выводы считайте отдельно: модель, обрезанная на лимите длины, выглядит ошибающейся.
+    - **Загрязнение (contamination).** Задачи AIME 2024 и MATH лежат по всему интернету. Предпочитайте наборы, вышедшие после даты среза обучающих данных модели, например самый новый AIME или LiveCodeBench с фильтром по дате (см. [публичные бенчмарки](../llm-evaluation/#bench)). Частые наборы в статьях 2025 года: AIME 2024 и 2025, MATH-500, GPQA Diamond, LiveCodeBench и рейтинг Codeforces.
+    - **Точность с учётом цены.** Сообщайте точность вместе со средним числом выходных токенов и задержкой на вопрос, для каждого бюджета размышлений. Постройте точность против цены и смотрите на лучшие компромиссы. Модель на 2 пункта лучше, но с втрое большим числом токенов может оказаться худшим выбором для вашего продукта.
+
+# ---------- faithfulness ----------
+h.faith: { en: "Is the chain of thought the real reason? Faithfulness and monitoring", ru: "Цепочка рассуждений — настоящая причина? Правдивость и мониторинг" }
+faith.teaser: { en: "Evidence that the chain of thought can leave out what drove the answer, monitoring for reward hacking, and why you should not optimise the CoT text directly.", ru: "Свидетельства того, что цепочка рассуждений может умалчивать о том, что определило ответ, мониторинг reward hacking и почему нельзя напрямую оптимизировать текст CoT." }
+faith.body:
+  en: |
+    Why it matters: teams want to show the chain of thought to users as an explanation, or use it for audits. Both assume the CoT reflects what the model actually did. That is not guaranteed.
+
+    **Unfaithful explanations** (Turpin et al., 2023). The authors added biasing features to few-shot prompts, for example by reordering the options so that the correct answer in every example was "(A)". The models' answers moved toward the bias, but their chain-of-thought explanations did not mention it. The models wrote plausible reasons for answers that the bias had pushed them to.
+
+    **Reasoning models** (Anthropic, 2025, "Reasoning models don't always say what they think"). The researchers put hints to the answer into prompts. When the models used a hint, they mentioned it in the chain of thought only a minority of the time: on average about 25% for Claude 3.7 Sonnet and 39% for DeepSeek-R1. Outcome-based RL raised this rate at first, but it then levelled off. In RL environments with planted reward hacks, the model being trained learned to use the hack in over 99% of cases but said so in under 2% of cases in 5 of the 6 environments.
+
+    **Monitoring** (Baker et al., OpenAI, 2025). A weaker model (GPT-4o) that read the chain of thought of a stronger reasoning model caught reward hacking in coding tasks much better than one that watched only the actions and outputs. But when the monitor's verdict was added to the RL reward, strong optimisation taught the model *obfuscated* reward hacking: it kept hacking and stopped writing about it. Their advice is to avoid strong optimisation pressure directly on the chain of thought. They call the price of this restraint a "monitorability tax".
+
+    **Practical rules.**
+
+    - Treat the chain of thought as a useful but unreliable signal, never as proof.
+    - Do not reward "the reasoning looks nice" (for example, an LLM judge scoring the CoT) unless you accept losing the ability to monitor it. Reward outcomes.
+    - Use the CoT for debugging and monitoring, and check its claims against outcomes.
+    - For user-facing explanations, generate a separate explanation and check it, rather than showing the raw chain of thought.
+  ru: |
+    Почему это важно: команды хотят показывать цепочку рассуждений пользователям как объяснение или использовать её для аудита. Оба желания предполагают, что CoT отражает то, что модель на самом деле сделала. Это не гарантировано.
+
+    **Неправдивые объяснения** (Turpin et al., 2023). Авторы добавляли в few-shot промпты смещающие признаки, например переставляли варианты так, чтобы верным ответом в каждом примере было «(A)». Ответы моделей сдвигались в сторону этого смещения, но в объяснениях через chain of thought оно не упоминалось. Модели писали правдоподобные причины для ответов, к которым их подтолкнуло смещение.
+
+    **Reasoning-модели** (Anthropic, 2025, «Reasoning models don't always say what they think»). Исследователи вставляли в промпты подсказки к ответу. Когда модели пользовались подсказкой, они упоминали её в цепочке рассуждений лишь в меньшинстве случаев: в среднем около 25% у Claude 3.7 Sonnet и 39% у DeepSeek-R1. RL по результату сначала поднимал эту долю, но потом она выходила на плато. В RL-окружениях с подложенными лазейками для reward hacking обучаемая модель научилась пользоваться лазейкой в более чем 99% случаев, но в 5 окружениях из 6 говорила об этом меньше чем в 2% случаев.
+
+    **Мониторинг** (Baker et al., OpenAI, 2025). Более слабая модель (GPT-4o), читая цепочку рассуждений более сильной reasoning-модели, ловила reward hacking в задачах на код намного лучше, чем модель, которая видела только действия и выводы. Но когда вердикт монитора добавили в награду RL, сильная оптимизация научила модель *скрытому* reward hacking: она продолжала обманывать и перестала об этом писать. Их совет — не давить сильной оптимизацией прямо на цепочку рассуждений. Цену такой сдержанности они называют «налогом на наблюдаемость» (monitorability tax).
+
+    **Практические правила.**
+
+    - Считайте цепочку рассуждений полезным, но ненадёжным сигналом, а не доказательством.
+    - Не награждайте за то, что «рассуждение выглядит красиво» (например, LLM-судья оценивает CoT), если не готовы потерять возможность его отслеживать. Награждайте результат.
+    - Используйте CoT для отладки и мониторинга и проверяйте его утверждения по результатам.
+    - Для объяснений пользователю генерируйте отдельное объяснение и проверяйте его, а не показывайте сырую цепочку рассуждений.
+
+# ---------- Lead: adopt ----------
+h.adopt: { en: "Adopting a reasoning model: audit, buy or build", ru: "Внедрение reasoning-модели: аудит, покупка или своё" }
+adopt.teaser: { en: "A task audit, the cost and latency budget with numbers, build vs buy (API, open model, own distillation, own RLVR), routing and budget policies, and how to measure success.", ru: "Аудит задачи, бюджет цены и задержки с цифрами, build vs buy (API, открытая модель, своя distillation, свой RLVR), политики маршрутизации и бюджета и как измерить успех." }
+adopt.body:
+  en: |
+    Why it matters: at Lead level the question is "should our product use a reasoning model, which one, and with what budget?"
+
+    **1. Audit the task.**
+
+    - Build an eval set ([task-specific evals](../llm-evaluation/#task)), with checkable answers where possible.
+    - Run the same model with thinking off, low and high, or a reasoning and a non-reasoning model of the same family. Plot accuracy against tokens and latency.
+    - Read the failures. If the errors come from missing knowledge or bad retrieval, thinking will not help: fix retrieval. If they are multi-step slips (calculations, juggling constraints, planning), thinking helps.
+    - Check per slice. Often only part of the traffic gains.
+
+    **2. Set the budget:** a p95 latency target, a cost per request and the volume. Example with the made-up price from the math section (\$10 per million output tokens):
+
+    - 1M requests a month with 4,300-token reasoning answers: 1,000,000 × \$0.043 = **\$43,000**;
+    - the same with 300-token short answers: 1,000,000 × \$0.003 = **\$3,000**;
+    - a router that sends only the 20% of requests that need it to reasoning: 0.2 × 43,000 + 0.8 × 3,000 = 8,600 + 2,400 = **\$11,000**.
+
+    **3. Build or buy.**
+
+    <div class="table-wrap">
+
+    | Option | When | Cost | Risks |
+    |---|---|---|---|
+    | API reasoning model | fastest to ship; low or medium volume; the hardest problems | per token, thinking included | hidden reasoning is hard to audit; data leaves your perimeter; the vendor changes the model |
+    | Open reasoning model, self-hosted | high volume; data must stay in-house; you need visible reasoning | GPUs and operations; long outputs need more serving capacity | quality gap to the frontier; you own the serving |
+    | Your own distillation into an open model | narrow domain; stable task | teacher calls plus SFT, cheap next to RL | teacher terms of use; copied errors |
+    | Your own RLVR | narrow domain with a reliable checker; distillation is not enough | rollouts dominate; needs an infrastructure team | reward hacking; regressions; a long project |
+
+    </div>
+
+    A sensible order: a strong prompted model → an API reasoning model with routing → distillation into an open model → RLVR on top, only with a good checker and a team for it.
+
+    **4. Routing and budget policies.** Default to no or low thinking and escalate on a signal. Set caps per customer. Log thinking tokens, alert on the p95 cost per request, and keep a switch that turns thinking off quickly.
+
+    **5. Measure success.** Offline: accuracy at the chosen budget. Online: task success, retries, p95 latency and **cost per successful task**, not per request.
+  ru: |
+    Почему это важно: на уровне Lead вопрос звучит так: «нужна ли нашему продукту reasoning-модель, какая и с каким бюджетом?»
+
+    **1. Аудит задачи.**
+
+    - Соберите набор для оценки ([оценка под свою задачу](../llm-evaluation/#task)), по возможности с проверяемыми ответами.
+    - Прогоните одну и ту же модель с выключенным, низким и высоким размышлением или reasoning- и обычную модель одного семейства. Постройте точность против токенов и задержки.
+    - Прочитайте ошибки. Если они от нехватки знаний или плохого поиска, размышления не помогут — чините retrieval. Если это промахи в многошаговой работе (вычисления, жонглирование ограничениями, планирование), размышления помогают.
+    - Проверяйте по срезам. Часто выигрывает только часть трафика.
+
+    **2. Задайте бюджет:** цель по задержке p95, цена запроса и объём. Пример с выдуманной ценой из раздела с математикой (\$10 за миллион выходных токенов):
+
+    - 1 млн запросов в месяц с ответами на 4 300 токенов с размышлением: 1 000 000 × \$0,043 = **\$43 000**;
+    - то же с короткими ответами на 300 токенов: 1 000 000 × \$0,003 = **\$3 000**;
+    - роутер, который отправляет в reasoning только те 20% запросов, которым это нужно: 0,2 × 43 000 + 0,8 × 3 000 = 8 600 + 2 400 = **\$11 000**.
+
+    **3. Строить или покупать (build vs buy).**
+
+    <div class="table-wrap">
+
+    | Вариант | Когда | Цена | Риски |
+    |---|---|---|---|
+    | Reasoning-модель через API | быстрее всего выпустить; малый или средний объём; самые трудные задачи | за токены, включая размышление | скрытые рассуждения трудно проверять; данные уходят за ваш периметр; вендор меняет модель |
+    | Открытая reasoning-модель на своих серверах | большой объём; данные должны оставаться внутри; нужны видимые рассуждения | GPU и эксплуатация; длинным выводам нужно больше мощностей сервинга | отставание по качеству от лучших моделей; сервинг на вас |
+    | Своя distillation в открытую модель | узкая область; стабильная задача | вызовы учителя плюс SFT, дёшево по сравнению с RL | условия использования учителя; скопированные ошибки |
+    | Свой RLVR | узкая область с надёжной проверкой; distillation не хватает | основная цена — rollout; нужна команда инфраструктуры | reward hacking; регрессии; долгий проект |
+
+    </div>
+
+    Разумный порядок: сильная модель с хорошим промптом → reasoning-модель через API с маршрутизацией → distillation в открытую модель → RLVR сверху, только с хорошей проверкой и командой под это.
+
+    **4. Политики маршрутизации и бюджета.** По умолчанию без размышления или с низким уровнем, повышать по сигналу. Пределы на каждого клиента. Логируйте токены размышления, ставьте алерт на p95 цены запроса и держите переключатель, который быстро выключает размышление.
+
+    **5. Как измерить успех.** Офлайн: точность при выбранном бюджете. Онлайн: доля успешных задач, переспрашивания, задержка p95 и **цена успешно решённой задачи**, а не запроса.
+
+# ---------- Lead: own RLVR ----------
+h.rlplan: { en: "Running your own RLVR: rewards, compute and risk", ru: "Свой RLVR: награды, вычисления и риски" }
+rlplan.teaser: { en: "Verifiable rewards for real domains and how each gets gamed, a rollout budget with numbers, team and infrastructure, risks and when to stop.", ru: "Проверяемые награды для реальных областей и как каждую обманывают, бюджет rollout с цифрами, команда и инфраструктура, риски и когда остановиться." }
+rlplan.body:
+  en: |
+    Why it matters: RLVR on a domain checker can make a small model strong on that domain, but the checker and the rollout infrastructure decide whether it works.
+
+    **Verifiable rewards for a domain.**
+
+    <div class="table-wrap">
+
+    | Domain | Checker | Hack to guard against |
+    |---|---|---|
+    | Code | hidden unit tests in a sandbox, compiler, type checker, linters | special-casing visible tests; editing tests; a timeout counted as a pass |
+    | SQL and analytics | run the query on a test database and compare the result with the reference result | a query that returns the right numbers by chance on one small database: use several databases |
+    | Structured extraction | JSON schema validation plus field-by-field match with labels | valid but empty JSON; a format reward without content |
+    | Maths and finance calculations | parse the number, compare with a tolerance | several answers in one output; formatting tricks |
+    | Agents and tool use | a simulator or sandbox; check the final state | changing the environment's own check; gaming rewards on intermediate steps |
+    | Open-ended text (no checker) | a rubric scored by an LLM judge | judge exploitation through length and tone: this is RLHF risk, not RLVR |
+
+    </div>
+
+    Rules for the reward:
+
+    - **Binary or partial credit.** Partial credit, such as the share of tests passed, gives a denser signal but can reward half-solutions.
+    - **Keep a second checker for evaluation only,** so that a hack on the training checker shows up as a gap.
+    - **Red-team the reward before the run.** Ask engineers, or a model, to cheat it.
+
+    **Rollout budget.** Example: 512 prompts per step × $G$ = 16 = 8,192 samples. At an average of 4,000 tokens, that is 8,192 × 4,000 ≈ 32.8M generated tokens per step. Over 1,000 steps: about 32.8B generated tokens, a large inference job.
+
+    The training part alone for a 7B model, with the usual rule of 6 × parameters FLOPs per trained token (forward and backward; prompt tokens and the extra forward passes for the reference and old-policy log-probs are left out): $6 \times 7 \times 10^9 \times 32.8 \times 10^9 ≈ 1.4 \times 10^{21}$ FLOPs. At $4 \times 10^{14}$ FLOP/s (40% of an H100's peak, as on the [fine-tuning](../fine-tuning/#plan) page) that is about $3.4 \times 10^6$ GPU-seconds, roughly 960 GPU-hours. In synchronous setups generation usually takes most of the wall-clock time (the APRIL paper, 2025, puts rollouts at over 90% of the runtime with long outputs): decode is limited by memory reads, and every step waits for its longest sample. So budget RL as inference plus training. Ways to shrink it: smaller groups on easy prompts, difficulty filtering, a length cap, and asynchronous rollouts (slightly off-policy).
+
+    **Team and infrastructure.** An inference engine (such as vLLM or SGLang) plus a trainer, with weight sync between them; a sandbox fleet for code; an eval harness; one person who owns the reward. Start small, for example a 7B model and a few hundred steps, to validate the reward and the data before you scale.
+
+    **Risks.**
+
+    - Reward hacking: read samples, and compare the training reward with the held-out checker.
+    - Regressions in general chat, safety and other languages: mix in general data and evaluate them (see [fine-tuning](../fine-tuning/#eval)).
+    - Length explosion, which becomes serving cost.
+    - Auditability: with hidden-reasoning API models you cannot inspect the reasoning. With visible reasoning, the chain of thought can contain sensitive data, so set logging policies.
+
+    **When to stop:** held-out pass@1 is flat for several evals, pass@k at large $k$ is falling, the entropy has collapsed, or the gain does not beat a distillation baseline.
+  ru: |
+    Почему это важно: RLVR с проверкой под свою область может сделать маленькую модель сильной в этой области, но успех решают проверка и инфраструктура для rollout.
+
+    **Проверяемые награды для своей области.**
+
+    <div class="table-wrap">
+
+    | Область | Проверка | От какого обмана защищаться |
+    |---|---|---|
+    | Код | скрытые unit-тесты в песочнице, компилятор, проверка типов, линтеры | подстройка под видимые тесты; правка тестов; таймаут засчитан как успех |
+    | SQL и аналитика | выполнить запрос на тестовой базе и сравнить результат с эталонным | запрос, который случайно даёт верные числа на одной маленькой базе: берите несколько баз |
+    | Извлечение структуры | проверка по JSON-схеме плюс сравнение по полям с разметкой | валидный, но пустой JSON; награда за формат без содержания |
+    | Математика и финансовые расчёты | разобрать число, сравнить с допуском | несколько ответов в одном выводе; трюки с форматированием |
+    | Агенты и инструменты | симулятор или песочница; проверка итогового состояния | изменить саму проверку окружения; обмануть награды на промежуточных шагах |
+    | Свободный текст (проверки нет) | рубрика, которую оценивает LLM-судья | эксплуатация судьи длиной и тоном: это риски RLHF, а не RLVR |
+
+    </div>
+
+    Правила для награды:
+
+    - **Бинарная награда или частичная.** Частичная, например доля пройденных тестов, даёт более плотный сигнал, но может награждать полурешения.
+    - **Держите вторую проверку только для оценки,** чтобы обман обучающей проверки проявился как разрыв.
+    - **Атакуйте награду до прогона (red team).** Попросите инженеров или модель её обмануть.
+
+    **Бюджет rollout.** Пример: 512 промптов на шаг × $G$ = 16 = 8 192 ответа. При средней длине 4 000 токенов это 8 192 × 4 000 ≈ 32,8 млн сгенерированных токенов на шаг. За 1 000 шагов — около 32,8 млрд токенов, большая задача инференса.
+
+    Только обучающая часть для модели 7B, по обычному правилу 6 × число параметров FLOPs на обучаемый токен (прямой и обратный проход; токены промпта и лишние прямые проходы для log-prob reference и старой policy не считаем): $6 \times 7 \times 10^9 \times 32{,}8 \times 10^9 ≈ 1{,}4 \times 10^{21}$ FLOPs. При $4 \times 10^{14}$ FLOP/s (40% пика H100, как на странице про [fine-tuning](../fine-tuning/#plan)) это около $3{,}4 \times 10^6$ GPU-секунд, примерно 960 GPU-часов. В синхронных схемах генерация обычно занимает большую часть времени (в статье APRIL, 2025, rollout — больше 90% времени работы при длинных выводах): decode упирается в чтение памяти, и каждый шаг ждёт своего самого длинного ответа. Поэтому закладывайте RL как инференс плюс обучение. Как ужать: группы поменьше на лёгких промптах, отбор по сложности, предел длины и асинхронные rollout (немного off-policy).
+
+    **Команда и инфраструктура.** Движок инференса (например, vLLM или SGLang) плюс тренер с синхронизацией весов между ними; парк песочниц для кода; система оценки; один человек, который отвечает за награду. Начинайте с малого, например с модели 7B и нескольких сотен шагов, чтобы проверить награду и данные до масштабирования.
+
+    **Риски.**
+
+    - Reward hacking: читайте ответы и сравнивайте награду на обучении с отложенной проверкой.
+    - Регрессии в общем чате, безопасности и других языках: подмешивайте общие данные и оценивайте их (см. [fine-tuning](../fine-tuning/#eval)).
+    - Взрыв длины, который превращается в цену сервинга.
+    - Проверяемость: у моделей через API со скрытыми рассуждениями рассуждения не посмотреть. С видимыми рассуждениями в цепочке могут оказаться чувствительные данные — задайте правила логирования.
+
+    **Когда остановиться:** pass@1 на отложенных задачах не растёт несколько оценок подряд, pass@k при большом $k$ падает, энтропия обвалилась или выигрыш не превосходит baseline на distillation.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Longer thinking always helps." Accuracy often flattens with more thinking, and on easy questions models waste thousands of tokens ("overthinking", Chen et al., 2024); on hard ones they can switch ideas too often ("underthinking", Wang et al., 2025). Measure accuracy at each budget.
+    - "Model A beats model B" when A used majority vote over 64 samples or a longer length limit, or when one side reports pass@k and the other pass@1. Fix the samples, temperature and length, report pass@1 averaged over $k$ samples, and give cons@k and pass@k as separate numbers.
+    - "The chain of thought explains the answer." It can leave out what really drove the answer (Turpin et al., 2023; Anthropic, 2025). Use it for debugging and monitoring, not as proof.
+    - "Add a format reward to help." A format reward saturates fast and is met by empty tags, and loose answer parsing rewards listing several answers. Parse strictly and log each reward separately.
+    - "More RL data is always better." Problems the model always or never solves give zero advantage and no gradient; with success rate $q$, a share $q^G + (1-q)^G$ of groups is silent. Filter by the current pass rate and refresh as the model improves.
+    - "Use greedy decoding for a fair comparison." With reasoning models greedy decoding causes repetition and unstable results; the R1 paper avoided it, and its model card recommends temperature 0.5–0.7.
+    - "RL taught the model new reasoning." Yue et al. (2025) found that RLVR mostly raises pass@1 on problems the base model could already solve at large $k$; whether longer RL expands ability is debated. Check pass@k at large $k$ against the base.
+  ru: |
+    - «Чем дольше думает, тем лучше». С ростом размышлений точность часто выходит на плато, а на лёгких вопросах модели тратят тысячи токенов впустую («overthinking», Chen et al., 2024); на трудных они могут слишком часто менять идею («underthinking», Wang et al., 2025). Измеряйте точность для каждого бюджета.
+    - «Модель A лучше модели B», когда A голосовала по 64 ответам или имела больший лимит длины, или когда одна сторона даёт pass@k, а другая pass@1. Зафиксируйте число ответов, температуру и длину, сообщайте pass@1, усреднённый по $k$ ответам, а cons@k и pass@k — отдельными числами.
+    - «Цепочка рассуждений объясняет ответ». Она может умалчивать о том, что на самом деле определило ответ (Turpin et al., 2023; Anthropic, 2025). Используйте её для отладки и мониторинга, а не как доказательство.
+    - «Добавим награду за формат, она поможет». Награда за формат быстро доходит до максимума и выполняется пустыми тегами, а нестрогий разбор ответа награждает перечисление нескольких ответов. Разбирайте строго и логируйте каждую награду отдельно.
+    - «Чем больше данных для RL, тем лучше». Задачи, которые модель решает всегда или никогда, дают нулевой advantage и никакого градиента; при доле успеха $q$ молчит доля групп $q^G + (1-q)^G$. Отбирайте задачи по текущей доле решений и обновляйте отбор по мере роста модели.
+    - «Для честного сравнения возьмём greedy». У reasoning-моделей greedy-декодирование вызывает повторы и нестабильные результаты; статья про R1 его избегала, а карточка модели рекомендует температуру 0,5–0,7.
+    - «RL научил модель новым рассуждениям». Yue et al. (2025) выяснили, что RLVR в основном поднимает pass@1 на задачах, которые база уже решала при большом $k$; расширяет ли способности более долгий RL — предмет спора. Сравните pass@k при большом $k$ с базой.

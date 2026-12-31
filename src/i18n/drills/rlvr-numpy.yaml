@@ -1,0 +1,210 @@
+# Text of the rlvr-numpy drill. Code and tests: src/content/drills/rlvr-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "RL with verifiable rewards in Python: answer checker, GRPO advantages, dynamic sampling and majority voting", ru: "RL с проверяемыми наградами на Python: проверка ответа, advantage в GRPO, динамический отбор и голосование большинством" }
+body:
+  en: |
+    Build the small, plain parts around a reasoning model: the checker that turns an answer into a reward, the GRPO advantages, the maths of "useless" groups, and majority voting at test time. Use **numpy and the Python standard library only** (`re`, `fractions`, `collections`). Interviewers ask about these parts because many failures of RL training on maths live here, not in the model: a lenient checker, a wrong normalisation, a batch full of groups that teach nothing.
+
+    **What a verifiable reward is.** For maths, a program can check the answer. It finds the final answer in the text and compares it with the known correct one, the *gold* answer. Right gives 1, wrong gives 0. No human labels and no learned reward model are needed. This is *RL with verifiable rewards* (RLVR).
+
+    **Why the checker must be strict.** RL optimises exactly what the checker pays for, not what you meant. If a wrong answer can pass, the model will find out how. This is *reward hacking*. Examples for maths:
+
+    - The checker accepts any box that matches. The model learns to write five boxes with five different numbers.
+    - The checker looks for the gold number anywhere in the text. The model learns to list many numbers.
+    - The checker accepts `3 or 4` because `3` is inside it.
+
+    For code the classic hacks are hard-coding the expected outputs or special-casing the tests. The rule: **one final answer, compared exactly** after a careful normalisation. Too strict is also bad: if `0.5` and `1/2` count as different, correct answers get reward 0, and the training signal gets noisy.
+
+    Do not modify the inputs.
+
+    1. `extract_answer(text)` → the content of the **last** `\boxed{...}` in the text, with spaces stripped at both ends. Return `None` if there is no box.
+
+       - Braces nest. `\boxed{\frac{1}{2}}` must give `\frac{1}{2}`. A regex such as `\\boxed\{([^}]*)\}` stops at the first `}` and gives `\frac{1`. Instead, find the last `\boxed{` with `str.rfind`. Then walk forward and count the depth: `{` adds one, `}` takes one away. The box ends where the depth returns to 0.
+       - The last box wins. A model that writes `\boxed{3}, wait, no: \boxed{5}` answers 5.
+       - If the last box is never closed, return `None`. Do not fall back to an earlier box: a broken final answer is not an answer.
+    2. `normalize_answer(ans)` and `math_reward(text, gold, format_bonus=0.1)`.
+
+       `normalize_answer` turns equal answers written in different ways into the same value:
+
+       - `None` stays `None`.
+       - Remove all whitespace and every `$`. Then remove one trailing period.
+       - `\frac{a}{b}` (maybe with `-` in front) and `a/b`, where `a` and `b` are integers and `b ≠ 0`, become `Fraction(a, b)`.
+       - Integers and decimals (`3`, `-2`, `0.50`, `.5`, `3.0`) become `Fraction(s)`. `Fraction("0.5") == Fraction(1, 2)` and `Fraction("3.0") == 3`. A `Fraction` is exact. With floats, `0.3` and `3/10` can come out different.
+       - Anything else stays the cleaned string, so `x + 1` equals `x+1`.
+
+       So `0.5`, `1/2`, `\frac{1}{2}` and `$\frac{1}{2}$` are all equal. Hint: `re.fullmatch`.
+
+       `math_reward` gives 1.0 if `normalize_answer(extract_answer(text)) == normalize_answer(gold)`, else 0.0. No box means wrong. Add `format_bonus` if the format holds. This follows the style of DeepSeek-R1's rule-based rewards: one reward for a correct answer and one for the right format, with the thinking inside `<think>...</think>` tags. Our format rule, exactly:
+
+       - `<think>` and `</think>` each appear **exactly once**, and `<think>` comes first;
+       - if there is a box, the last `\boxed{` comes after `</think>`. The final answer must not hide inside the thinking.
+
+       The two parts are independent. A wrong answer in the right format gets 0.1. A text with a think block but no box gets 0.1 too. So rewards here are 0, 0.1, 1 or 1.1.
+    3. `grpo_advantages(rewards, group_size, eps=1e-6, scale_by_std=True)` and `zero_signal_fraction(rewards, group_size)`.
+
+       In GRPO each prompt gets a **group** of $G$ sampled answers, and each answer is compared with the rest of its own group (more on the [fine-tuning page](../../c/llm/fine-tuning/)). `rewards` is a 1-D array of length (number of prompts) × $G$. The $G$ answers to one prompt are next to each other. Hint: `reshape(-1, G)`.
+
+       $$
+       A_i = \frac{r_i - \operatorname{mean}(r)}{\operatorname{std}(r) + \varepsilon}
+       $$
+
+       In words: how much better answer $i$ did than its group's average, in units of the group's spread. Mean and std are taken **over one group**, not over the whole batch. Use the population std, `ddof = 0` (numpy's default). Return a float array of the same shape.
+
+       Worked example: rewards $[1, 0, 0, 0]$. Mean = 0.25. Std = $\sqrt{0.25 \cdot 0.75} \approx 0.433$. The correct answer gets $0.75 / 0.433 = \sqrt 3 \approx 1.732$. Each wrong answer gets $-0.25 / 0.433 \approx -0.577$. The rare correct answer gets a big push up.
+
+       - With `scale_by_std=False`, return just $r_i - \operatorname{mean}(r)$. This is the variant from the "Dr. GRPO" paper. It argues that dividing by the std over-weights groups where the std is small, that is prompts that are almost always solved or almost never solved.
+       - Raise `ValueError` if `rewards` is not 1-D, is empty, `group_size < 1`, or the length is not a multiple of `group_size`.
+       - PyTorch's `tensor.std()` uses `ddof = 1` by default. So real implementations can differ from this one by the factor $\sqrt{G/(G-1)}$. Signs and order stay the same.
+
+       **All-equal groups carry no signal.** If all $G$ answers are right (or all wrong), every reward equals the mean, and every advantage is $0$. The $\varepsilon$ only avoids $0/0$. Such a prompt cost $G$ generations and taught nothing. `zero_signal_fraction` returns the share of groups whose rewards are all equal. Note: $[1.0, 1.1, 1.1, 1.1]$ is *not* all-equal. Here the format bonus is the only signal.
+    4. `p_zero_signal(q, G)` and `prompts_needed(batch_groups, qs, G)`.
+
+       Let $q$ be the chance that one sampled answer to a prompt is correct. A group is useless if all $G$ answers are correct or all are wrong:
+
+       $$
+       p_0(q, G) = q^G + (1 - q)^G
+       $$
+
+       Examples: $p_0(0.5, 8) = 2 \cdot 0.5^8 = 0.0078125$. $p_0(0.9, 8) = 0.9^8 + 0.1^8 \approx 0.4305$: for a prompt the model already solves 90% of the time, almost half the groups are wasted. Both terms matter, and the formula is symmetric in $q \leftrightarrow 1 - q$. Larger $G$ makes useless groups rarer, but each group costs more. With $G = 1$ every group is useless, because one answer has nothing to compare with. `p_zero_signal` should work for a float or a numpy array `q`. Raise `ValueError` unless $G \ge 1$ and $0 \le q \le 1$.
+
+       **Dynamic sampling.** DAPO handles useless groups directly. It samples more prompts than needed, drops the groups whose answers are all right or all wrong, and keeps sampling until the batch is full of useful groups. How many prompts do you have to sample? Draw prompts uniformly from a pool with difficulties `qs`. Each draw is useful with chance $1 - \overline{p_0}$, where $\overline{p_0}$ is the **average of $p_0$ over the pool**. So on average:
+
+       $$
+       \text{prompts needed} = \frac{\text{batch\_groups}}{1 - \overline{p_0}}
+       $$
+
+       Example: 512 groups, `qs = [1, 1, 0.9, 0.5, 0.1]`, $G = 8$. $p_0 = [1, 1, 0.4305, 0.0078, 0.4305]$, average $\approx 0.5737$. So you need $512 / 0.4263 \approx 1201$ prompts, 2.35 times the batch. Average $p_0$ over the prompts. Do not compute $p_0$ of the average $q$: for `qs = [0.1, 0.9]` the average $q$ is 0.5 and $p_0(0.5, 8)$ is tiny, but in fact 43% of the groups are useless. If every prompt has $p_0 = 1$ (all $q$ are 0 or 1), the batch can never be filled: raise `ValueError`. As training goes on, more prompts become "always solved", so this number grows. That is one reason to filter the prompt pool by difficulty.
+    5. `majority_vote(answers)` and `maj_at_k(answers_per_problem, gold, k, rng=None)`.
+
+       At test time you can spend more compute without any training: sample several answers and return the most common final answer. This is *self-consistency* (Wang et al., 2022), also written maj@k.
+
+       - `majority_vote` → the most common answer **after `normalize_answer`**, so `1/2`, `0.5` and `\frac{1}{2}` vote together. Ignore `None` answers (no box was found). If nothing is left, return `None`. Ties go to the answer that appeared **first** in the list, not to the smaller one. Hint: `collections.Counter.most_common` lists equal counts in the order the elements were first seen.
+       - `maj_at_k` → for each problem, vote over its **first** `k` answers and compare the vote with the gold answer (normalised too). Return the share of problems solved. If `rng` (a `np.random.Generator`) is given, vote over `k` random answers instead, chosen without replacement and kept in list order. Raise `ValueError` if a problem has fewer than `k` answers, if `k < 1`, or if `len(gold)` differs from the number of problems.
+
+       **When voting helps and when it fails.** Take 5 answers with 2 correct, so pass@1 = 0.4 (pass@1 = the chance that one sample is right).
+
+       - The wrong answers are all different: `7, 1, 2, 7, 3` with gold 7. The vote picks 7, so maj@5 = 1. Mistakes scatter, but correct reasoning paths agree.
+       - One wrong answer dominates: `5, 7, 5, 7, 5`. The vote picks 5, so maj@5 = 0, worse than one sample. This happens with a common misreading of the problem or a typical trap.
+
+       Voting also needs one short final answer that can be compared. It does not work directly for proofs, essays or code. And it costs $k$ times the tokens. pass@k is different: it counts a problem as solved if *any* of $k$ answers is right. That needs a checker at test time. maj@k does not, so it is a fair score for deployment.
+
+    The hidden tests check: simple, nested and multiple boxes; missing and unclosed boxes; equal forms such as `0.5`, `1/2`, `\frac{1}{2}`, `3.0`, `3`; different answers staying different and no crash on `1/0`; rewards for right and wrong answers with and without the format; no box; each part of the format rule; reward hacks with many boxes or several answers in one box; the $[1, 0, 0, 0]$ example; per-group (not per-batch) normalisation against a reference; zeros for all-equal groups; the variant without std; shape errors; the share of useless groups; exact values and the shape of $p_0$; the 1201-prompt example and the all-useless case; votes with equal forms, ties and `None`; maj@5 above and below pass@1; the first-k rule; errors; and `rng`.
+
+    **Stretch (Senior):** real checkers also handle `1,000`, `\dfrac`, `x = 3`, units and intervals. Add two of these and name a wrong answer that each new rule could wrongly accept. A run starts with most prompts at $q \approx 0.1$. After a while many are at $q \approx 0.95$. With $G = 8$, how does `prompts_needed` change, and what would you do with the prompt pool? Why does maj@k usually level off as $k$ grows, while pass@k keeps rising?
+  ru: |
+    Соберите небольшие, простые части вокруг модели-рассуждателя (reasoning model): проверку, которая превращает ответ в награду, advantage в GRPO, математику «бесполезных» групп и голосование большинством во время инференса. Используйте **только numpy и стандартную библиотеку Python** (`re`, `fractions`, `collections`). Интервьюер спрашивает про эти части, потому что многие сбои RL-обучения на математике сидят именно здесь, а не в модели: мягкая проверка, неверная нормализация, батч из групп, которые ничему не учат.
+
+    **Что такое проверяемая награда.** В математике ответ может проверить программа. Она находит в тексте итоговый ответ и сравнивает его с известным правильным, *эталонным* (gold). Правильно — 1, неправильно — 0. Не нужны ни разметка людьми, ни обученная модель награды. Это *RL с проверяемыми наградами* (RL with verifiable rewards, RLVR).
+
+    **Почему проверка должна быть строгой.** RL оптимизирует ровно то, за что платит проверка, а не то, что вы имели в виду. Если неверный ответ может пройти, модель найдёт способ. Это *взлом награды* (reward hacking). Примеры в математике:
+
+    - Проверка принимает любой совпавший box. Модель учится писать пять box с пятью разными числами.
+    - Проверка ищет эталонное число где угодно в тексте. Модель учится перечислять много чисел.
+    - Проверка принимает `3 or 4`, потому что `3` там есть.
+
+    В коде классические взломы — зашить ожидаемый вывод или сделать особый случай под тесты. Правило: **один итоговый ответ, точное сравнение** после аккуратной нормализации. Слишком строго — тоже плохо: если `0.5` и `1/2` считаются разными, правильные ответы получают награду 0, и сигнал обучения становится шумным.
+
+    Не изменяйте входные данные.
+
+    1. `extract_answer(text)` → содержимое **последнего** `\boxed{...}` в тексте, без пробелов по краям. Если box нет, верните `None`.
+
+       - Скобки бывают вложенными. `\boxed{\frac{1}{2}}` должен дать `\frac{1}{2}`. Регулярка вроде `\\boxed\{([^}]*)\}` останавливается на первой `}` и даёт `\frac{1`. Вместо этого найдите последний `\boxed{` через `str.rfind`. Потом идите вперёд и считайте глубину: `{` прибавляет единицу, `}` отнимает. Box кончается там, где глубина снова стала 0.
+       - Побеждает последний box. Модель, которая пишет `\boxed{3}, wait, no: \boxed{5}`, отвечает 5.
+       - Если последний box так и не закрыт, верните `None`. Не откатывайтесь к более раннему box: сломанный итоговый ответ — это не ответ.
+    2. `normalize_answer(ans)` и `math_reward(text, gold, format_bonus=0.1)`.
+
+       `normalize_answer` приводит равные ответы, записанные по-разному, к одному значению:
+
+       - `None` остаётся `None`.
+       - Уберите все пробельные символы и все `$`. Потом уберите одну точку в конце.
+       - `\frac{a}{b}` (возможно, с `-` впереди) и `a/b`, где `a` и `b` — целые и `b ≠ 0`, превращаются в `Fraction(a, b)`.
+       - Целые и десятичные числа (`3`, `-2`, `0.50`, `.5`, `3.0`) превращаются в `Fraction(s)`. `Fraction("0.5") == Fraction(1, 2)` и `Fraction("3.0") == 3`. `Fraction` точна. Во float `0.3` и `3/10` могут получиться разными.
+       - Всё остальное остаётся очищенной строкой, так что `x + 1` равно `x+1`.
+
+       Значит, `0.5`, `1/2`, `\frac{1}{2}` и `$\frac{1}{2}$` равны. Подсказка: `re.fullmatch`.
+
+       `math_reward` даёт 1.0, если `normalize_answer(extract_answer(text)) == normalize_answer(gold)`, иначе 0.0. Нет box — ответ неверный. Добавьте `format_bonus`, если формат соблюдён. Это в стиле наград по правилам из DeepSeek-R1: одна награда за правильный ответ и одна за правильный формат, где рассуждение стоит внутри тегов `<think>...</think>`. Наше правило формата, точно:
+
+       - `<think>` и `</think>` встречаются **ровно по одному разу**, и `<think>` идёт первым;
+       - если box есть, последний `\boxed{` стоит после `</think>`. Итоговый ответ не должен прятаться внутри рассуждения.
+
+       Две части независимы. Неверный ответ в правильном формате получает 0.1. Текст с блоком think, но без box, тоже получает 0.1. Так что награды здесь — 0, 0.1, 1 или 1.1.
+    3. `grpo_advantages(rewards, group_size, eps=1e-6, scale_by_std=True)` и `zero_signal_fraction(rewards, group_size)`.
+
+       В GRPO на каждый промпт сэмплируют **группу** из $G$ ответов, и каждый ответ сравнивают с остальными в его же группе (подробнее на [странице про fine-tuning](../../c/llm/fine-tuning/)). `rewards` — одномерный массив длины (число промптов) × $G$. $G$ ответов на один промпт стоят подряд. Подсказка: `reshape(-1, G)`.
+
+       $$
+       A_i = \frac{r_i - \operatorname{mean}(r)}{\operatorname{std}(r) + \varepsilon}
+       $$
+
+       Словами: насколько ответ $i$ лучше среднего по своей группе, в единицах разброса этой группы. Среднее и std берутся **по одной группе**, а не по всему батчу. Используйте std генеральной совокупности (population std), `ddof = 0` (так по умолчанию в numpy). Верните массив float той же формы.
+
+       Разобранный пример: награды $[1, 0, 0, 0]$. Среднее = 0.25. Std = $\sqrt{0.25 \cdot 0.75} \approx 0.433$. Правильный ответ получает $0.75 / 0.433 = \sqrt 3 \approx 1.732$. Каждый неверный — $-0.25 / 0.433 \approx -0.577$. Редкий правильный ответ получает сильный толчок вверх.
+
+       - При `scale_by_std=False` верните просто $r_i - \operatorname{mean}(r)$. Это вариант из статьи «Dr. GRPO». Её авторы считают, что деление на std завышает вес групп с маленьким std, то есть промптов, которые решаются почти всегда или почти никогда.
+       - Выбрасывайте `ValueError`, если `rewards` не одномерный, пустой, `group_size < 1` или длина не делится на `group_size`.
+       - В PyTorch `tensor.std()` по умолчанию берёт `ddof = 1`. Поэтому настоящие реализации могут отличаться от этой в $\sqrt{G/(G-1)}$ раз. Знаки и порядок не меняются.
+
+       **Группы из одинаковых наград не несут сигнала.** Если все $G$ ответов правильные (или все неверные), каждая награда равна среднему, и каждый advantage равен $0$. $\varepsilon$ только спасает от $0/0$. Такой промпт стоил $G$ генераций и ничему не научил. `zero_signal_fraction` возвращает долю групп, где все награды равны. Заметьте: $[1.0, 1.1, 1.1, 1.1]$ — *не* одинаковые награды. Здесь единственный сигнал даёт бонус за формат.
+    4. `p_zero_signal(q, G)` и `prompts_needed(batch_groups, qs, G)`.
+
+       Пусть $q$ — вероятность, что один сэмплированный ответ на промпт правильный. Группа бесполезна, если все $G$ ответов правильные или все неверные:
+
+       $$
+       p_0(q, G) = q^G + (1 - q)^G
+       $$
+
+       Примеры: $p_0(0.5, 8) = 2 \cdot 0.5^8 = 0.0078125$. $p_0(0.9, 8) = 0.9^8 + 0.1^8 \approx 0.4305$: для промпта, который модель уже решает в 90% случаев, почти половина групп пропадает зря. Важны оба слагаемых, и формула симметрична при замене $q \leftrightarrow 1 - q$. Чем больше $G$, тем реже бесполезные группы, но каждая группа дороже. При $G = 1$ бесполезна любая группа: одному ответу не с чем сравниться. `p_zero_signal` должна работать и для числа, и для массива numpy `q`. Выбрасывайте `ValueError`, если не выполнено $G \ge 1$ и $0 \le q \le 1$.
+
+       **Динамический отбор (dynamic sampling).** DAPO решает проблему бесполезных групп напрямую. Он сэмплирует больше промптов, чем нужно, выбрасывает группы, где все ответы правильные или все неверные, и сэмплирует дальше, пока батч не заполнится полезными группами. Сколько промптов придётся взять? Берём промпты равномерно из набора со сложностями `qs`. Каждый промпт полезен с вероятностью $1 - \overline{p_0}$, где $\overline{p_0}$ — **среднее $p_0$ по набору**. Значит, в среднем:
+
+       $$
+       \text{prompts needed} = \frac{\text{batch\_groups}}{1 - \overline{p_0}}
+       $$
+
+       Пример: 512 групп, `qs = [1, 1, 0.9, 0.5, 0.1]`, $G = 8$. $p_0 = [1, 1, 0.4305, 0.0078, 0.4305]$, среднее $\approx 0.5737$. Нужно $512 / 0.4263 \approx 1201$ промпт, в 2,35 раза больше батча. Усредняйте $p_0$ по промптам. Не считайте $p_0$ от среднего $q$: для `qs = [0.1, 0.9]` среднее $q$ равно 0.5, и $p_0(0.5, 8)$ крошечное, но на деле бесполезны 43% групп. Если у каждого промпта $p_0 = 1$ (все $q$ равны 0 или 1), батч никогда не заполнится: выбросьте `ValueError`. По ходу обучения всё больше промптов становятся «всегда решёнными», и это число растёт. Это одна из причин фильтровать набор промптов по сложности.
+    5. `majority_vote(answers)` и `maj_at_k(answers_per_problem, gold, k, rng=None)`.
+
+       Во время инференса можно потратить больше вычислений без всякого обучения: сэмплировать несколько ответов и вернуть самый частый итоговый ответ. Это *self-consistency* (Wang et al., 2022), его ещё пишут как maj@k.
+
+       - `majority_vote` → самый частый ответ **после `normalize_answer`**, так что `1/2`, `0.5` и `\frac{1}{2}` голосуют вместе. Ответы `None` (box не нашёлся) пропускайте. Если ничего не осталось, верните `None`. При ничьей побеждает ответ, который **первым** встретился в списке, а не меньший. Подсказка: `collections.Counter.most_common` выдаёт элементы с равными счётчиками в порядке первого появления.
+       - `maj_at_k` → для каждой задачи проголосуйте по её **первым** `k` ответам и сравните результат с эталоном (тоже нормализованным). Верните долю решённых задач. Если передан `rng` (`np.random.Generator`), голосуйте по `k` случайным ответам: без возвращения и в порядке списка. Выбрасывайте `ValueError`, если у задачи меньше `k` ответов, если `k < 1` или если `len(gold)` не совпадает с числом задач.
+
+       **Когда голосование помогает, а когда подводит.** Возьмём 5 ответов, 2 из них правильные, то есть pass@1 = 0.4 (pass@1 — вероятность, что один сэмпл правильный).
+
+       - Неверные ответы все разные: `7, 1, 2, 7, 3`, эталон 7. Голосование выбирает 7, maj@5 = 1. Ошибки разбегаются, а правильные цепочки рассуждений сходятся.
+       - Один неверный ответ преобладает: `5, 7, 5, 7, 5`. Голосование выбирает 5, maj@5 = 0, хуже одного сэмпла. Так бывает, когда модель часто одинаково неправильно читает условие или попадает в типичную ловушку.
+
+       Ещё голосованию нужен один короткий итоговый ответ, который можно сравнить. Для доказательств, эссе или кода оно напрямую не работает. И оно стоит в $k$ раз больше токенов. pass@k — другое: задача считается решённой, если правильный *хоть один* из $k$ ответов. Для этого нужна проверка во время инференса. maj@k без неё обходится, поэтому это честная оценка для продакшена.
+
+    Скрытые тесты проверяют: простой, вложенный и несколько box; отсутствующий и незакрытый box; равные формы вроде `0.5`, `1/2`, `\frac{1}{2}`, `3.0`, `3`; что разные ответы остаются разными и `1/0` не роняет код; награды за правильный и неверный ответ с форматом и без; отсутствие box; каждую часть правила формата; взломы награды с многими box или несколькими ответами в одном box; пример $[1, 0, 0, 0]$; нормализацию по группе (а не по батчу) против эталона; нули для групп из одинаковых наград; вариант без std; ошибки формы; долю бесполезных групп; точные значения и форму $p_0$; пример на 1201 промпт и случай, где все промпты бесполезны; голосование с равными формами, ничьими и `None`; maj@5 выше и ниже pass@1; правило первых k; ошибки; и `rng`.
+
+    **Со звёздочкой (Senior):** настоящие проверки ещё разбирают `1,000`, `\dfrac`, `x = 3`, единицы измерения и интервалы. Добавьте два из этих случаев и назовите неверный ответ, который каждое новое правило может ошибочно принять. В начале обучения у большинства промптов $q \approx 0.1$. Через какое-то время у многих $q \approx 0.95$. Как при $G = 8$ меняется `prompts_needed` и что вы сделаете с набором промптов? Почему maj@k обычно выходит на плато с ростом $k$, а pass@k продолжает расти?
+
+test.test_extract_simple: { en: "extract_answer: a plain box, spaces inside the box are stripped", ru: "extract_answer: простой box, пробелы внутри box обрезаются" }
+test.test_extract_nested: { en: 'extract_answer: nested braces, e.g. \boxed{\frac{1}{2}} -> \frac{1}{2}', ru: 'extract_answer: вложенные скобки, например \boxed{\frac{1}{2}} -> \frac{1}{2}' }
+test.test_extract_last_box: { en: "extract_answer: with several boxes the LAST one wins (also when it is nested)", ru: "extract_answer: если box несколько, побеждает ПОСЛЕДНИЙ (и когда он вложенный)" }
+test.test_extract_missing_unbalanced: { en: "extract_answer: no box -> None; the last box never closed -> None (no fallback to an earlier box)", ru: "extract_answer: нет box -> None; последний box не закрыт -> None (без отката к более раннему box)" }
+test.test_normalize_equivalent: { en: 'normalize_answer: 0.5 = 1/2 = \frac{1}{2} = $\frac{1}{2}$ = .5; 3.0 = 3 = 3. ; -\frac{3}{4} = -0.75; 0.3 = 3/10', ru: 'normalize_answer: равны 0.5 = 1/2 = \frac{1}{2} = $\frac{1}{2}$ = .5; 3.0 = 3 = 3. ; -\frac{3}{4} = -0.75; 0.3 = 3/10' }
+test.test_normalize_distinct: { en: "normalize_answer: different answers stay different; 1/0 does not crash; None -> None", ru: "normalize_answer: разные ответы остаются разными; 1/0 не роняет код; None -> None" }
+test.test_reward_correct_wrong: { en: "math_reward: correct 1.0, wrong 0.0, plus format_bonus when the <think> format holds", ru: "math_reward: правильно 1.0, неверно 0.0, плюс format_bonus, если формат <think> соблюдён" }
+test.test_reward_no_box: { en: "math_reward: no box is wrong even if the number is in the text; the format bonus is paid only if the format holds", ru: "math_reward: без box ответ неверный, даже если число есть в тексте; бонус за формат — только если формат соблюдён" }
+test.test_reward_format_rule: { en: "math_reward format rule: exactly one <think> and one </think>, in order, last box after </think>", ru: "math_reward, правило формата: ровно один <think> и один </think>, по порядку, последний box после </think>" }
+test.test_reward_hack: { en: "math_reward resists hacks: many boxes (only the last counts), '3 or 4' in one box, the gold number only in the text", ru: "math_reward устойчива к взломам: много box (считается только последний), '3 or 4' в одном box, эталонное число только в тексте" }
+test.test_grpo_hand: { en: "grpo_advantages: [1, 0, 0, 0] -> [1.732, -0.577, -0.577, -0.577] (population std); [1, 0, 0, 1] -> [1, -1, -1, 1]", ru: "grpo_advantages: [1, 0, 0, 0] -> [1.732, -0.577, -0.577, -0.577] (std генеральной совокупности, ddof = 0); [1, 0, 0, 1] -> [1, -1, -1, 1]" }
+test.test_grpo_per_group: { en: "grpo_advantages normalises each group on its own, not over the whole batch; matches a reference on random rewards", ru: "grpo_advantages нормализует каждую группу отдельно, а не весь батч; совпадает с эталоном на случайных наградах" }
+test.test_grpo_equal_groups: { en: "grpo_advantages: an all-equal group gives exact zeros (no NaN); the advantages of every group sum to 0", ru: "grpo_advantages: группа из одинаковых наград даёт точные нули (без NaN); advantage каждой группы в сумме дают 0" }
+test.test_grpo_no_std: { en: "grpo_advantages(scale_by_std=False) is r - group mean (the Dr. GRPO variant): [1, 0, 0, 0] -> [0.75, -0.25, -0.25, -0.25]", ru: "grpo_advantages(scale_by_std=False) — это r минус среднее группы (вариант Dr. GRPO): [1, 0, 0, 0] -> [0.75, -0.25, -0.25, -0.25]" }
+test.test_grpo_errors: { en: "grpo_advantages: accepts a list, keeps the input unchanged, raises ValueError on bad shapes", ru: "grpo_advantages: принимает список, не меняет вход, выбрасывает ValueError на неверных формах" }
+test.test_zero_signal_fraction: { en: "zero_signal_fraction: share of all-equal groups; 1.0 vs 1.1 (format bonus) is a signal; ValueError on bad shapes", ru: "zero_signal_fraction: доля групп из одинаковых наград; 1.0 против 1.1 (бонус за формат) — это сигнал; ValueError на неверных формах" }
+test.test_p_zero_values: { en: "p_zero_signal: (0.5, 8) = 0.0078125; (0.9, 8) = 0.43046722; q = 0 or 1 -> 1; G = 1 -> 1; works on arrays", ru: "p_zero_signal: (0.5, 8) = 0.0078125; (0.9, 8) = 0.43046722; q = 0 или 1 -> 1; G = 1 -> 1; работает с массивами" }
+test.test_p_zero_shape: { en: "p_zero_signal is symmetric in q <-> 1 - q and falls as G grows for 0 < q < 1", ru: "p_zero_signal симметрична при замене q <-> 1 - q и падает с ростом G при 0 < q < 1" }
+test.test_prompts_needed: { en: "prompts_needed = batch / (1 - mean p_zero): 512 groups, qs [1, 1, 0.9, 0.5, 0.1], G 8 -> 1201.17; all zero-signal -> ValueError", ru: "prompts_needed = batch / (1 - среднее p_zero): 512 групп, qs [1, 1, 0.9, 0.5, 0.1], G 8 -> 1201.17; все промпты бесполезны -> ValueError" }
+test.test_majority_basic: { en: 'majority_vote: the most common answer; equivalent forms vote together (1/2, 0.5, \frac{1}{2})', ru: 'majority_vote: самый частый ответ; равные формы голосуют вместе (1/2, 0.5, \frac{1}{2})' }
+test.test_majority_ties: { en: "majority_vote: a tie goes to the answer seen first (not the alphabetically or numerically smaller one)", ru: "majority_vote: при ничьей побеждает ответ, встреченный первым (а не меньший по алфавиту или по значению)" }
+test.test_majority_none: { en: "majority_vote: None answers (no box found) are ignored; all None or an empty list -> None", ru: "majority_vote: ответы None (box не нашёлся) пропускаются; все None или пустой список -> None" }
+test.test_maj_at_k_vs_pass1: { en: "maj_at_k: spread-out wrong answers -> maj@5 = 1 > pass@1 = 0.4; one dominant wrong answer -> maj@5 = 0 < 0.4", ru: "maj_at_k: разные неверные ответы -> maj@5 = 1 > pass@1 = 0.4; один преобладающий неверный ответ -> maj@5 = 0 < 0.4" }
+test.test_maj_at_k_first_k: { en: "maj_at_k votes over the FIRST k answers only; maj@1 scores the first answer", ru: "maj_at_k голосует только по ПЕРВЫМ k ответам; maj@1 оценивает первый ответ" }
+test.test_maj_at_k_errors: { en: "maj_at_k raises ValueError when k is larger than the sampled answers, k < 1, or gold has the wrong length", ru: "maj_at_k выбрасывает ValueError, если k больше числа ответов, k < 1 или у gold неверная длина" }
+test.test_maj_at_k_rng: { en: "maj_at_k with rng votes over k random answers: about 0.5 where the first k give 0; k = all gives the same as no rng", ru: "maj_at_k с rng голосует по k случайным ответам: около 0.5 там, где первые k дают 0; k = все ответы даёт то же, что без rng" }
