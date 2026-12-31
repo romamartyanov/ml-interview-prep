@@ -93,6 +93,16 @@ describe("pass@N and majority vote", () => {
     const s = majoritySplit("mixed", 0.9, 64);
     expect(s.plural.accN).toBeGreaterThan(s.plural.acc1);
     expect(s.mistake.accN).toBeLessThan(s.mistake.acc1);
+    // the first tour step (κ = 0.3) too: at N = 64 only the plurality part has gained
+    const b = majoritySplit("mixed", 0.3, 64);
+    expect(b.mistake.accN).toBeLessThan(b.mistake.acc1);
+  });
+  it("at small N a non-plurality problem can still gain (why the caption says 'as N grows')", () => {
+    const q = 0.15, k = 0.3; // common mistake 0.255 > 0.15
+    expect(isPlurality(q, k)).toBe(false);
+    expect(majorityAcc(q, k, 16)).toBeGreaterThan(q); // ≈ 0.25: two right answers beat a scatter of distinct wrong ones
+    expect(majorityAcc(q, k, 64)).toBeLessThan(q); // ≈ 0.09
+    expect(majorityAcc(q, k, 160)).toBeLessThan(0.02);
   });
 });
 
@@ -192,6 +202,13 @@ describe("GRPO zero-signal groups", () => {
       }
     }
     expect(Math.abs(total / runs - promptsForBatch(B, p)) / promptsForBatch(B, p)).toBeLessThan(0.02);
+  });
+  it("tour captions: easy set wastes more groups as all-right than as all-wrong; G = 32 helps the hard set", () => {
+    const e = groupStats(problemSet("easy"), 8);
+    expect(e.allRight).toBeGreaterThan(e.allWrong);
+    const h8 = groupStats(problemSet("hard"), 8), h32 = groupStats(problemSet("hard"), 32);
+    expect(h32.pZero).toBeLessThan(h8.pZero);
+    expect(h32.allWrong).toBeGreaterThan(0.5); // "most groups are all wrong"
   });
   it("histogram counts every problem", () => {
     const h = qHistogram(problemSet("mixed"));
