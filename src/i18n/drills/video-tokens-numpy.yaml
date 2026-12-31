@@ -1,0 +1,63 @@
+# Text of the video-tokens-numpy drill. Code and tests: src/content/drills/video-tokens-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Video tokens in numpy: latent frames, spacetime patches, attention cost, flicker and chunks", ru: "Токены видео на numpy: латентные кадры, пространственно-временные патчи, стоимость attention, мерцание и чанки" }
+body:
+  en: |
+    Write the bookkeeping of a video diffusion model with **numpy only**. These are the pieces interviewers ask you to reason about on a whiteboard: how many latent frames and tokens a clip becomes, how the latent is cut into tokens, how much attention work each design needs, how to measure flicker, and how chunked generation walks through a long video.
+
+    A video latent is a `(T, H, W, C)` array: latent frames, height, width, channels. Pixel videos for the metrics are `(T, H, W)` or `(T, H, W, C)` float arrays.
+
+    Write six functions:
+
+    1. `latent_frames(F, t_comp=4)`: a causal VAE encodes the first frame alone, then every `t_comp` frames into one latent frame. Return `1 + (F − 1) / t_comp`. Raise `ValueError` if `F < 1` or `F − 1` does not divide by `t_comp`.
+    2. `spacetime_patchify(latent, pt, ph, pw)`: `(T, H, W, C)` → `(N, pt·ph·pw·C)` with `N = (T/pt)(H/ph)(W/pw)`. **Tokens** are in `(t, h, w)` raster order: time outermost, then rows, then columns. **Inside a token**, features are flattened in `(pt, ph, pw, C)` order. Raise `ValueError` if a side does not divide by its patch size. Hint: one `reshape` to 7 axes, one `transpose`, one `reshape`.
+    3. `attention_pairs(T, H, W, mode, w=1)`: the number of (query, key) pairs for a `T × H × W` grid of tokens.
+       - `"full"`: every token attends to every token: $(THW)^2$.
+       - `"factorised"`: attention inside each frame, then along time at each position: $T(HW)^2 + HW \cdot T^2$.
+       - `"window"`: each token attends to all tokens of the frames $t'$ with $|t - t'| \le w$ (clipped at the ends).
+       - Any other mode: `ValueError`.
+    4. `temporal_flicker(frames)`: the mean absolute change between neighbouring frames (mean over pixels and channels, then over the `T − 1` pairs). Raise `ValueError` for fewer than 2 frames.
+    5. `warp_error(frames, flow)`: `flow` is a `(T − 1, 2)` array of integer shifts `(dy, dx)`: content at `(y, x)` in frame `t` moves to `(y + dy, x + dx)` in frame `t + 1`. For each pair, compare frame `t + 1` with frame `t` shifted by its flow, on the region where both exist (mean absolute difference), and return the mean over pairs. Raise `ValueError` for a flow of the wrong shape, or a shift that leaves no overlap.
+    6. `chunk_schedule(total, chunk, context)`: chunked generation makes `chunk` new latent frames at a time, and each chunk also sees up to `context` earlier frames. Return a list of `(start, end)` windows: the frames attended to while frames `[g, end)` are generated, where `g` steps by `chunk`. The last chunk may be shorter. Raise `ValueError` if `total < 0`, `chunk < 1` or `context < 0`.
+
+    Numbers to check yourself against: HunyuanVideo's 129 frames at 720 × 1280 give 33 latent frames and 118,800 tokens with `1 × 2 × 2` patches; full attention on that grid is about 33× the factorised count; `chunk_schedule(10, 4, 2)` is `[(0, 4), (2, 8), (6, 10)]`; a static video has flicker 0, and a moving square has flicker above 0 but warp error 0 with the right flow.
+
+    **Stretch (Senior):** add `kv_cache_bytes(layers, width, tokens_per_frame, context, bytes_per_el=2)` for the chunked setup (keys and values, all layers) and check it against the page: Wan 1.3B (30 layers, width 1,536) at 1,560 tokens per frame and a context of 18 latent frames is about 4.8 GiB.
+  ru: |
+    Напишите учёт для видео-диффузионной модели **только на numpy**. Это те куски, о которых на собеседовании просят рассуждать у доски: во сколько латентных кадров и токенов превращается клип, как латент режется на токены, сколько работы attention нужно каждой схеме, как мерить мерцание и как генерация по чанкам проходит по длинному видео.
+
+    Латент видео — массив `(T, H, W, C)`: латентные кадры, высота, ширина, каналы. Видео в пикселях для метрик — float-массивы `(T, H, W)` или `(T, H, W, C)`.
+
+    Напишите шесть функций:
+
+    1. `latent_frames(F, t_comp=4)`: причинный VAE кодирует первый кадр отдельно, дальше каждые `t_comp` кадров — в один латентный кадр. Верните `1 + (F − 1) / t_comp`. Бросайте `ValueError`, если `F < 1` или `F − 1` не делится на `t_comp`.
+    2. `spacetime_patchify(latent, pt, ph, pw)`: `(T, H, W, C)` → `(N, pt·ph·pw·C)`, где `N = (T/pt)(H/ph)(W/pw)`. **Токены** идут в raster order по `(t, h, w)`: время снаружи, потом строки, потом столбцы. **Внутри токена** признаки разворачиваются в порядке `(pt, ph, pw, C)`. Бросайте `ValueError`, если сторона не делится на размер патча. Подсказка: один `reshape` в 7 осей, один `transpose`, один `reshape`.
+    3. `attention_pairs(T, H, W, mode, w=1)`: число пар (запрос, ключ) для сетки токенов `T × H × W`.
+       - `"full"`: каждый токен смотрит на каждый: $(THW)^2$.
+       - `"factorised"`: attention внутри каждого кадра, потом по времени в каждой позиции: $T(HW)^2 + HW \cdot T^2$.
+       - `"window"`: каждый токен смотрит на все токены кадров $t'$ с $|t - t'| \le w$ (с обрезкой на краях).
+       - Любой другой режим: `ValueError`.
+    4. `temporal_flicker(frames)`: среднее абсолютное изменение между соседними кадрами (среднее по пикселям и каналам, потом по `T − 1` парам). Бросайте `ValueError`, если кадров меньше 2.
+    5. `warp_error(frames, flow)`: `flow` — массив `(T − 1, 2)` целых сдвигов `(dy, dx)`: содержимое в `(y, x)` кадра `t` переходит в `(y + dy, x + dx)` кадра `t + 1`. Для каждой пары сравните кадр `t + 1` с кадром `t`, сдвинутым на его flow, в области, где существуют оба (среднее абсолютное отличие), и верните среднее по парам. Бросайте `ValueError` для flow неверной формы или сдвига, после которого не остаётся перекрытия.
+    6. `chunk_schedule(total, chunk, context)`: генерация по чанкам делает по `chunk` новых латентных кадров, и каждый чанк ещё видит до `context` прошлых кадров. Верните список окон `(start, end)`: кадры, на которые смотрит модель, пока генерирует кадры `[g, end)`, где `g` идёт с шагом `chunk`. Последний чанк может быть короче. Бросайте `ValueError`, если `total < 0`, `chunk < 1` или `context < 0`.
+
+    Числа для самопроверки: 129 кадров HunyuanVideo в 720 × 1280 дают 33 латентных кадра и 118 800 токенов с патчами `1 × 2 × 2`; полный attention на этой сетке примерно в 33× больше факторизованного; `chunk_schedule(10, 4, 2)` — это `[(0, 4), (2, 8), (6, 10)]`; у статичного видео мерцание 0, а у движущегося квадрата мерцание больше 0, но ошибка варпа 0 при правильном flow.
+
+    **Со звёздочкой (Senior):** добавьте `kv_cache_bytes(layers, width, tokens_per_frame, context, bytes_per_el=2)` для схемы по чанкам (ключи и значения, все слои) и сверьте со страницей: Wan 1.3B (30 слоёв, ширина 1 536) при 1 560 токенах на кадр и контексте из 18 латентных кадров — около 4,8 GiB.
+
+test.test_latent_frames: { en: "latent_frames: 81 → 21, 129 → 33, LTX's 121 frames at 8× → 16, one frame → 1", ru: "latent_frames: 81 → 21, 129 → 33, 121 кадр LTX при 8× → 16, один кадр → 1" }
+test.test_latent_frames_errors: { en: "latent_frames raises ValueError for 80 frames and for 0 frames", ru: "latent_frames бросает ValueError для 80 кадров и для 0 кадров" }
+test.test_patchify_hand: { en: "spacetime_patchify on tiny latents: tokens in (t, h, w) order, features in (pt, ph, pw, C) order", ru: "spacetime_patchify на крошечных латентах: токены в порядке (t, h, w), признаки в порядке (pt, ph, pw, C)" }
+test.test_patchify_hunyuan: { en: "HunyuanVideo, 129 frames at 720 × 1280: 33 latent frames of 90 × 160 → 118,800 tokens", ru: "HunyuanVideo, 129 кадров в 720 × 1280: 33 латентных кадра 90 × 160 → 118 800 токенов" }
+test.test_patchify_inverse: { en: "spacetime_patchify can be undone exactly: random (4, 6, 8, 3) latent with 2 × 2 × 2 patches", ru: "spacetime_patchify точно обратим: случайный латент (4, 6, 8, 3) с патчами 2 × 2 × 2" }
+test.test_patchify_errors: { en: "spacetime_patchify raises ValueError when a side does not divide by its patch size", ru: "spacetime_patchify бросает ValueError, когда сторона не делится на размер патча" }
+test.test_attention_pairs_hand: { en: "attention_pairs on small grids: full, factorised and window counts by hand", ru: "attention_pairs на маленьких сетках: полный, факторизованный и оконный подсчёт вручную" }
+test.test_attention_pairs_hunyuan: { en: "HunyuanVideo's 33 × 45 × 80 tokens: full attention is about 33× the factorised count", ru: "33 × 45 × 80 токенов HunyuanVideo: полный attention примерно в 33× больше факторизованного" }
+test.test_attention_pairs_errors: { en: "attention_pairs raises ValueError for an unknown mode", ru: "attention_pairs бросает ValueError для неизвестного режима" }
+test.test_flicker: { en: "temporal_flicker: 0 for a static video; frames 0, 1, 3 give (1 + 2) / 2 = 1.5", ru: "temporal_flicker: 0 для статичного видео; кадры 0, 1, 3 дают (1 + 2) / 2 = 1,5" }
+test.test_warp_error_hand: { en: "warp_error: a 1 × 3 dot moving right gives 0 with flow (0, 1) and 2/3 with flow (0, 0)", ru: "warp_error: точка 1 × 3, движущаяся вправо, даёт 0 при flow (0, 1) и 2/3 при flow (0, 0)" }
+test.test_warp_error_motion: { en: "warp_error is 0 for a square moving with the given flow (right or down) while flicker is not", ru: "warp_error равна 0 для квадрата, движущегося с заданным flow (вправо или вниз), а мерцание — нет" }
+test.test_warp_error_errors: { en: "warp_error raises ValueError for a flow of the wrong shape or a shift with no overlap", ru: "warp_error бросает ValueError для flow неверной формы или сдвига без перекрытия" }
+test.test_chunk_schedule: { en: "chunk_schedule(10, 4, 2) → (0, 4), (2, 8), (6, 10); no context → back-to-back chunks", ru: "chunk_schedule(10, 4, 2) → (0, 4), (2, 8), (6, 10); без контекста — чанки встык" }
+test.test_chunk_schedule_edges: { en: "chunk_schedule edge cases: nothing to make, one chunk bigger than the video, a huge context, bad inputs", ru: "граничные случаи chunk_schedule: нечего делать, чанк больше видео, огромный контекст, плохие входы" }
