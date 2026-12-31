@@ -60,7 +60,7 @@ export default function LongVideoPlanner({ t }: { t: Record<string, string> }) {
   const gib = (b: number) => (b >= 2 ** 30 ? `${f2(b / 2 ** 30)} GiB` : `${int(b / 2 ** 20)} MiB`);
   const latStr = cfg.vae === "std" ? "4" : "8";
   const vars: Record<string, string | number> = {
-    model: t[`model.${m.id}`], w: W, h: H, fps: cfg.fps, sec: f2(p.outSeconds), frames: int(p.frames), T: int(p.T), nf: int(p.nf), tokens: int(p.tokens),
+    model: t[`model.${m.id}`], req: cfg.seconds, w: W, h: H, fps: cfg.fps, sec: f2(p.outSeconds), frames: int(p.frames), T: int(p.T), nf: int(p.nf), tokens: int(p.tokens),
     lt: latStr, steps: cfg.steps, calls: p.calls, cfgs: cfg.cfg ? t["cfg.on"] : t["cfg.off"],
     oneF: pf(p.one.flops), oneG: gpu(p.one.gpuSec), oneP: gpu(p.one.perOutSec), oneA: int(100 * p.one.attnShare), perCall: pf(p.one.perCall),
     chF: pf(p.chunked.flops), chG: gpu(p.chunked.gpuSec), chP: gpu(p.chunked.perOutSec), chA: int(100 * p.chunked.attnShare),
