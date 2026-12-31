@@ -130,7 +130,7 @@ export default function SoftTargetLab({ t }: { t: Record<string, string> }) {
       if (key === "t2") {
         const at = (T: number) => curve.find((c) => c.T === T)!;
         return fmt(t["cap.t2"], {
-          ...base, r1: f3(at(1).raw), r10: f3(at(10).raw), ratio: nf.fixed(at(1).raw / at(10).raw, 0),
+          ...base, r1: f3(at(1).raw), r5: f3(at(5).raw), r10: f3(at(10).raw), ratio: nf.fixed(at(5).raw / at(10).raw, 1),
           s1: f2(at(1).scaled), s6: f2(at(6).scaled), s8: f2(at(8).scaled), s10: f2(at(10).scaled),
         });
       }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   KL_PRESETS, SEEDS, STUDENTS, STUDENT_KEYS, TEACHERS, TOY, V, accuracy, discGauss, entropy, fitKL, forwardKL, gradVsT, kdGrad,
-  kdLoss, kl, l1, massWhereTeacherLow, mixture, moments, reverseKL, runToy, softGrad, softLoss, softmaxT, spiral, rng, toyData,
+  kdLoss, kl, l1, massWhereTeacherLow, mixture, moments, reverseKL, runToy, softGrad, softLoss, softmaxT, spiral, rng, teacherMassCovered,
+  toyData,
 } from "./logic";
 
 const close = (a: number, b: number, tol = 1e-9) => expect(Math.abs(a - b)).toBeLessThanOrEqual(tol);
@@ -101,6 +102,15 @@ describe("gradients", () => {
     const scale = 1 / (4 * T * T); // the largest |z − v| is 1
     softGrad(zs, zt, T).forEach((g, i) => close(g, (zs[i] - zt[i]) * scale, 0.02 * scale));
   });
+  it("tour step 3 (cat teacher, wrong-runner-up student): from T = 5 to 10 the raw gradient drops 3–4× (1/T² gives 4×); with T² it levels off", () => {
+    const g = gradVsT(STUDENTS.wrongRank, TEACHERS.cat), at = (T: number) => g.find((c) => c.T === T)!;
+    const r = at(5).raw / at(10).raw;
+    expect(r).toBeGreaterThan(3);
+    expect(r).toBeLessThan(4);
+    expect(at(10).scaled / at(6).scaled).toBeLessThan(1.1); // 2.85 → 3.06
+    expect(at(10).scaled).toBeGreaterThan(at(6).scaled);
+    close(at(1).raw, at(1).scaled, 1e-15); // T² = 1 at T = 1
+  });
 });
 
 describe("toy experiment (Part B)", () => {
@@ -191,6 +201,21 @@ describe("forward vs reverse KL (KlFit)", () => {
       expect(forwardKL(p, discGauss(r.mu, r.sigma))).toBeGreaterThan(f.value);
       expect(reverseKL(p, discGauss(f.mu, f.sigma))).toBeGreaterThan(r.value);
     }
+  });
+  it("tour steps 1–2 ('two modes apart'): the caption numbers", () => {
+    const p = mixture(KL_PRESETS.apart), f = fitKL(p, "forward"), r = fitKL(p, "reverse"), m = moments(p);
+    close(f.mu, 28.5, 1e-9);
+    close(f.sigma, 11.1, 1e-9);
+    close(m.mean, 28.5, 0.05);
+    close(m.std, 10.8, 0.05);
+    close(massWhereTeacherLow(p, discGauss(f.mu, f.sigma)), 0.451, 0.001); // "45% in the valley"
+    close(r.mu, 19, 1e-9);
+    close(r.sigma, 2.5, 1e-9);
+    close(massWhereTeacherLow(p, discGauss(r.mu, r.sigma)), 0.027, 0.001); // "3%"
+    // reverse KL of a bump sitting on one mode ≈ −ln(weight of that mode) = −ln 0.55 = 0.598
+    close(r.value, -Math.log(0.55), 0.002);
+    // "covers 54% of the teacher's mass" counts the teacher mass within ±2σ of the bump's centre: 0.55 × ≈0.97
+    close(teacherMassCovered(p, r), 0.535, 0.002);
   });
   it("when the modes overlap, both directions give almost the same student", () => {
     const p = mixture(KL_PRESETS.close), f = fitKL(p, "forward"), r = fitKL(p, "reverse");
