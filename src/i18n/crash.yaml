@@ -1439,3 +1439,94 @@ regularization.a:
       Когда каждый токен виден примерно один раз, запоминать почти нечего; training и validation loss идут вместе, и dropout только замедляет обучение. PaLM обучали без dropout одну эпоху (0.1 для fine-tuning); в nanoGPT для претрейна 0.0. Работу делают дедупликация, качество данных и weight decay. BERT, обученный около 40 эпох, использовал 0.1.
     - |-
       С ростом модели ошибка на тесте падает, достигает пика около порога интерполяции (модель ровно проходит через все точки, и ей нужны огромные веса), потом снова падает, потому что метод выбирает гладкие решения среди многих идеальных. Сильнее всего при шуме в метках; бывает и по эпохам, и по числу примеров. Оптимально настроенная ℓ2-регуляризация может убрать пик.
+rag.answer:
+  en: |
+    **RAG finds the passages that answer a question and puts them into the prompt**, so the model answers from current, private, citable text instead of memory. It fixes the cutoff, missing private data and much of the hallucination, but only when retrieval works.
+
+    **Pipeline:** ingest and parse → **chunk** (a few hundred tokens, structure-aware, small overlap; titles in the chunk text) → embed + BM25 index → optional **query rewrite** (standalone question from the chat, multi-query, HyDE) → **hybrid retrieval** (dense for paraphrases, BM25 for exact codes and names, merged with RRF) → **cross-encoder rerank** of the top ~50–100 → prompt with chunk ids, "answer only from sources, cite, else say not found", long context first and the question last → answer with citations.
+
+    **Chunking trade-off:** too small cuts answers and loses context; too large blurs the vector and multiplies prompt tokens. With size $S$ and overlap $O$ an answer of $L$ tokens is always whole in some chunk only if $L \le O + 1$. **BM25:** Lucene IDF $\ln(1 + (N - n + 0.5)/(n + 0.5))$, $k_1$ = 1.2 saturates term frequency, $b$ = 0.75 normalises length. **Bi-encoder** (precomputed, fast) finds candidates; **cross-encoder** (pair together, accurate, one pass per candidate) orders the top.
+
+    **Senior/Lead:** debug by the gold chunk's rank (retrieval miss / ranking miss / generation), recall@k + MRR/nDCG on gold spans plus faithfulness; permissions filtered inside the search, never by the LLM; retrieved text is untrusted (indirect prompt injection); long context only for small static corpora; knowledge that changes → RAG, behaviour → fine-tuning; deletes reach every copy.
+  ru: |
+    **RAG находит фрагменты, которые отвечают на вопрос, и кладёт их в промпт**, чтобы модель отвечала по актуальному, приватному и проверяемому тексту, а не по памяти. Он закрывает срез знаний, отсутствие приватных данных и большую часть галлюцинаций — но только когда поиск работает.
+
+    **Конвейер:** загрузка и разбор → **чанки** (несколько сотен токенов, по структуре, небольшое перекрытие; заголовки в тексте чанка) → эмбеддинги + индекс BM25 → по желанию **переписать запрос** (самостоятельный вопрос из чата, multi-query, HyDE) → **гибридный поиск** (dense для перефразировок, BM25 для точных кодов и имён, слияние через RRF) → **реранкинг cross-encoder'ом** top ~50–100 → промпт с id чанков, «отвечай только по источникам, ссылайся, иначе скажи «не найдено»», длинный контекст первым, вопрос последним → ответ со ссылками.
+
+    **Компромисс чанков:** слишком маленькие режут ответы и теряют контекст; слишком большие размывают вектор и умножают токены промпта. При размере $S$ и перекрытии $O$ ответ из $L$ токенов всегда целиком в каком-то чанке, только если $L \le O + 1$. **BM25:** IDF из Lucene $\ln(1 + (N - n + 0.5)/(n + 0.5))$, $k_1$ = 1,2 насыщает частоту, $b$ = 0,75 нормирует длину. **Bi-encoder** (заранее посчитан, быстрый) находит кандидатов; **cross-encoder** (пара вместе, точный, проход на каждого кандидата) упорядочивает верх.
+
+    **Senior/Lead:** отладка по месту золотого чанка (промах поиска / промах ранжирования / генерация), recall@k + MRR/nDCG по золотым фрагментам плюс faithfulness; права фильтруются внутри поиска, никогда не через LLM; найденный текст недоверенный (непрямая prompt injection); длинный контекст — только для маленьких статичных корпусов; меняющиеся знания → RAG, поведение → fine-tuning; удаления доходят до каждой копии.
+rag.faster:
+  en: |
+    - **Smaller $k$ with a better reranker:** chunks are most of the input tokens; $k$ 8 → 5 cuts about 35% of input.
+    - **Smaller chunks or small-to-big:** search small chunks, send only the parent section that matters.
+    - **Cache answers** to repeated questions, keyed with the user's permissions.
+    - **Route** easy questions to a smaller model, chit-chat to no retrieval at all.
+    - **Prompt caching** for a long fixed prefix (instructions, few-shot, chat history); below the provider's minimum length (512–4,096 tokens in Anthropic's docs) nothing is cached.
+    - **Parallelise** BM25 and dense retrieval; keep the rewrite step optional; cap agentic steps.
+  ru: |
+    - **Меньше $k$ при хорошем реранкере:** чанки — большая часть входных токенов; $k$ с 8 до 5 убирает около 35% входа.
+    - **Меньше чанки или small-to-big:** искать по маленьким чанкам, отдавать только нужный родительский раздел.
+    - **Кэш ответов** на повторяющиеся вопросы с ключом по правам пользователя.
+    - **Маршрутизация** простых вопросов в модель поменьше, болтовни — вообще без поиска.
+    - **Prompt caching** для длинного постоянного префикса (инструкции, few-shot, история чата); ниже минимальной длины у провайдера (512–4 096 токенов в документации Anthropic) ничего не кэшируется.
+    - **Параллельно** BM25 и dense-поиск; шаг переписывания — по желанию; ограничить число агентных шагов.
+rag.numbers:
+  en: |
+    - **Chunks:** 2,000 tokens, $S$ = 500, $O$ = 100 → 5 chunks, 2,400 tokens stored; corpus 2B tokens → 4M chunks (no overlap) or ≈ 5M (overlap 100); 4M × 1,024-dim fp32 ≈ 16 GB.
+    - **BM25** ($N$ = 1,000): IDF 5.99 for a term in 2 chunks, 1.20 in 300; tf part 1.0 / 1.57 / 1.96 for $f$ = 1 / 3 / 10.
+    - **Cross-encoder:** 50 candidates × 550 tokens = 27,500 tokens per question.
+    - **Prompt:** 250 + 8 × 500 + 50 = 4,300 input, + 300 output; at \$1 / \$5 per 1M → \$0.0058 per question, \$8,700 a month at 50,000/day; $k$ = 3 → \$4,950, $k$ = 10 → \$10,200.
+    - **Scale:** 1M questions/day → ≈ \$204,000 a month (LLM input 63%).
+    - **Long context:** 200K tokens per question = 46× the input of a 4,300-token RAG prompt.
+    - **Metrics:** MRR for ranks 1, 3, none = 0.444; nDCG@5 for [0, 1, 1, 0, 0] = 0.693.
+  ru: |
+    - **Чанки:** 2 000 токенов, $S$ = 500, $O$ = 100 → 5 чанков, хранится 2 400 токенов; корпус 2 млрд токенов → 4 млн чанков (без перекрытия) или ≈ 5 млн (перекрытие 100); 4 млн × 1 024 fp32 ≈ 16 GB.
+    - **BM25** ($N$ = 1 000): IDF 5,99 у слова в 2 чанках, 1,20 — в 300; часть частоты 1,0 / 1,57 / 1,96 при $f$ = 1 / 3 / 10.
+    - **Cross-encoder:** 50 кандидатов × 550 токенов = 27 500 токенов на вопрос.
+    - **Промпт:** 250 + 8 × 500 + 50 = 4 300 на входе + 300 на выходе; при \$1 / \$5 за 1 млн → \$0,0058 за вопрос, \$8 700 в месяц при 50 000 в день; $k$ = 3 → \$4 950, $k$ = 10 → \$10 200.
+    - **Масштаб:** 1 млн вопросов в день → ≈ \$204 000 в месяц (вход LLM — 63%).
+    - **Длинный контекст:** 200 тыс. токенов на вопрос = в 46 раз больше входа RAG-промпта на 4 300 токенов.
+    - **Метрики:** MRR для мест 1, 3, нет = 0,444; nDCG@5 для [0, 1, 1, 0, 0] = 0,693.
+rag.q:
+  en:
+    - "Why keep BM25 next to embeddings?"
+    - "What goes wrong with chunks that are too small or too large?"
+    - "Bi-encoder vs cross-encoder: why use both?"
+    - "The bot gave a wrong answer. How do you find the cause?"
+    - "Why not put the whole knowledge base into a long-context prompt?"
+    - "RAG or fine-tuning for documentation that changes weekly?"
+  ru:
+    - "Зачем держать BM25 рядом с эмбеддингами?"
+    - "Что ломается, если чанки слишком маленькие или слишком большие?"
+    - "Bi-encoder и cross-encoder: зачем оба?"
+    - "Бот ответил неверно. Как найти причину?"
+    - "Почему бы не положить всю базу знаний в промпт с длинным контекстом?"
+    - "RAG или fine-tuning для документации, которая меняется каждую неделю?"
+rag.a:
+  en:
+    - |-
+      Embeddings match meaning but are weak on exact strings: error codes, ids, part numbers, rare names, new terms. BM25 matches them exactly, and IDF makes a rare term weigh a lot (5.99 for a term in 2 of 1,000 chunks vs 1.20 in 300). Run both and merge with RRF, which uses ranks only, so no score normalisation.
+    - |-
+      Too small: answers are cut across chunks and "it" loses its referent. Too large: the vector averages several topics, the right chunk ranks lower, and the prompt grows to $k \times$ size tokens. Start at a few hundred tokens with structure-aware splits and measure recall@k at 2–3 sizes.
+    - |-
+      A bi-encoder encodes question and chunk separately: chunk vectors are precomputed, so it scales to millions with an ANN index. A cross-encoder reads the pair together and ranks much better, but needs one forward pass per candidate (50 × 550 = 27,500 tokens). So: retrieve ~100, rerank, send 5–8.
+    - |-
+      Check the gold chunk's rank in the logged candidates. Not in the top 100: retrieval miss (ingestion, parsing, chunking, wording, filters). In the candidates but not the top $k$: ranking miss (reranker, $k$). In the prompt: generation (lost in the middle, weak instructions) or an outdated source. Oracle test: put the gold chunk in by hand.
+    - |-
+      Fine for a small, static corpus (Anthropic: under about 200,000 tokens). Otherwise: 2B tokens fit no window; 200K tokens per question is 46× the input of a 4,300-token RAG prompt; prefill latency; per-user permissions and freshness; and models use long inputs unreliably (lost in the middle, RULER).
+    - |-
+      RAG: knowledge that changes, citations and access control. Updating means re-indexing a document, not retraining. Ovadia et al. found RAG beat unsupervised fine-tuning for knowledge, and models struggled to learn new facts by fine-tuning. Fine-tune for behaviour: citation format, "not found", style, or the embedding model and reranker.
+  ru:
+    - |-
+      Эмбеддинги ловят смысл, но слабы на точных строках: коды ошибок, id, артикулы, редкие имена, новые термины. BM25 находит их точно, а IDF делает редкое слово весомым (5,99 у слова в 2 из 1 000 чанков против 1,20 в 300). Запускайте оба и сливайте через RRF: он использует только места, нормировать оценки не нужно.
+    - |-
+      Слишком маленькие: ответы разрезаны между чанками, «это» теряет, к чему относится. Слишком большие: вектор усредняет несколько тем, нужный чанк оказывается ниже, а промпт растёт до $k \times$ размер токенов. Начните с нескольких сотен токенов с разбиением по структуре и измерьте recall@k на 2–3 размерах.
+    - |-
+      Bi-encoder кодирует вопрос и чанк отдельно: векторы чанков посчитаны заранее, поэтому он масштабируется на миллионы с ANN-индексом. Cross-encoder читает пару вместе и ранжирует намного лучше, но нужен проход на каждого кандидата (50 × 550 = 27 500 токенов). Поэтому: найти ~100, переранжировать, отдать 5–8.
+    - |-
+      Проверьте место золотого чанка среди залогированных кандидатов. Не в top 100 — промах поиска (загрузка, разбор, нарезка, формулировка, фильтры). Среди кандидатов, но не в top $k$ — промах ранжирования (реранкер, $k$). В промпте — генерация (lost in the middle, слабые инструкции) или устаревший источник. Тест с оракулом: положить золотой чанк вручную.
+    - |-
+      Годится для маленького статичного корпуса (Anthropic: меньше примерно 200 000 токенов). Иначе: 2 млрд токенов не влезают ни в одно окно; 200 тыс. токенов на вопрос — в 46 раз больше входа RAG-промпта на 4 300 токенов; задержка prefill; права каждого пользователя и свежесть; и длинный вход модели используют ненадёжно (lost in the middle, RULER).
+    - |-
+      RAG: меняющиеся знания, ссылки и права доступа. Обновление — переиндексировать документ, а не переобучать. Ovadia и др. нашли, что RAG обгоняет unsupervised fine-tuning для знаний, а новые факты через дообучение модели усваивают с трудом. Fine-tuning — для поведения: формат ссылок, «не найдено», стиль или модель эмбеддингов и реранкер.
