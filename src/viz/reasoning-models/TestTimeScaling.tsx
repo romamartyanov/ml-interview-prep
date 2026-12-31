@@ -94,7 +94,7 @@ export default function TestTimeScaling({ t }: { t: Record<string, string> }) {
         never: pct(c.neverShare), tiny: pct(tiny), s1: pct(c.single), mp: pct(pk.v), np: N_GRID[pk.i], r64: pct(accAt("rm", NMAX)),
         p64: pct(accAt("pass", NMAX)), nmax: NMAX, tok64: n0(NMAX * tok), half: NMAX / 2,
         marg: usd(marginalCost(NMAX / 2, accAt("pass", NMAX / 2), NMAX, accAt("pass", NMAX), tok)),
-        c1: usd(costPerCorrect(1, tok, c.single)),
+        c1: usd(costPerCorrect(1, tok, c.single)), price: PRICE_PER_M,
       });
     }
     return fmt(t["cap.free"], {
