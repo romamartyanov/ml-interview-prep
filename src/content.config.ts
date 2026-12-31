@@ -84,6 +84,8 @@ export const VIZ = [
   "SplitSchemes",
   "RagPipelineLab",
   "RagCostCalc",
+  "ServingLab",
+  "RolloutSim",
   "SoftTargetLab",
   "KlFit",
 ] as const;

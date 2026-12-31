@@ -1,0 +1,234 @@
+# Text of the serving-numpy drill. Code and tests: src/content/drills/serving-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Capacity planning for a model service in numpy: percentiles, fan-out, M/M/c queues, replicas and dynamic batching", ru: "Планирование мощности сервиса модели на numpy: перцентили, fan-out, очереди M/M/c, число реплик и динамический батчинг" }
+body:
+  en: |
+    Before a model goes to production, someone asks: "How many GPUs do we need, and what latency will users see?" This drill builds the small maths behind that answer. You will measure tail latency, see why waiting for many backends hurts, model a pool of replicas as a queue, pick the number of replicas, and simulate a dynamic batcher. More background is on the [model serving page](../../c/core/model-serving/).
+
+    Use **numpy and the Python standard library only** (`math`). Inputs may be Python lists or numpy arrays. **Do not modify them.** Pick one time unit (seconds or milliseconds) and use it everywhere: rates are "requests per that unit".
+
+    1. `latency_percentiles(samples, ps=(50, 95, 99))` → dict `{p: value}`.
+
+       **Why tails matter.** The mean latency hides the slow requests. If 99 requests take 20 ms and one takes 2 s, the mean is about 40 ms, which looks fine. But that one user waited 2 s. So latency goals (SLOs) are written as percentiles: "p99 under 200 ms" means 99 % of requests finish within 200 ms. And a user who sends 100 requests will probably see at least one slower than p99: $1 - 0.99^{100} \approx 63\%$.
+
+       Use the **nearest-rank** definition. Sort a copy of the samples. The p-th percentile is the sample at rank $\lceil p \cdot n / 100 \rceil$, counting from 1. For $p = 0$ take the minimum (rank 1).
+
+       Example: samples $[15, 20, 35, 40, 50]$, so $n = 5$. p30: rank $\lceil 1.5 \rceil = 2$ → 20. p50: rank $\lceil 2.5 \rceil = 3$ → 35. p100: rank 5 → 50.
+
+       - Raise `ValueError` for empty samples or any p outside $[0, 100]$.
+       - Compute `p * n / 100`, multiplying first. In floating point `0.07 * 100` is `7.000000000000001`, so `p / 100 * n` gives rank 8 instead of 7.
+       - numpy's default `np.percentile` does something else: it **interpolates linearly** between neighbouring samples. For $1, 2, \dots, 10$ it gives p50 = 5.5 and p95 = 9.55; nearest rank gives 5 and 10. Nearest rank always returns a latency that really happened. With many samples the two agree closely. Either way, say which one your dashboard uses.
+       - Percentiles do not average. The mean of the p99s of ten machines is not the p99 of the whole fleet. Merge the raw samples (or histograms) first.
+
+    2. `fanout_slow_prob(p_slow, n)` and `max_fanout(p_slow, target)`.
+
+       **Fan-out.** One user request often waits for many backends: all shards of a search index, or a retriever, a reranker and several model calls. It is as slow as the slowest one. If each backend is slow with probability $p$, independently, then
+
+       $$
+       P(\text{request is slow}) = 1 - (1 - p)^n
+       $$
+
+       In words: the request is fast only if all $n$ backends are fast, and that chance is $(1-p)^n$. Dean and Barroso's paper "The Tail at Scale" (2013) gives the classic example: each server is slow for 1 request in 100, and a request touches 100 servers. Then $0.99^{100} \approx 0.366$, so $1 - 0.366 = 0.634$: **63 % of user requests are slow**, although each server is slow only 1 % of the time.
+
+       `max_fanout` returns the largest $n$ with `fanout_slow_prob(p_slow, n) <= target`. From $1 - (1-p)^n \le t$ you get $n \le \ln(1 - t) / \ln(1 - p)$. Example: $p = 0.01$, $t = 0.5$: $\ln 0.5 / \ln 0.99 = -0.6931 / -0.01005 \approx 68.97$, so 68 backends.
+
+       - $p = 0$ (or target 1): every $n$ works, return `math.inf`. If even one backend breaks the target, return 0.
+       - The closed form can be off by one in floating point when the target sits exactly on a boundary. Check your answer with `fanout_slow_prob` itself and step up or down by one. `math.log1p(-x)` is more exact than `math.log(1 - x)` for small x.
+       - Real fixes for fan-out are in the same paper: send a backup request to a second replica when the first is slow (*hedged requests*), and make each backend's tail shorter.
+
+    3. `mmc_wait(lam, mu, c)` → dict with `rho`, `p_wait`, `wq`, `w`, `lq`, `l`.
+
+       **Little's law.** In any stable system, the average number of requests inside equals the arrival rate times the average time each one stays: $L = \lambda W$. Example: 200 req/s and 50 ms each means $200 \cdot 0.05 = 10$ requests in flight on average. It holds for the whole system and for the queue alone ($L_q = \lambda W_q$).
+
+       **One server, M/M/1.** Requests arrive at random at rate $\lambda$ (a Poisson process). One server works on one request at a time, at rate $\mu$, with random (exponential) service times. Utilisation is $\rho = \lambda / \mu$, the share of time the server is busy. The mean time in the system is
+
+       $$
+       W = \frac{1}{\mu - \lambda} = \frac{1}{\mu} \cdot \frac{1}{1 - \rho}
+       $$
+
+       In words: the service time, multiplied by $1/(1-\rho)$. At $\rho = 0.5$ a request spends 2 service times in the system. At $\rho = 0.9$ it spends 10, and at $\rho = 0.99$ it spends 100. **Latency explodes near saturation.** The reason: arrivals come in random bursts. When the server is busy 90 % of the time, a new request usually finds a queue, and the queue drains slowly because only 10 % of the capacity is spare. So you never plan a service to run at 100 % load.
+
+       **c servers sharing one queue, M/M/c.** Now there are $c$ replicas, each with rate $\mu$, and one shared queue. Let $a = \lambda / \mu$ be the *offered load*: how many replicas are busy on average. Utilisation per replica is $\rho = a / c$, and you need $\rho < 1$. The chance that a new request has to wait is the **Erlang C** formula:
+
+       $$
+       C(c, a) = \frac{\dfrac{a^c}{c!} \cdot \dfrac{1}{1 - \rho}}{\displaystyle\sum_{k=0}^{c-1} \frac{a^k}{k!} + \dfrac{a^c}{c!} \cdot \dfrac{1}{1 - \rho}}
+       $$
+
+       In words: the top is the weight of "all $c$ replicas busy", summed over every queue length. The bottom is that plus the weights of "only $k < c$ replicas busy". Then:
+
+       - `p_wait` = $C(c, a)$;
+       - `wq` = $C / (c\mu - \lambda)$, the mean wait in the queue. Some requests do not wait at all, so the mean wait is the chance of waiting times the mean wait of those who do, $1/(c\mu - \lambda)$;
+       - `w` = `wq` + $1/\mu$; `lq` = $\lambda \cdot$ `wq`; `l` = $\lambda \cdot$ `w` (Little's law).
+
+       Worked example: $\lambda = 2$, $\mu = 1$, $c = 3$. Then $a = 2$ and $\rho = 2/3$. The sum is $1 + 2 + 2^2/2 = 5$. The top is $(2^3/3!) \cdot 1/(1 - 2/3) = (4/3) \cdot 3 = 4$. So $C = 4 / (5 + 4) = 4/9 \approx 0.444$, $W_q = 0.444 / (3 - 2) = 0.444$ and $W = 1.444$.
+
+       - With $c = 1$ the formula gives $C = \rho$ and $W = 1/(\mu - \lambda)$, the M/M/1 result. Use it as a check.
+       - Do not compute $a^c$ and $c!$ directly. For $c = 2000$ both overflow. Build each term from the previous one, $t_k = t_{k-1} \cdot a / k$, and keep the numbers small. One stable way is the Erlang B recursion: $B_0 = 1$, $B_k = a B_{k-1} / (k + a B_{k-1})$. Then $C = B_c / (1 - \rho (1 - B_c))$.
+       - Erlang B is a different formula. It is the chance a request is *rejected* when there is no queue. It is smaller than Erlang C, so using it by mistake makes waits look shorter.
+       - Raise `ValueError` if $\rho \ge 1$, if $\lambda$ or $\mu$ is not positive, or if $c$ is not a positive integer.
+
+       **Pooling.** One shared queue in front of 2 replicas beats 2 replicas with a queue each. At $\rho = 0.9$ with $\mu = 1$: two separate M/M/1 queues give $W = 10$; one M/M/2 gives $W = 81/19 + 1 \approx 5.26$. With a shared queue, a free replica never sits idle while a request waits elsewhere. Bigger pools wait less at the same utilisation, so large services can run hotter.
+
+       **The model is an approximation.** M/M/c assumes Poisson arrivals, exponential service times, identical replicas and one first-come-first-served queue. Real services break all of these. Traffic comes in bursts, batching changes the service time, and LLM requests vary hugely in output length. Service-time spread matters a lot: for one server, the Pollaczek–Khinchine formula says the mean wait in the queue scales with $(1 + C_s^2)/2$, where $C_s$ is the standard deviation of the service time divided by its mean. Exponential service has $C_s = 1$. Constant service ($C_s = 0$) halves the queue wait of M/M/1, and very spread-out service makes it longer. So use M/M/c for a first estimate and for intuition, then **load-test** the real service.
+
+    4. `replicas_needed(lam, mu, max_wq=None, max_rho=None)` → the smallest $c$ that meets every constraint you are given: `wq` ≤ `max_wq` and $\rho$ ≤ `max_rho`. $\rho < 1$ is always required. Raise `ValueError` if neither constraint is given.
+
+       Example: 400 req/s, and one replica handles a request in 50 ms, so $\mu = 20$ req/s. Then $a = 400 / 20 = 20$ replicas are busy on average.
+
+       - Stability alone needs $c > 20$, so 21. At $c = 21$ the mean queue wait is already about 38 ms.
+       - Headroom $\rho \le 0.7$: $400 / (20 \cdot 0.7) = 28.6$, so 29. Teams keep headroom for traffic peaks, a lost zone, and rolling deploys that take replicas out.
+       - Mean queue wait ≤ 5 ms: try $c = 21, 22, \dots$ The wait is 6.9 ms at $c = 23$ and 3.7 ms at $c = 24$, so 24.
+
+       Hint: start at the smallest stable $c$, `floor(lam / mu) + 1`, and go up one by one. Both constraints only get easier as $c$ grows. Note that `wq` is a **mean**. For a p99 goal you need the distribution: in M/M/c, $P(W_q > t) = C \cdot e^{-(c\mu - \lambda) t}$.
+
+    5. `simulate_batching(arrivals, max_batch, timeout, overhead, per_item)` → dict with `latencies`, `batch_sizes`, `throughput`, `utilisation`.
+
+       **Why batch.** For small batches a GPU often runs 8 inputs in little more time than 1 input: it reads the model weights once for the whole batch. We model this as service time = `overhead` + `per_item` · b for a batch of b requests. A *dynamic batcher* waits a little for more requests to arrive, but not too long. Serving tools such as Triton and TorchServe (the latter archived since 2025) have these two settings: a maximum batch size and a maximum wait. (LLM servers such as vLLM go further with *continuous batching*: requests join and leave the batch at every decoding step.)
+
+       One worker, `arrivals` sorted. The rules, exactly:
+
+       - Let request `i` be the oldest one still waiting. The queue is **full** when request `i + max_batch − 1` arrives (never, if there are fewer requests left). The **deadline** is `arrivals[i] + timeout`.
+       - The batch is sent at $t_d = \max(\text{free}, \min(\text{full}, \text{deadline}))$, where free is the time the worker becomes free. At the start the worker is free. In words: send at the first moment when the worker is free **and** either the queue is full or the oldest request has waited `timeout`.
+       - The batch takes every waiting request with arrival ≤ $t_d$, oldest first, at most `max_batch`. Requests that arrive while the worker is busy wait in the queue.
+       - The batch runs from $t_d$ to $t_d$ + `overhead` + `per_item` · b. Each request's latency is the completion time minus its own arrival time.
+       - `throughput` = number of requests / (last completion − first arrival). `utilisation` = total busy time / the same span. `latencies` is a numpy array in arrival order; `batch_sizes` is a list in run order.
+       - Raise `ValueError` if `arrivals` is empty or not sorted, `max_batch` < 1, any time setting is negative, or `overhead + per_item` is 0.
+
+       Worked example: arrivals $[0, 0.3, 0.6, 0.9, 1.2]$, `max_batch` = 4, `timeout` = 0.7, `overhead` = 1, `per_item` = 0.1.
+
+       - Batch 1: the oldest request arrived at 0. The queue would be full at 0.9, but the deadline is 0.7, so $t_d = 0.7$. Only 0, 0.3 and 0.6 have arrived, so b = 3. It runs from 0.7 to 0.7 + 1 + 0.3 = 2.0.
+       - Batch 2: the oldest is 0.9, with deadline 1.6. The worker is busy until 2.0, so $t_d = 2.0$. It takes 0.9 and 1.2, b = 2, and runs from 2.0 to 3.2.
+       - Latencies: 2.0, 1.7, 1.4, 2.3, 2.0. Throughput 5 / 3.2 ≈ 1.56. Utilisation (1.3 + 1.2) / 3.2 ≈ 0.78.
+
+       Hints: keep the index `i` of the oldest waiting request and the time the worker is free. `np.searchsorted(arrivals, t_d, side="right")` counts the requests that arrived by $t_d$.
+
+       **The timeout trade-off.** Under light traffic the queue never fills, so every request waits the full `timeout` and then runs alone: you pay latency and get nothing. Under heavy traffic batches fill before the deadline, so the timeout costs nothing, and bigger batches raise throughput a lot. Tune `max_batch` and `timeout` on recorded traffic, against your p99 goal.
+
+    **Stretch (Senior / Lead):** traffic is 400 req/s on average with daily peaks of 2×. One request takes 50 ms alone on a GPU, and a batch of 8 takes 80 ms. The p99 goal is 300 ms. How many GPUs do you plan for, with which `max_batch` and `timeout`? Which numbers come from M/M/c, which from the simulator, and what would you load-test before launch?
+  ru: |
+    Перед выкатом модели в прод кто-то спрашивает: «Сколько нужно GPU и какую задержку увидят пользователи?» В этом упражнении вы соберёте небольшую математику для такого ответа. Вы измерите хвост задержек (tail latency), увидите, почему ожидание многих бэкендов вредит, опишете пул реплик как очередь, подберёте число реплик и смоделируете динамический батчер. Больше контекста — на [странице про model serving](../../c/core/model-serving/).
+
+    Используйте **только numpy и стандартную библиотеку Python** (`math`). Входы могут быть списками Python или массивами numpy. **Не изменяйте их.** Выберите одну единицу времени (секунды или миллисекунды) и держитесь её везде: скорости — это «запросов за эту единицу».
+
+    1. `latency_percentiles(samples, ps=(50, 95, 99))` → словарь `{p: значение}`.
+
+       **Почему важен хвост.** Средняя задержка прячет медленные запросы. Если 99 запросов идут 20 мс, а один — 2 с, среднее около 40 мс, и это выглядит нормально. Но тот пользователь ждал 2 с. Поэтому цели по задержке (SLO) пишут через перцентили: «p99 меньше 200 мс» значит, что 99 % запросов укладываются в 200 мс. А пользователь, который отправил 100 запросов, скорее всего увидит хотя бы один медленнее p99: $1 - 0.99^{100} \approx 63\%$.
+
+       Используйте определение **по ближайшему рангу** (nearest rank). Отсортируйте копию выборки. p-й перцентиль — это элемент с рангом $\lceil p \cdot n / 100 \rceil$, считая с 1. Для $p = 0$ берите минимум (ранг 1).
+
+       Пример: выборка $[15, 20, 35, 40, 50]$, то есть $n = 5$. p30: ранг $\lceil 1.5 \rceil = 2$ → 20. p50: ранг $\lceil 2.5 \rceil = 3$ → 35. p100: ранг 5 → 50.
+
+       - Бросьте `ValueError` для пустой выборки и для любого p вне $[0, 100]$.
+       - Считайте `p * n / 100`, сначала умножение. В числах с плавающей точкой `0.07 * 100` равно `7.000000000000001`, поэтому `p / 100 * n` даёт ранг 8 вместо 7.
+       - `np.percentile` по умолчанию делает другое: он **линейно интерполирует** между соседними элементами. Для $1, 2, \dots, 10$ он даёт p50 = 5.5 и p95 = 9.55, а ближайший ранг даёт 5 и 10. Ближайший ранг всегда возвращает задержку, которая реально была. На больших выборках они почти совпадают. В любом случае знайте, какой способ использует ваш дашборд.
+       - Перцентили нельзя усреднять. Среднее из p99 десяти машин — это не p99 всего парка. Сначала объедините сырые замеры (или гистограммы).
+
+    2. `fanout_slow_prob(p_slow, n)` и `max_fanout(p_slow, target)`.
+
+       **Fan-out.** Один запрос пользователя часто ждёт много бэкендов: все шарды поискового индекса или retriever, reranker и несколько вызовов модели. Он работает со скоростью самого медленного. Если каждый бэкенд медленный с вероятностью $p$, независимо от других, то
+
+       $$
+       P(\text{request is slow}) = 1 - (1 - p)^n
+       $$
+
+       Словами: запрос быстрый, только если быстры все $n$ бэкендов, а шанс этого $(1-p)^n$. Классический пример — из статьи Дина и Барросо «The Tail at Scale» (2013): каждый сервер медленный в 1 запросе из 100, а запрос трогает 100 серверов. Тогда $0.99^{100} \approx 0.366$, и $1 - 0.366 = 0.634$: **63 % запросов пользователей медленные**, хотя каждый сервер медленный лишь в 1 % случаев.
+
+       `max_fanout` возвращает наибольшее $n$, при котором `fanout_slow_prob(p_slow, n) <= target`. Из $1 - (1-p)^n \le t$ получаем $n \le \ln(1 - t) / \ln(1 - p)$. Пример: $p = 0.01$, $t = 0.5$: $\ln 0.5 / \ln 0.99 = -0.6931 / -0.01005 \approx 68.97$, то есть 68 бэкендов.
+
+       - $p = 0$ (или target = 1): подходит любое $n$, верните `math.inf`. Если цель ломает даже один бэкенд, верните 0.
+       - Формула может ошибиться на единицу из-за плавающей точки, когда цель стоит ровно на границе. Проверьте ответ самой `fanout_slow_prob` и сдвиньтесь на шаг вверх или вниз. `math.log1p(-x)` точнее, чем `math.log(1 - x)`, при малых x.
+       - Настоящие лекарства от fan-out описаны в той же статье: отправить запасной запрос на вторую реплику, если первая тормозит (*hedged requests*), и укоротить хвост каждого бэкенда.
+
+    3. `mmc_wait(lam, mu, c)` → словарь с `rho`, `p_wait`, `wq`, `w`, `lq`, `l`.
+
+       **Закон Литтла (Little's law).** В любой устойчивой системе среднее число запросов внутри равно скорости поступления, умноженной на среднее время пребывания: $L = \lambda W$. Пример: 200 запросов/с по 50 мс каждый — в среднем $200 \cdot 0.05 = 10$ запросов в работе одновременно. Закон верен и для всей системы, и для одной очереди ($L_q = \lambda W_q$).
+
+       **Один сервер, M/M/1.** Запросы приходят случайно со скоростью $\lambda$ (пуассоновский поток). Один сервер обрабатывает по одному запросу со скоростью $\mu$, время обработки случайное (экспоненциальное). Загрузка $\rho = \lambda / \mu$ — доля времени, когда сервер занят. Среднее время в системе:
+
+       $$
+       W = \frac{1}{\mu - \lambda} = \frac{1}{\mu} \cdot \frac{1}{1 - \rho}
+       $$
+
+       Словами: время обработки, умноженное на $1/(1-\rho)$. При $\rho = 0.5$ запрос проводит в системе 2 времени обработки. При $\rho = 0.9$ — 10, при $\rho = 0.99$ — 100. **Около насыщения задержка взрывается.** Причина: запросы приходят случайными пачками. Когда сервер занят 90 % времени, новый запрос обычно застаёт очередь, а очередь рассасывается медленно, потому что свободно только 10 % мощности. Поэтому сервис никогда не планируют на 100 % загрузки.
+
+       **c серверов с общей очередью, M/M/c.** Теперь есть $c$ реплик, у каждой скорость $\mu$, и одна общая очередь. Пусть $a = \lambda / \mu$ — *предложенная нагрузка* (offered load): сколько реплик в среднем заняты. Загрузка одной реплики $\rho = a / c$, и нужно $\rho < 1$. Вероятность, что новому запросу придётся ждать, даёт формула **Erlang C**:
+
+       $$
+       C(c, a) = \frac{\dfrac{a^c}{c!} \cdot \dfrac{1}{1 - \rho}}{\displaystyle\sum_{k=0}^{c-1} \frac{a^k}{k!} + \dfrac{a^c}{c!} \cdot \dfrac{1}{1 - \rho}}
+       $$
+
+       Словами: числитель — вес состояния «заняты все $c$ реплик», сложенный по всем длинам очереди. Знаменатель — он же плюс веса состояний «заняты только $k < c$ реплик». Дальше:
+
+       - `p_wait` = $C(c, a)$;
+       - `wq` = $C / (c\mu - \lambda)$ — среднее ожидание в очереди. Часть запросов не ждёт совсем, поэтому среднее ожидание — это шанс ждать, умноженный на среднее ожидание тех, кто ждёт, $1/(c\mu - \lambda)$;
+       - `w` = `wq` + $1/\mu$; `lq` = $\lambda \cdot$ `wq`; `l` = $\lambda \cdot$ `w` (закон Литтла).
+
+       Разобранный пример: $\lambda = 2$, $\mu = 1$, $c = 3$. Тогда $a = 2$ и $\rho = 2/3$. Сумма $1 + 2 + 2^2/2 = 5$. Числитель $(2^3/3!) \cdot 1/(1 - 2/3) = (4/3) \cdot 3 = 4$. Значит, $C = 4 / (5 + 4) = 4/9 \approx 0.444$, $W_q = 0.444 / (3 - 2) = 0.444$ и $W = 1.444$.
+
+       - При $c = 1$ формула даёт $C = \rho$ и $W = 1/(\mu - \lambda)$, то есть ответ для M/M/1. Используйте это как проверку.
+       - Не считайте $a^c$ и $c!$ напрямую. При $c = 2000$ оба переполняются. Стройте каждый член из предыдущего, $t_k = t_{k-1} \cdot a / k$, и держите числа маленькими. Один устойчивый способ — рекурсия Erlang B: $B_0 = 1$, $B_k = a B_{k-1} / (k + a B_{k-1})$. Тогда $C = B_c / (1 - \rho (1 - B_c))$.
+       - Erlang B — другая формула. Это вероятность, что запрос *отклонят*, когда очереди нет. Она меньше Erlang C, поэтому, если перепутать, ожидание покажется короче.
+       - Бросьте `ValueError`, если $\rho \ge 1$, если $\lambda$ или $\mu$ не положительны или если $c$ — не целое положительное число.
+
+       **Объединение в пул (pooling).** Одна общая очередь перед 2 репликами лучше, чем 2 реплики со своей очередью у каждой. При $\rho = 0.9$ и $\mu = 1$: две отдельные очереди M/M/1 дают $W = 10$, одна M/M/2 даёт $W = 81/19 + 1 \approx 5.26$. С общей очередью свободная реплика не простаивает, пока запрос ждёт в другом месте. Большие пулы ждут меньше при той же загрузке, поэтому крупные сервисы можно грузить сильнее.
+
+       **Модель — это приближение.** M/M/c предполагает пуассоновский поток, экспоненциальное время обработки, одинаковые реплики и одну очередь «первым пришёл — первым обслужен». Реальные сервисы нарушают всё это. Трафик идёт всплесками, батчинг меняет время обработки, а у запросов к LLM длина ответа сильно различается. Разброс времени обработки очень важен: для одного сервера формула Поллачека–Хинчина (Pollaczek–Khinchine) говорит, что среднее ожидание в очереди пропорционально $(1 + C_s^2)/2$, где $C_s$ — стандартное отклонение времени обработки, делённое на его среднее. У экспоненциального времени $C_s = 1$. Постоянное время ($C_s = 0$) вдвое сокращает ожидание в очереди по сравнению с M/M/1, а сильный разброс его удлиняет. Поэтому M/M/c — для первой оценки и для интуиции, а затем реальный сервис нужно **проверить нагрузочным тестом** (load test).
+
+    4. `replicas_needed(lam, mu, max_wq=None, max_rho=None)` → наименьшее $c$, которое выполняет все заданные ограничения: `wq` ≤ `max_wq` и $\rho$ ≤ `max_rho`. Условие $\rho < 1$ нужно всегда. Бросьте `ValueError`, если не задано ни одно ограничение.
+
+       Пример: 400 запросов/с, одна реплика обрабатывает запрос за 50 мс, то есть $\mu = 20$ запросов/с. Тогда в среднем заняты $a = 400 / 20 = 20$ реплик.
+
+       - Одна устойчивость требует $c > 20$, то есть 21. При $c = 21$ среднее ожидание в очереди уже около 38 мс.
+       - Запас $\rho \le 0.7$: $400 / (20 \cdot 0.7) = 28.6$, значит 29. Запас держат на пики трафика, потерю зоны и rolling deploy, который выводит реплики из работы.
+       - Среднее ожидание в очереди ≤ 5 мс: пробуйте $c = 21, 22, \dots$ Ожидание 6.9 мс при $c = 23$ и 3.7 мс при $c = 24$, значит 24.
+
+       Подсказка: начните с наименьшего устойчивого $c$, `floor(lam / mu) + 1`, и идите вверх по одному. Оба ограничения с ростом $c$ только легче выполнить. Помните, что `wq` — это **среднее**. Для цели по p99 нужно распределение: в M/M/c $P(W_q > t) = C \cdot e^{-(c\mu - \lambda) t}$.
+
+    5. `simulate_batching(arrivals, max_batch, timeout, overhead, per_item)` → словарь с `latencies`, `batch_sizes`, `throughput`, `utilisation`.
+
+       **Зачем батчить.** На малых batch GPU часто прогоняет 8 входов лишь чуть дольше, чем 1 вход: веса модели читаются один раз на весь batch. Мы моделируем это так: время обработки batch из b запросов = `overhead` + `per_item` · b. *Динамический батчер* (dynamic batcher) немного ждёт новых запросов, но не слишком долго. У инструментов вроде Triton и TorchServe (последний с 2025 года в архиве) есть эти две настройки: максимальный размер batch и максимальное ожидание. (LLM-серверы вроде vLLM идут дальше и используют *continuous batching*: запросы входят в batch и выходят из него на каждом шаге декодирования.)
+
+       Один обработчик (worker), `arrivals` отсортированы. Правила, точно:
+
+       - Пусть запрос `i` — самый старый из ждущих. Очередь **полна**, когда приходит запрос `i + max_batch − 1` (никогда, если запросов осталось меньше). **Дедлайн** — `arrivals[i] + timeout`.
+       - Batch отправляется в момент $t_d = \max(\text{free}, \min(\text{full}, \text{deadline}))$, где free — момент, когда worker освобождается. В начале worker свободен. Словами: отправляем в первый момент, когда worker свободен **и** при этом либо очередь полна, либо самый старый запрос прождал `timeout`.
+       - Batch забирает все ждущие запросы с временем прихода ≤ $t_d$, от старых к новым, не больше `max_batch`. Запросы, пришедшие, пока worker занят, ждут в очереди.
+       - Batch работает от $t_d$ до $t_d$ + `overhead` + `per_item` · b. Задержка каждого запроса — время завершения минус его собственное время прихода.
+       - `throughput` = число запросов / (последнее завершение − первый приход). `utilisation` = суммарное время занятости / тот же отрезок. `latencies` — массив numpy в порядке прихода; `batch_sizes` — список в порядке запуска.
+       - Бросьте `ValueError`, если `arrivals` пуст или не отсортирован, `max_batch` < 1, какая-то настройка времени отрицательна или `overhead + per_item` равно 0.
+
+       Разобранный пример: arrivals $[0, 0.3, 0.6, 0.9, 1.2]$, `max_batch` = 4, `timeout` = 0.7, `overhead` = 1, `per_item` = 0.1.
+
+       - Batch 1: самый старый запрос пришёл в 0. Очередь заполнилась бы в 0.9, но дедлайн — 0.7, поэтому $t_d = 0.7$. Пришли только 0, 0.3 и 0.6, значит b = 3. Он работает с 0.7 до 0.7 + 1 + 0.3 = 2.0.
+       - Batch 2: самый старый — 0.9, дедлайн 1.6. Worker занят до 2.0, поэтому $t_d = 2.0$. Он берёт 0.9 и 1.2, b = 2, и работает с 2.0 до 3.2.
+       - Задержки: 2.0, 1.7, 1.4, 2.3, 2.0. Throughput 5 / 3.2 ≈ 1.56. Utilisation (1.3 + 1.2) / 3.2 ≈ 0.78.
+
+       Подсказки: храните индекс `i` самого старого ждущего запроса и момент, когда worker свободен. `np.searchsorted(arrivals, t_d, side="right")` считает запросы, пришедшие к $t_d$.
+
+       **Компромисс таймаута.** При слабом трафике очередь не заполняется, и каждый запрос ждёт весь `timeout`, а потом идёт один: вы платите задержкой и ничего не получаете. При сильном трафике batch заполняется раньше дедлайна, таймаут ничего не стоит, а большие batch сильно поднимают throughput. Подбирайте `max_batch` и `timeout` на записанном трафике, под вашу цель по p99.
+
+    **Со звёздочкой (Senior / Lead):** трафик в среднем 400 запросов/с, с дневными пиками в 2 раза. Один запрос идёт на GPU 50 мс, batch из 8 — 80 мс. Цель — p99 не больше 300 мс. Сколько GPU вы закладываете, с какими `max_batch` и `timeout`? Какие числа дают M/M/c, какие — симулятор, и что вы проверите нагрузочным тестом до запуска?
+
+test.test_pct_hand: { en: "latency_percentiles: nearest-rank by hand ([15, 20, 35, 40, 50]: p5 → 15, p30 → 20, p40 → 20, p50 → 35, p100 → 50; p0 → min)", ru: "latency_percentiles: ближайший ранг вручную ([15, 20, 35, 40, 50]: p5 → 15, p30 → 20, p40 → 20, p50 → 35, p100 → 50; p0 → минимум)" }
+test.test_pct_not_interpolated: { en: "latency_percentiles: returns real samples, not numpy's default linear interpolation (1..10: p50 = 5, not 5.5; p95 = 10, not 9.55)", ru: "latency_percentiles: возвращает реальные замеры, а не линейную интерполяцию numpy по умолчанию (1..10: p50 = 5, а не 5.5; p95 = 10, а не 9.55)" }
+test.test_pct_monotone_errors: { en: "latency_percentiles: monotone in p, p100 = max; ValueError for empty input and p outside [0, 100]", ru: "latency_percentiles: не убывает по p, p100 = максимум; ValueError для пустого входа и p вне [0, 100]" }
+test.test_fanout_prob: { en: "fanout_slow_prob: 1 − 0.99^100 ≈ 0.634 (The Tail at Scale); n = 1 gives p_slow; p_slow = 0 and 1; grows with n", ru: "fanout_slow_prob: 1 − 0.99^100 ≈ 0.634 (The Tail at Scale); n = 1 даёт p_slow; p_slow = 0 и 1; растёт с n" }
+test.test_max_fanout_hand: { en: "max_fanout: p_slow = 0.01 → 68 backends for target 0.5, 10 for target 0.1; p_slow = 0.001, target 0.05 → 51", ru: "max_fanout: p_slow = 0.01 → 68 бэкендов для цели 0.5, 10 для цели 0.1; p_slow = 0.001, цель 0.05 → 51" }
+test.test_max_fanout_boundary_edges: { en: "max_fanout: target exactly equal to fanout_slow_prob(p, n) gives n; p_slow = 0 → inf; p_slow = 1 → 0; one backend already too slow → 0", ru: "max_fanout: цель, ровно равная fanout_slow_prob(p, n), даёт n; p_slow = 0 → inf; p_slow = 1 → 0; уже один бэкенд слишком медленный → 0" }
+test.test_mm1: { en: "mmc_wait: c = 1 is M/M/1 (p_wait = ρ, w = 1/(μ − λ)); at ρ = 0.5, 0.9, 0.99 the time in system is 2/μ, 10/μ, 100/μ", ru: "mmc_wait: c = 1 — это M/M/1 (p_wait = ρ, w = 1/(μ − λ)); при ρ = 0.5, 0.9, 0.99 время в системе 2/μ, 10/μ, 100/μ" }
+test.test_mmc_textbook: { en: "mmc_wait: λ = 2, μ = 1, c = 3 → p_wait = 4/9, wq = 4/9, w = 13/9; λ = 10, μ = 4, c = 3 → p_wait = 125/178 ≈ 0.702, wq = 125/356 ≈ 0.351", ru: "mmc_wait: λ = 2, μ = 1, c = 3 → p_wait = 4/9, wq = 4/9, w = 13/9; λ = 10, μ = 4, c = 3 → p_wait = 125/178 ≈ 0.702, wq = 125/356 ≈ 0.351" }
+test.test_mmc_little: { en: "mmc_wait: Little's law (lq = λ·wq, l = λ·w), l − lq = λ/μ busy servers, 0 < p_wait < 1, matches a reference", ru: "mmc_wait: закон Литтла (lq = λ·wq, l = λ·w), l − lq = λ/μ занятых серверов, 0 < p_wait < 1, совпадает с эталоном" }
+test.test_mmc_pooling: { en: "mmc_wait: one pooled M/M/2 beats two separate M/M/1 at half the load (w ≈ 5.26 vs 10 at ρ = 0.9); bigger pools wait less at the same ρ", ru: "mmc_wait: одна общая M/M/2 лучше двух отдельных M/M/1 с половиной нагрузки (w ≈ 5.26 против 10 при ρ = 0.9); большие пулы ждут меньше при том же ρ" }
+test.test_mmc_large: { en: "mmc_wait: large pools (c = 500 and 2,000) give finite, correct values: no overflow from a^c and c!", ru: "mmc_wait: большие пулы (c = 500 и 2000) дают конечные и верные значения: без переполнения от a^c и c!" }
+test.test_mmc_errors: { en: "mmc_wait: ValueError when ρ ≥ 1 (λ = cμ and above) or λ, μ, c are not positive", ru: "mmc_wait: ValueError, когда ρ ≥ 1 (λ = cμ и больше) или λ, μ, c не положительны" }
+test.test_replicas_hand: { en: "replicas_needed: 400 req/s, μ = 20 → 21 for stability, 29 for ρ ≤ 0.7, 25 for ρ ≤ 0.8 (equal counts), 24 for wq ≤ 5 ms, 26 for wq ≤ 2 ms", ru: "replicas_needed: 400 запросов/с, μ = 20 → 21 для устойчивости, 29 для ρ ≤ 0.7, 25 для ρ ≤ 0.8 (равенство считается), 24 для wq ≤ 5 мс, 26 для wq ≤ 2 мс" }
+test.test_replicas_minimal: { en: "replicas_needed: the answer meets every constraint and one replica fewer does not (random cases)", ru: "replicas_needed: ответ выполняет все ограничения, а на одну реплику меньше — уже нет (случайные примеры)" }
+test.test_replicas_errors: { en: "replicas_needed: ValueError when neither max_wq nor max_rho is given", ru: "replicas_needed: ValueError, когда не заданы ни max_wq, ни max_rho" }
+test.test_batch_size_one: { en: "simulate_batching: max_batch = 1 is no batching (latency = waiting + overhead + per_item; timeout plays no role)", ru: "simulate_batching: max_batch = 1 — это без батчинга (задержка = ожидание + overhead + per_item; timeout ни на что не влияет)" }
+test.test_batch_burst: { en: "simulate_batching: 8 requests at t = 0, max_batch 4 → two batches of 4; the second waits for the busy worker (latencies 6 and 12)", ru: "simulate_batching: 8 запросов в t = 0, max_batch 4 → два batch по 4; второй ждёт занятый worker (задержки 6 и 12)" }
+test.test_batch_sparse_timeout: { en: "simulate_batching: sparse traffic → every request waits exactly `timeout`, then runs alone (latency = timeout + overhead + per_item)", ru: "simulate_batching: редкий трафик → каждый запрос ждёт ровно `timeout`, потом идёт один (задержка = timeout + overhead + per_item)" }
+test.test_batch_cutoff: { en: "simulate_batching: the timeout cuts a partial batch; a full batch goes at once; a request arriving exactly at dispatch time joins", ru: "simulate_batching: таймаут отрезает неполный batch; полный batch уходит сразу; запрос, пришедший ровно в момент отправки, попадает в batch" }
+test.test_batch_throughput: { en: "simulate_batching: under heavy load (500 req/s, 6 ms per single request) max_batch 8 serves far more than max_batch 1", ru: "simulate_batching: под сильной нагрузкой (500 запросов/с, 6 мс на одиночный запрос) max_batch 8 обслуживает намного больше, чем max_batch 1" }
+test.test_batch_reference: { en: "simulate_batching matches a reference simulator on random traffic; latencies ≥ overhead + per_item; batch sizes add up", ru: "simulate_batching совпадает с эталонным симулятором на случайном трафике; задержки ≥ overhead + per_item; размеры batch в сумме дают все запросы" }
+test.test_no_mutation: { en: "no function changes its inputs; lists and numpy arrays both work", ru: "ни одна функция не меняет входы; работают и списки, и массивы numpy" }
