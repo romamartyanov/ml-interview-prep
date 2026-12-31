@@ -1,0 +1,759 @@
+# Text of the "Distillation and small models" page. Page structure: src/content/concepts/llm/distillation.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Paper claims come from the papers, reports and model cards the writer opened (URLs in the writer's report).
+# Every price in the Lead cost block is an assumption and is labelled so.
+
+title: { en: "Distillation and small models", ru: "Дистилляция и маленькие модели" }
+summary:
+  en: "How a large teacher trains a small student: the Hinton loss with temperature and why it needs T², dark knowledge and a worked 4-class example, token-level and sequence-level distillation for LLMs (the cost of storing teacher logits, top-k logits, tokenizer mismatch), forward vs reverse KL and on-policy distillation (MiniLLM, GKD), real small models (DistilBERT, Gemma 2, Llama 3.2, Minitron, the DeepSeek-R1 distilled models), feature distillation (FitNets, TinyBERT, DeiT), pruning (magnitude, lottery ticket, 2:4, SparseGPT, Wanda, layer pruning), the capacity gap, what students inherit, draft models for speculative decoding, evaluation, and a break-even cost model for an API vs a distilled model."
+  ru: "Как большая модель-учитель обучает маленькую модель-ученика: лосс Хинтона с температурой и зачем в нём T², «тёмное знание» и разбор примера на 4 класса, дистилляция LLM на уровне токенов и последовательностей (сколько стоит хранить логиты учителя, top-k логиты, разные токенизаторы), прямая и обратная KL и on-policy дистилляция (MiniLLM, GKD), реальные маленькие модели (DistilBERT, Gemma 2, Llama 3.2, Minitron, дистиллированные модели DeepSeek-R1), дистилляция признаков (FitNets, TinyBERT, DeiT), прунинг (по модулю весов, лотерейный билет, 2:4, SparseGPT, Wanda, удаление слоёв), разрыв в ёмкости, что ученик наследует, draft-модели для speculative decoding, оценка качества и расчёт точки окупаемости: API против своей дистиллированной модели."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper.*
+
+    A big model is accurate but slow and expensive to serve. A small model is cheap but weaker. **Knowledge distillation** trains the small model (the **student**) to imitate the big one (the **teacher**). You keep most of the quality and pay the serving cost of the small model.
+
+    An everyday example. A student can learn chess from the rule book and the final results of games (the hard labels). Or the student can sit next to a grandmaster who says, for every move, "this one is best, this one is almost as good, and that one loses at once". The second way teaches much more per position. The teacher's opinion about the *wrong* answers is the extra signal.
+
+    There are three families of distillation:
+
+    1. **Match the teacher's output distribution** (*logit* or *soft-label* distillation). For every input, the student learns the teacher's full probability vector, not only the right class. This is the classic method of Hinton et al. (2015).
+    2. **Train on the teacher's outputs** (*sequence-level* distillation). The teacher writes answers, and the student learns them with ordinary [fine-tuning](../fine-tuning/) (SFT). This is how many open instruction datasets and the DeepSeek-R1 distilled models were made.
+    3. **Match intermediate features.** The student also copies the teacher's hidden states or attention maps, not only the outputs.
+
+    Two siblings make a model cheaper without training a new one from scratch:
+
+    - **Pruning** removes weights, heads, channels or whole layers.
+    - **Quantization** stores the weights in fewer bits (see [quantization](../quantization/)).
+
+    In practice they are combined. Llama 3.2 1B and 3B were pruned from Llama 3.1 8B and then trained on logits from Llama 3.1 8B and 70B. A distilled model is then often quantized for serving.
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже.*
+
+    Большая модель точная, но медленная и дорогая в сервинге. Маленькая — дешёвая, но слабее. **Дистилляция знаний (knowledge distillation)** учит маленькую модель (**ученика, student**) подражать большой (**учителю, teacher**). Вы сохраняете большую часть качества и платите за сервинг маленькой модели.
+
+    Пример из жизни. Ученик может учиться шахматам по книге правил и итогам партий (жёсткие метки, hard labels). А может сидеть рядом с гроссмейстером, который про каждый ход говорит: «этот лучший, этот почти такой же хороший, а этот сразу проигрывает». Второй способ учит гораздо большему на каждой позиции. Мнение учителя о *неправильных* ответах — это и есть дополнительный сигнал.
+
+    Есть три семейства дистилляции:
+
+    1. **Повторять распределение выходов учителя** (дистилляция *логитов*, или *мягких меток*, soft labels). Для каждого входа ученик учит весь вектор вероятностей учителя, а не только правильный класс. Это классический метод Hinton et al. (2015).
+    2. **Учиться на ответах учителя** (дистилляция *на уровне последовательностей*, sequence-level). Учитель пишет ответы, а ученик учит их обычным [fine-tuning](../fine-tuning/) (SFT). Так сделаны многие открытые датасеты инструкций и дистиллированные модели DeepSeek-R1.
+    3. **Повторять промежуточные признаки.** Ученик копирует ещё и скрытые состояния или карты attention учителя, а не только выходы.
+
+    Два родственных метода удешевляют модель без обучения новой с нуля:
+
+    - **Прунинг (pruning)** удаляет веса, головы, каналы или целые слои.
+    - **Квантизация** хранит веса в меньшем числе бит (см. [квантизацию](../quantization/)).
+
+    На практике их сочетают. Llama 3.2 1B и 3B получили прунингом из Llama 3.1 8B, а потом обучили на логитах Llama 3.1 8B и 70B. Дистиллированную модель потом часто ещё и квантизуют для сервинга.
+
+# ---------- see it ----------
+h.see: { en: "See it: temperature, soft targets and a real toy run", ru: "Посмотреть вживую: температура, мягкие цели и настоящий игрушечный прогон" }
+see.body:
+  en: |
+    **Part A** shows one example. Pick a teacher (its logits over 8 classes) and move the temperature $T$. The bars show what the student is asked to learn: the hard label, or the softened teacher distribution at $T$. Then nudge the student's logits and watch the KL divergence and the gradient on each class. The last panel shows why the soft loss is multiplied by $T^2$.
+
+    **Part B** is a real training run in your browser, not an animation. A larger teacher network learns a 2D task with three classes. Then several small students learn from only 60 labelled points with 20% wrong labels: from the labels alone, from the teacher's hard decisions, from the teacher's soft probabilities, and with extra unlabelled points that the teacher labels. The coloured regions are each model's decisions; the numbers are accuracy on 2,000 clean test points.
+  ru: |
+    **Часть A** показывает один пример. Выберите учителя (его логиты по 8 классам) и двигайте температуру $T$. Столбики показывают, что ученику велят выучить: жёсткую метку или смягчённое распределение учителя при $T$. Потом подвигайте логиты ученика и смотрите на KL-дивергенцию и градиент по каждому классу. Последняя панель показывает, зачем мягкий лосс умножают на $T^2$.
+
+    **Часть B** — настоящее обучение у вас в браузере, а не анимация. Сеть-учитель побольше учит двумерную задачу с тремя классами. Потом несколько маленьких учеников учатся всего на 60 размеченных точках, где 20% меток неверны: только по меткам, по жёстким решениям учителя, по мягким вероятностям учителя и с дополнительными неразмеченными точками, которые размечает учитель. Цветные области — решения каждой модели; числа — точность на 2 000 чистых тестовых точках.
+see.after:
+  en: |
+    What the toy shows, and what it does not. In this run most of the gain comes from the teacher **cleaning the wrong labels**: even its hard decisions on the same 60 points beat the noisy labels. Soft probabilities add a little on top, because they also say how sure the teacher is near the class borders. Extra transfer points help most of all. This is a toy with 2D inputs and label noise chosen on purpose; on real data the size of each effect is different.
+  ru: |
+    Что показывает игрушка, а что нет. В этом прогоне основной выигрыш даёт то, что учитель **исправляет неверные метки**: даже его жёсткие решения на тех же 60 точках лучше зашумлённых меток. Мягкие вероятности добавляют ещё немного сверху, потому что говорят, насколько учитель уверен у границ классов. Больше всего помогают дополнительные точки для переноса (transfer set). Это игрушка с двумерным входом и специально выбранным шумом в метках; на реальных данных размер каждого эффекта другой.
+
+# ---------- math ----------
+h.math: { en: "The math: temperature, the Hinton loss and T²", ru: "Математика: температура, лосс Хинтона и T²" }
+math.body:
+  en: |
+    **Softmax with temperature.** A model outputs logits $z_1, \dots, z_K$. Divide them by a temperature $T$ before the softmax:
+
+    $$
+    p_i^{(T)} = \frac{e^{z_i / T}}{\sum_j e^{z_j / T}}
+    $$
+
+    In words: $T = 1$ is the normal softmax. $T > 1$ makes the distribution flatter, so small probabilities become visible. $T \to \infty$ gives the uniform distribution. Dividing by $T$ does not change the order of the classes, so the arg-max stays the same.
+
+    **The distillation loss** (Hinton, Vinyals & Dean, 2015). Let $p_T$ be the teacher's probabilities and $p_S$ the student's. On this page:
+
+    $$
+    L = \alpha \,\mathrm{CE}\big(y,\ p_S^{(1)}\big) + (1 - \alpha)\, T^2 \,\mathrm{KL}\big(p_T^{(T)} \,\big\|\, p_S^{(T)}\big)
+    $$
+
+    In words: the first term is ordinary cross-entropy with the true label $y$, at temperature 1. The second term pulls the student's softened distribution towards the teacher's softened distribution, at the same $T$ for both. $\alpha$ is the weight on the **hard-label** term.
+
+    - **KL divergence** $\mathrm{KL}(p \,\|\, q) = \sum_i p_i \log (p_i / q_i)$ measures how far $q$ is from $p$. It is 0 only when they are equal and positive otherwise. It equals cross-entropy $\mathrm{CE}(p, q)$ minus the entropy of $p$. The teacher's entropy does not depend on the student, so "CE with soft targets" and "KL to the teacher" have the **same gradient**. Hinton et al. write the soft term as a cross-entropy; many codebases use KL. (Cross-entropy itself is on the [loss functions](../../core/loss-functions/#math) page.)
+    - **What the paper says about weights.** It uses "a weighted average of two different objective functions" and found the best results with "a considerably lower weight" on the hard-label term. So $\alpha$ is usually small. Papers write the weight on different terms: DeiT, for example, puts $\lambda$ on the KL term and $1 - \lambda$ on the cross-entropy. Always check which term a formula's weight belongs to.
+    - At test time the student uses $T = 1$.
+
+    **Why multiply by $T^2$.** Differentiate the soft term with respect to the student's logit $z_i$. With $\log p_{S,j}^{(T)} = z_j/T - \log \sum_k e^{z_k/T}$:
+
+    $$
+    \frac{\partial}{\partial z_i} \mathrm{KL}\big(p_T^{(T)} \,\|\, p_S^{(T)}\big) = -\frac{p_{T,i}}{T} + \frac{p_{S,i}}{T} \sum_j p_{T,j} = \frac{p_{S,i}^{(T)} - p_{T,i}^{(T)}}{T}
+    $$
+
+    In words: the same "student minus teacher" as plain cross-entropy, divided by $T$. And the difference itself also shrinks as $T$ grows, because both distributions get closer to uniform. Hinton et al. show that for large $T$ (and logits with zero mean) the gradient is about $(z_i - v_i)/(K T^2)$, where $v_i$ are the teacher's logits. So the soft gradients scale like $1/T^2$. Multiplying by $T^2$ keeps the balance between the hard and the soft terms roughly the same when you change $T$. Without it, raising $T$ from 1 to 4 would quietly turn the soft term down by about 16×.
+
+    The total gradient is $\alpha\,(p_S^{(1)} - \text{onehot}(y)) + (1 - \alpha)\, T\,(p_S^{(T)} - p_T^{(T)})$.
+
+    **Dark knowledge.** The paper's example: a BMW image may have a tiny chance of being mistaken for a garbage truck, but that mistake is still many times more likely than mistaking it for a carrot. These ratios between wrong classes tell the student how the teacher generalises. At $T = 1$ such probabilities are close to 0 and barely move the loss; a higher $T$ makes them visible. (The name "dark knowledge" comes from Hinton's talks; the paper speaks of soft targets.)
+  ru: |
+    **Softmax с температурой.** Модель выдаёт логиты $z_1, \dots, z_K$. Перед softmax их делят на температуру $T$:
+
+    $$
+    p_i^{(T)} = \frac{e^{z_i / T}}{\sum_j e^{z_j / T}}
+    $$
+
+    Словами: $T = 1$ — обычный softmax. $T > 1$ делает распределение более плоским, и маленькие вероятности становятся заметными. $T \to \infty$ даёт равномерное распределение. Деление на $T$ не меняет порядок классов, поэтому arg-max остаётся тем же.
+
+    **Лосс дистилляции** (Hinton, Vinyals & Dean, 2015). Пусть $p_T$ — вероятности учителя, $p_S$ — ученика. На этой странице:
+
+    $$
+    L = \alpha \,\mathrm{CE}\big(y,\ p_S^{(1)}\big) + (1 - \alpha)\, T^2 \,\mathrm{KL}\big(p_T^{(T)} \,\big\|\, p_S^{(T)}\big)
+    $$
+
+    Словами: первое слагаемое — обычная cross-entropy с правильной меткой $y$ при температуре 1. Второе тянет смягчённое распределение ученика к смягчённому распределению учителя, с одной и той же $T$ у обоих. $\alpha$ — вес слагаемого с **жёсткой меткой**.
+
+    - **KL-дивергенция** $\mathrm{KL}(p \,\|\, q) = \sum_i p_i \log (p_i / q_i)$ показывает, насколько $q$ далеко от $p$. Она равна 0 только при равенстве распределений и положительна в остальных случаях. Она равна cross-entropy $\mathrm{CE}(p, q)$ минус энтропия $p$. Энтропия учителя от ученика не зависит, поэтому у «CE с мягкими целями» и «KL к учителю» **одинаковый градиент**. У Hinton et al. мягкое слагаемое записано как cross-entropy; во многих кодовых базах используют KL. (Сама cross-entropy — на странице про [функции потерь](../../core/loss-functions/#math).)
+    - **Что статья говорит про веса.** Она берёт «взвешенное среднее двух целевых функций» и получила лучшие результаты при «заметно меньшем весе» у слагаемого с жёсткими метками. Поэтому $\alpha$ обычно маленький. В разных статьях вес стоит у разных слагаемых: например, в DeiT $\lambda$ стоит у KL, а $1 - \lambda$ — у cross-entropy. Всегда проверяйте, к какому слагаемому относится вес в формуле.
+    - На тесте ученик работает при $T = 1$.
+
+    **Зачем умножать на $T^2$.** Продифференцируем мягкое слагаемое по логиту ученика $z_i$. Так как $\log p_{S,j}^{(T)} = z_j/T - \log \sum_k e^{z_k/T}$:
+
+    $$
+    \frac{\partial}{\partial z_i} \mathrm{KL}\big(p_T^{(T)} \,\|\, p_S^{(T)}\big) = -\frac{p_{T,i}}{T} + \frac{p_{S,i}}{T} \sum_j p_{T,j} = \frac{p_{S,i}^{(T)} - p_{T,i}^{(T)}}{T}
+    $$
+
+    Словами: то же «ученик минус учитель», что и у обычной cross-entropy, но делённое на $T$. А сама разность тоже уменьшается с ростом $T$, потому что оба распределения приближаются к равномерному. Hinton et al. показывают, что при большой $T$ (и логитах с нулевым средним) градиент примерно равен $(z_i - v_i)/(K T^2)$, где $v_i$ — логиты учителя. Значит, мягкие градиенты масштабируются как $1/T^2$. Умножение на $T^2$ сохраняет баланс жёсткого и мягкого слагаемых примерно одинаковым при смене $T$. Без него рост $T$ с 1 до 4 тихо ослабил бы мягкое слагаемое примерно в 16 раз.
+
+    Полный градиент: $\alpha\,(p_S^{(1)} - \text{onehot}(y)) + (1 - \alpha)\, T\,(p_S^{(T)} - p_T^{(T)})$.
+
+    **«Тёмное знание» (dark knowledge).** Пример из статьи: картинку с BMW модель может с крошечной вероятностью спутать с мусоровозом, но эта ошибка всё равно во много раз вероятнее, чем спутать её с морковкой. Такие отношения между неправильными классами говорят ученику, как учитель обобщает. При $T = 1$ эти вероятности близки к 0 и почти не двигают лосс; более высокая $T$ делает их заметными. (Название «dark knowledge» — из докладов Хинтона; в статье говорится о мягких целях, soft targets.)
+
+h.example: { en: "A worked example: 4 classes at T = 1 and T = 4", ru: "Разбор примера: 4 класса при T = 1 и T = 4" }
+example.body:
+  en: |
+    Four classes: cat, dog, fox, truck. Teacher logits $v = (6, 4, 2, -2)$. Student logits $z = (3, 3, 1, 0)$. The true class is cat.
+
+    **At $T = 4$, the teacher by hand.** $v/4 = (1.5, 1, 0.5, -0.5)$. Exponents: $4.482, 2.718, 1.649, 0.607$, sum $9.455$. So $p_T^{(4)} = (0.474, 0.287, 0.174, 0.064)$.
+
+    <div class="table-wrap">
+
+    | | cat | dog | fox | truck | entropy |
+    |---|---|---|---|---|---|
+    | teacher, $T = 1$ | 0.867 | 0.117 | 0.016 | 0.0003 | 0.44 nats |
+    | student, $T = 1$ | 0.458 | 0.458 | 0.062 | 0.023 | |
+    | gradient $p_S - p_T$, $T = 1$ | −0.409 | 0.340 | 0.046 | 0.022 | |
+    | teacher, $T = 4$ | 0.474 | 0.287 | 0.174 | 0.064 | 1.19 nats |
+    | student, $T = 4$ | 0.325 | 0.325 | 0.197 | 0.153 | |
+    | gradient $(p_S - p_T)/T$, $T = 4$ | −0.037 | 0.009 | 0.006 | 0.022 | |
+    | the same × $T^2$ = 16 | −0.597 | 0.149 | 0.091 | 0.357 | |
+
+    </div>
+
+    What to read from it:
+
+    - **KL values.** $\mathrm{KL}(p_T \| p_S) = 0.371$ at $T = 1$ and $0.067$ at $T = 4$. Times $T^2$: $16 \times 0.067 = 1.07$. Without $T^2$ the soft loss looks 5.5× smaller at $T = 4$, although the student is just as wrong.
+    - **Gradient size.** The sum of absolute gradients is 0.818 at $T = 1$ and 0.075 at $T = 4$, about 11× smaller. For larger $T$ this approaches the $1/T^2$ rule (16× at $T = 4$). Times $T^2$ it is 1.19, the same order as at $T = 1$.
+    - **The truck.** The student gives the truck 0.023; the teacher gives it 0.0003. At $T = 1$ the truck's gradient is only 5% of the cat's, so the student barely learns that "truck is absurd". At $T = 4$ (with $T^2$) it is 60% of the cat's. The softened targets teach the **ranking of the wrong classes**.
+
+    **Soft targets are not label smoothing.** Label smoothing (see [loss functions](../../core/loss-functions/#practice)) spreads a fixed $\varepsilon$ evenly over all wrong classes, the same for every example. A teacher's soft target differs per example: this cat photo looks a bit like a fox, that one like a dog. Müller, Kornblith & Hinton (2019) also found that a teacher trained **with** label smoothing distils much worse: smoothing squeezes each class into a tight cluster and erases the information about which examples resemble other classes.
+  ru: |
+    Четыре класса: кошка, собака, лиса, грузовик. Логиты учителя $v = (6, 4, 2, -2)$. Логиты ученика $z = (3, 3, 1, 0)$. Правильный класс — кошка.
+
+    **При $T = 4$, учитель вручную.** $v/4 = (1{,}5;\ 1;\ 0{,}5;\ -0{,}5)$. Экспоненты: 4,482; 2,718; 1,649; 0,607, сумма 9,455. Значит, $p_T^{(4)}$ = (0,474; 0,287; 0,174; 0,064).
+
+    <div class="table-wrap">
+
+    | | кошка | собака | лиса | грузовик | энтропия |
+    |---|---|---|---|---|---|
+    | учитель, $T = 1$ | 0,867 | 0,117 | 0,016 | 0,0003 | 0,44 нат |
+    | ученик, $T = 1$ | 0,458 | 0,458 | 0,062 | 0,023 | |
+    | градиент $p_S - p_T$, $T = 1$ | −0,409 | 0,340 | 0,046 | 0,022 | |
+    | учитель, $T = 4$ | 0,474 | 0,287 | 0,174 | 0,064 | 1,19 нат |
+    | ученик, $T = 4$ | 0,325 | 0,325 | 0,197 | 0,153 | |
+    | градиент $(p_S - p_T)/T$, $T = 4$ | −0,037 | 0,009 | 0,006 | 0,022 | |
+    | то же × $T^2$ = 16 | −0,597 | 0,149 | 0,091 | 0,357 | |
+
+    </div>
+
+    Что из этого видно:
+
+    - **Значения KL.** $\mathrm{KL}(p_T \| p_S)$ = 0,371 при $T = 1$ и 0,067 при $T = 4$. С множителем $T^2$: 16 × 0,067 = 1,07. Без $T^2$ мягкий лосс при $T = 4$ выглядит в 5,5 раза меньше, хотя ученик ошибается так же.
+    - **Размер градиента.** Сумма модулей градиента — 0,818 при $T = 1$ и 0,075 при $T = 4$, примерно в 11 раз меньше. При больших $T$ это приближается к правилу $1/T^2$ (16 раз при $T = 4$). С множителем $T^2$ получается 1,19 — тот же порядок, что при $T = 1$.
+    - **Грузовик.** Ученик даёт грузовику 0,023, учитель — 0,0003. При $T = 1$ градиент по грузовику — всего 5% от градиента по кошке, и ученик почти не узнаёт, что «грузовик — абсурд». При $T = 4$ (с $T^2$) — уже 60%. Смягчённые цели учат **порядку неправильных классов**.
+
+    **Мягкие цели — это не label smoothing.** Label smoothing (см. [функции потерь](../../core/loss-functions/#practice)) равномерно размазывает фиксированный $\varepsilon$ по всем неправильным классам, одинаково для каждого примера. Мягкая цель учителя своя у каждого примера: эта фотография кошки немного похожа на лису, а та — на собаку. Müller, Kornblith & Hinton (2019) ещё и показали, что учитель, обученный **с** label smoothing, дистиллируется гораздо хуже: сглаживание сжимает каждый класс в плотный кластер и стирает информацию о том, какие примеры похожи на другие классы.
+
+# ---------- code ----------
+h.code: { en: "Code: the KD loss for a classifier and for an LLM", ru: "Код: лосс дистилляции для классификатора и для LLM" }
+code.body:
+  en: |
+    A logit-distillation loss in PyTorch. The same function works for a classifier and, after flattening, for a language model where every token position is one "example".
+
+    ```python
+    import torch, torch.nn.functional as F
+
+    def kd_loss(student_logits, teacher_logits, labels, T=2.0, alpha=0.1, ignore_index=-100):
+        # logits: (N, V); labels: (N,). For an LLM: N = batch * seq_len, V = vocab size.
+        mask = labels != ignore_index                     # e.g. padding and prompt tokens
+        s, t, y = student_logits[mask], teacher_logits[mask].detach(), labels[mask]
+        hard = F.cross_entropy(s, y)                      # CE with the true labels, T = 1
+        log_ps = F.log_softmax(s / T, dim=-1)             # student log-probs at T
+        log_pt = F.log_softmax(t / T, dim=-1)             # teacher log-probs at T
+        soft = F.kl_div(log_ps, log_pt, log_target=True, reduction="batchmean")  # KL(teacher || student)
+        return alpha * hard + (1 - alpha) * T * T * soft
+
+    # LLM: shift so position i predicts token i + 1, then flatten.
+    # s = student(input_ids).logits[:, :-1].reshape(-1, V)
+    # t = teacher(input_ids).logits[:, :-1].reshape(-1, V)      # under torch.no_grad()
+    # y = input_ids[:, 1:].reshape(-1)                          # -100 where you do not train
+    ```
+
+    Things to notice:
+
+    - **`F.kl_div` argument order.** The first argument is the **student's log-probabilities**, the second is the target (the teacher). It computes $\mathrm{KL}(\text{target} \,\|\, \text{input})$, the forward KL. Swapping them, or passing probabilities instead of log-probabilities, is a common silent bug.
+    - **`reduction="batchmean"`** divides the sum by the number of rows, which gives the mathematical KL per example. The default `"mean"` divides also by the vocabulary size and makes the soft term tiny.
+    - **`detach()` the teacher** and run it under `torch.no_grad()`: no gradient should flow into the teacher, and it saves memory.
+    - **Both models must use the same vocabulary**, so that column $i$ means the same token in both tensors. More on this below.
+  ru: |
+    Лосс дистилляции логитов на PyTorch. Одна и та же функция работает для классификатора и, после «расплющивания», для языковой модели, где каждая позиция токена — отдельный «пример».
+
+    ```python
+    import torch, torch.nn.functional as F
+
+    def kd_loss(student_logits, teacher_logits, labels, T=2.0, alpha=0.1, ignore_index=-100):
+        # logits: (N, V); labels: (N,). Для LLM: N = batch * seq_len, V = размер словаря.
+        mask = labels != ignore_index                     # например, padding и токены промпта
+        s, t, y = student_logits[mask], teacher_logits[mask].detach(), labels[mask]
+        hard = F.cross_entropy(s, y)                      # CE с настоящими метками, T = 1
+        log_ps = F.log_softmax(s / T, dim=-1)             # log-вероятности ученика при T
+        log_pt = F.log_softmax(t / T, dim=-1)             # log-вероятности учителя при T
+        soft = F.kl_div(log_ps, log_pt, log_target=True, reduction="batchmean")  # KL(учитель || ученик)
+        return alpha * hard + (1 - alpha) * T * T * soft
+
+    # LLM: сдвиг, чтобы позиция i предсказывала токен i + 1, потом расплющить.
+    # s = student(input_ids).logits[:, :-1].reshape(-1, V)
+    # t = teacher(input_ids).logits[:, :-1].reshape(-1, V)      # под torch.no_grad()
+    # y = input_ids[:, 1:].reshape(-1)                          # -100 там, где не учим
+    ```
+
+    На что обратить внимание:
+
+    - **Порядок аргументов `F.kl_div`.** Первый аргумент — **log-вероятности ученика**, второй — цель (учитель). Функция считает $\mathrm{KL}(\text{target} \,\|\, \text{input})$, то есть прямую KL. Перепутать их местами или передать вероятности вместо log-вероятностей — частая тихая ошибка.
+    - **`reduction="batchmean"`** делит сумму на число строк, и получается математическая KL на пример. Значение по умолчанию `"mean"` делит ещё и на размер словаря, и мягкое слагаемое становится крошечным.
+    - **Делайте `detach()` для учителя** и запускайте его под `torch.no_grad()`: градиент в учителя течь не должен, и так экономится память.
+    - **У обеих моделей должен быть один словарь**, чтобы столбец $i$ означал один и тот же токен в обоих тензорах. Подробнее ниже.
+
+# ---------- LLM distillation ----------
+h.llm: { en: "Distilling LLMs: token-level and sequence-level", ru: "Дистилляция LLM: на уровне токенов и последовательностей" }
+llm.body:
+  en: |
+    A language model is a classifier over the vocabulary at every position. So distillation for LLMs comes in two main forms.
+
+    **1. Token-level KD.** At every position the student matches the teacher's next-token distribution with a KL over the vocabulary, as in the code above. Gemma 2 trained its 2B and 9B models this way: the report replaces next-token prediction with "the negative log-likelihood between the probabilities from the teacher and the student", that is, cross-entropy with the teacher's distribution as the target.
+
+    - **It needs a shared tokenizer and vocabulary.** The teacher's column 5,000 must be the same token as the student's column 5,000, and both models must split the text into the same tokens. Gemma 2's students share Gemma's tokenizer; Llama 3.2 shares Llama 3.1's. For different tokenizers there are special methods, for example the Universal Logit Distillation loss (Boizard et al., 2024), built on optimal transport. The simple fallback is sequence-level KD, which needs only text.
+    - **It needs the teacher's logits**, which are big.
+
+    **Storing teacher logits, worked out.** Llama 3's vocabulary has 128,256 tokens. One full distribution in fp16 is $128{,}256 \times 2$ bytes $= 256{,}512$ bytes ≈ **256 KB per token**. For a modest 10B-token distillation run that is $10^{10} \times 256.5$ KB ≈ **2.6 PB**. Nobody stores that. Two ways out:
+
+    - **Keep only a few logits per token.** The Gemma 3 report: "We sample 256 logits per token, weighted by teacher probabilities." The teacher's distribution is set to zero outside these samples and renormalised, and the student learns it with cross-entropy. 256 entries × (4-byte token id + 2-byte value) = 1,536 bytes per token, so 10B tokens need about **15 TB**, about 170× less. (Gemma 3's vocabulary is 262k, so the full row would be about 524 KB.) Keeping the top-$k$ instead of sampling is another common choice; it slightly biases the target toward the head.
+    - **Run the teacher online**, next to the student, and never store anything. Then you pay a teacher forward pass for every training token: about $2 N_\text{teacher}$ FLOPs. For a 70B teacher and an 8B student that is $2 \times 70\text{B} = 140$ GFLOPs per token against about $6 \times 8\text{B} = 48$ GFLOPs to train the student, so the teacher costs about 3× the student's own training.
+
+    **2. Sequence-level KD** (Kim & Rush, 2016). The teacher generates whole outputs, and the student trains on them with ordinary cross-entropy, as if they were the labels. In neural machine translation the paper trained on the teacher's beam-search outputs. Its best student ran 10× faster than the teacher with little loss, and with pruning on top it had 13× fewer parameters for a 0.4 BLEU drop. For LLMs this is simply **SFT on teacher generations**, and it is by far the most common form today:
+
+    - It needs only the teacher's text, so it works through an API and across tokenizers.
+    - It loses the dark knowledge: the student sees one sampled answer, not the teacher's whole distribution at each token.
+
+    **Real examples, from their papers:**
+
+    - **Self-Instruct** (Wang et al., ACL 2023): GPT-3 wrote about 52k instructions with 82k instances, starting from 175 seed tasks, filtered them and was fine-tuned on them. Strictly this is *self*-training, not teacher → student.
+    - **Alpaca** (Stanford, 2023): LLaMA 7B fine-tuned on 52k demonstrations generated by OpenAI's `text-davinci-003` with the Self-Instruct method. The authors report under \$500 of API cost for the data and under \$100 of compute for fine-tuning.
+    - **DeepSeek-R1 distilled models** (2025): six models from 1.5B to 70B (Qwen2.5 and Llama bases), fine-tuned for 2–3 epochs on about **800k samples**: about 600k reasoning samples (several responses per prompt, only the correct ones kept) and about 200k non-reasoning ones. The students got only SFT, no RL stage.
+  ru: |
+    Языковая модель — это классификатор по словарю на каждой позиции. Поэтому у дистилляции LLM две главные формы.
+
+    **1. Дистилляция на уровне токенов (token-level KD).** На каждой позиции ученик повторяет распределение учителя по следующему токену через KL по словарю, как в коде выше. Так Gemma 2 обучала модели 2B и 9B: отчёт заменяет предсказание следующего токена на «отрицательное лог-правдоподобие между вероятностями учителя и ученика», то есть cross-entropy, где цель — распределение учителя.
+
+    - **Нужны общий токенизатор и словарь.** Столбец 5 000 у учителя должен быть тем же токеном, что столбец 5 000 у ученика, и обе модели должны делить текст на одинаковые токены. Ученики Gemma 2 используют токенизатор Gemma; Llama 3.2 — токенизатор Llama 3.1. Для разных токенизаторов есть специальные методы, например Universal Logit Distillation loss (Boizard et al., 2024) на основе оптимального транспорта (optimal transport). Простой запасной вариант — дистилляция на уровне последовательностей, которой нужен только текст.
+    - **Нужны логиты учителя**, а они большие.
+
+    **Сколько стоит хранить логиты учителя.** Словарь Llama 3 — 128 256 токенов. Одно полное распределение в fp16 — это 128 256 × 2 байта = 256 512 байт ≈ **256 KB на токен**. Для скромного прогона дистилляции на 10B токенов это $10^{10}$ × 256,5 KB ≈ **2,6 PB**. Так никто не хранит. Два выхода:
+
+    - **Хранить лишь несколько логитов на токен.** Отчёт Gemma 3: «Мы сэмплируем 256 логитов на токен, с весами по вероятностям учителя». Вне этих сэмплов распределение учителя обнуляется и перенормируется, и ученик учит его через cross-entropy. 256 записей × (4 байта id токена + 2 байта значения) = 1 536 байт на токен, то есть 10B токенов занимают около **15 TB** — примерно в 170 раз меньше. (Словарь Gemma 3 — 262 тысячи, так что полная строка заняла бы около 524 KB.) Ещё один частый вариант — хранить top-$k$ вместо сэмплирования; он немного сдвигает цель к самым вероятным токенам.
+    - **Запускать учителя онлайн**, рядом с учеником, и ничего не хранить. Тогда за каждый токен обучения вы платите прямым проходом учителя: около $2 N_\text{teacher}$ FLOPs. Для учителя 70B и ученика 8B это 2 × 70B = 140 GFLOPs на токен против примерно 6 × 8B = 48 GFLOPs на обучение самого ученика — учитель стоит примерно в 3 раза больше.
+
+    **2. Дистилляция на уровне последовательностей (sequence-level KD)** (Kim & Rush, 2016). Учитель генерирует ответы целиком, а ученик учится на них обычной cross-entropy, как на метках. В машинном переводе статья обучала на выходах beam search учителя. Лучший ученик работал в 10 раз быстрее учителя почти без потерь, а с прунингом сверху у него было в 13 раз меньше параметров при потере 0,4 BLEU. Для LLM это просто **SFT на генерациях учителя**, и сегодня это самая распространённая форма:
+
+    - Нужен только текст учителя, поэтому она работает через API и при разных токенизаторах.
+    - Теряется «тёмное знание»: ученик видит один сэмплированный ответ, а не всё распределение учителя на каждом токене.
+
+    **Реальные примеры, по их статьям:**
+
+    - **Self-Instruct** (Wang et al., ACL 2023): GPT-3 написала около 52 тысяч инструкций с 82 тысячами примеров, начиная со 175 исходных задач, отфильтровала их и дообучилась на них. Строго говоря, это *само*обучение, а не «учитель → ученик».
+    - **Alpaca** (Stanford, 2023): LLaMA 7B, дообученная на 52 тысячах демонстраций, которые сгенерировала модель OpenAI `text-davinci-003` методом Self-Instruct. Авторы сообщают меньше \$500 за API на данные и меньше \$100 за вычисления на fine-tuning.
+    - **Дистиллированные модели DeepSeek-R1** (2025): шесть моделей от 1,5B до 70B (на основе Qwen2.5 и Llama), дообученные 2–3 эпохи примерно на **800 тысячах примеров**: около 600 тысяч на рассуждения (несколько ответов на промпт, оставлены только правильные) и около 200 тысяч остальных. Ученики получили только SFT, без этапа RL.
+
+h.models: { en: "Real small models built with distillation", ru: "Реальные маленькие модели, сделанные дистилляцией" }
+models.body:
+  en: |
+    <div class="table-wrap">
+
+    | Model | How | What the source reports |
+    |---|---|---|
+    | DistilBERT (Sanh et al., 2019) | half of BERT-base's 12 layers, initialised from every other teacher layer; loss = soft-target CE + masked LM + cosine on hidden states | 66M vs 110M parameters (40% fewer), 410 s vs 668 s on a CPU pass over STS-B (60% faster), GLUE dev score 77.0 vs 79.5 (97%) |
+    | TinyBERT (Jiao et al., 2020) | 4 layers; matches attention matrices, hidden states and embeddings, then the predictions; distils both in pre-training and on augmented task data | more than 96.8% of BERT-base on GLUE, 7.5× smaller, 9.4× faster |
+    | Gemma 2 2B and 9B (2024) | token-level KD from a larger teacher in pre-training, on more than 50× the compute-optimal number of tokens (2T tokens for 2B, 8T for 9B) | in the report's ablation a 2B model on 500B tokens scores 67.7 with distillation from a 7B teacher vs 60.3 from scratch (average of 3 benchmarks) |
+    | Llama 3.2 1B and 3B (2024) | structured pruning "in a single shot manner" from Llama 3.1 8B, then logits from Llama 3.1 8B and 70B as "token-level targets" in pre-training | up to 9T pre-training tokens (model card) |
+    | Minitron 8B and 4B (Muralidharan et al., 2024) | prune Nemotron-4 15B in width and depth by activation importance, then retrain with logit KD | up to 40× fewer training tokens per model than training from scratch (94B tokens) |
+    | Llama-3.1-Minitron 4B (Sreenivas et al., 2024) | the same recipe on Llama 3.1 8B, with a short "teacher correction" fine-tune of the teacher on the distillation data first | the width-pruned 4B beats the depth-pruned one |
+    | DeepSeek-R1-Distill 1.5B–70B (2025) | SFT on about 800k R1-generated samples | see the reasoning block below |
+
+    </div>
+
+    **Licences and terms of service.** Before you train on another model's outputs, read its licence and the provider's terms. Many restrict using outputs to build competing models. For example, OpenAI's Terms of Use list "use Output to develop models that compete with OpenAI" under what you cannot do; Alpaca's authors cited this, plus LLaMA's non-commercial licence, as reasons to forbid commercial use of Alpaca. Open-weight licences differ from each other, so check the exact one.
+  ru: |
+    <div class="table-wrap">
+
+    | Модель | Как | Что сообщает источник |
+    |---|---|---|
+    | DistilBERT (Sanh et al., 2019) | половина из 12 слоёв BERT-base, инициализация каждым вторым слоем учителя; лосс = CE с мягкими целями + masked LM + косинус по скрытым состояниям | 66M против 110M параметров (на 40% меньше), 410 с против 668 с на проход по STS-B на CPU (на 60% быстрее), GLUE dev 77,0 против 79,5 (97%) |
+    | TinyBERT (Jiao et al., 2020) | 4 слоя; повторяет матрицы attention, скрытые состояния и эмбеддинги, потом предсказания; дистилляция и на претрейне, и на расширенных данных задачи | больше 96,8% от BERT-base на GLUE, в 7,5 раза меньше, в 9,4 раза быстрее |
+    | Gemma 2 2B и 9B (2024) | дистилляция на уровне токенов от учителя побольше на претрейне, на количестве токенов в 50+ раз больше вычислительно-оптимального (2T токенов для 2B, 8T для 9B) | в абляции отчёта модель 2B на 500B токенов набирает 67,7 с дистилляцией от учителя 7B против 60,3 с нуля (среднее по 3 бенчмаркам) |
+    | Llama 3.2 1B и 3B (2024) | структурный прунинг «за один проход» из Llama 3.1 8B, потом логиты Llama 3.1 8B и 70B как «цели на уровне токенов» на претрейне | до 9T токенов претрейна (карточка модели) |
+    | Minitron 8B и 4B (Muralidharan et al., 2024) | прунинг Nemotron-4 15B по ширине и глубине по важности активаций, потом дообучение с дистилляцией логитов | до 40 раз меньше токенов обучения на модель, чем с нуля (94B токенов) |
+    | Llama-3.1-Minitron 4B (Sreenivas et al., 2024) | тот же рецепт на Llama 3.1 8B, но сначала короткий fine-tune учителя на данных дистилляции («коррекция учителя», teacher correction) | вариант с прунингом по ширине лучше, чем по глубине |
+    | DeepSeek-R1-Distill 1.5B–70B (2025) | SFT примерно на 800 тысячах примеров, сгенерированных R1 | см. блок про рассуждения ниже |
+
+    </div>
+
+    **Лицензии и условия использования.** Прежде чем учиться на выходах чужой модели, прочитайте её лицензию и условия провайдера. Многие запрещают использовать выходы для создания конкурирующих моделей. Например, в Terms of Use OpenAI в списке запрещённого есть «использовать Output для разработки моделей, которые конкурируют с OpenAI»; авторы Alpaca назвали это, вместе с некоммерческой лицензией LLaMA, причиной запрета коммерческого использования Alpaca. Лицензии открытых моделей отличаются друг от друга, так что проверяйте конкретную.
+
+# ---------- forward vs reverse KL ----------
+h.kl: { en: "Forward vs reverse KL, and on-policy distillation", ru: "Прямая и обратная KL и on-policy дистилляция" }
+kl.body:
+  en: |
+    KL is not symmetric, and the direction matters when the student is too small to copy the teacher exactly.
+
+    - **Forward KL**, $\mathrm{KL}(p_T \,\|\, q_S) = \sum p_T \log(p_T / q_S)$. It is large wherever the teacher has mass and the student does not. So the student must **cover every mode** of the teacher. If it cannot, it spreads out and also puts mass **between** the modes, where the teacher has almost none. This is *mode-covering*. Standard KD and SFT minimise this direction.
+    - **Reverse KL**, $\mathrm{KL}(q_S \,\|\, p_T) = \sum q_S \log(q_S / p_T)$. It is large wherever the student puts mass that the teacher considers unlikely. So the student prefers to **sit on one mode** and ignore the others. This is *mode-seeking*.
+
+    For text generation this matters. A small student trained with forward KL may give some probability to token sequences the teacher would never write, and sampling then produces them.
+
+    **What the papers show:**
+
+    - **MiniLLM** (Gu et al., 2023) replaces forward KL with reverse KL so the student does not "overestimate the low-probability regions of the teacher distribution". Reverse KL needs samples from the student, so it is trained with a policy-gradient method. On instruction following with students from 120M to 13B, the paper reports more precise responses, higher quality as judged by GPT-4, lower exposure bias and better calibration than the baselines, including sequence-level KD.
+    - **GKD, generalized knowledge distillation** (Agarwal et al., ICLR 2024). The student **generates its own outputs**, and the teacher gives its token-level probabilities on them. This fixes the mismatch between training on teacher-written text and generating from the student's own (possibly wrong) prefixes at inference, called **exposure bias**. No gradient goes through the sampling, which keeps training simple. GKD can use forward KL, reverse KL or a generalized Jensen–Shannon divergence between them. The paper finds the best divergence is **task-dependent**: mode-seeking divergences give higher quality but less diversity at high sampling temperature, and the choice matters little with greedy decoding.
+    - Minitron (pruned base models, pre-training-style data) tried forward KL, reverse KL, MSE and cosine on the logits and found **forward KL best** there. So "reverse KL is better" is a claim about instruction-following generation, not a rule.
+
+    Gemma 2's post-training also ran "distillation from the teacher on the student's distribution", citing GKD and MiniLLM, after SFT on teacher-written responses.
+  ru: |
+    KL несимметрична, и направление важно, когда ученик слишком мал, чтобы точно скопировать учителя.
+
+    - **Прямая KL (forward)**, $\mathrm{KL}(p_T \,\|\, q_S) = \sum p_T \log(p_T / q_S)$. Она большая там, где у учителя есть масса, а у ученика нет. Поэтому ученик обязан **накрыть каждую моду** учителя. Если не может, он расползается и кладёт массу ещё и **между** модами, где у учителя почти ничего нет. Это *mode-covering* («накрывающее» поведение). Обычная дистилляция и SFT минимизируют именно это направление.
+    - **Обратная KL (reverse)**, $\mathrm{KL}(q_S \,\|\, p_T) = \sum q_S \log(q_S / p_T)$. Она большая там, где ученик кладёт массу, которую учитель считает маловероятной. Поэтому ученик предпочитает **сесть на одну моду** и игнорировать остальные. Это *mode-seeking* («ищущее моду» поведение).
+
+    Для генерации текста это важно. Маленький ученик, обученный прямой KL, может давать вероятность последовательностям токенов, которые учитель никогда бы не написал, и при сэмплировании они появляются.
+
+    **Что показывают статьи:**
+
+    - **MiniLLM** (Gu et al., 2023) заменяет прямую KL на обратную, чтобы ученик не «переоценивал маловероятные области распределения учителя». Для обратной KL нужны сэмплы ученика, поэтому её обучают методом policy gradient. На следовании инструкциям с учениками от 120M до 13B статья сообщает более точные ответы, более высокое качество по оценке GPT-4, меньший exposure bias и лучшую калибровку, чем у базовых методов, включая дистилляцию на уровне последовательностей.
+    - **GKD, generalized knowledge distillation** (Agarwal et al., ICLR 2024). Ученик **генерирует свои ответы**, а учитель даёт на них свои вероятности по токенам. Это устраняет разрыв между обучением на тексте учителя и генерацией из собственных (возможно, ошибочных) префиксов ученика на инференсе — так называемый **exposure bias**. Градиент через сэмплирование не идёт, и обучение остаётся простым. GKD может использовать прямую KL, обратную KL или обобщённую дивергенцию Йенсена–Шеннона между ними. Статья находит, что лучшая дивергенция **зависит от задачи**: дивергенции, ищущие моду, дают выше качество, но меньше разнообразия при высокой температуре сэмплирования, а при greedy-декодировании выбор почти не важен.
+    - Minitron (базовые модели после прунинга, данные как на претрейне) сравнил прямую KL, обратную KL, MSE и косинус по логитам и получил, что **прямая KL лучше всех**. Так что «обратная KL лучше» — утверждение про генерацию по инструкциям, а не правило.
+
+    В пост-обучении Gemma 2 после SFT на ответах учителя тоже была «дистилляция от учителя на распределении ученика», со ссылками на GKD и MiniLLM.
+kl.after:
+  en: |
+    The chart fits a one-mode student to a teacher with several modes, by grid search, once with each direction. Forward KL puts the student's mean between the modes and makes it wide; reverse KL locks onto the largest mode. The guided steps compare two separated modes, two close modes and three modes.
+  ru: |
+    График подгоняет одномодового ученика к учителю с несколькими модами, перебором по сетке, по разу для каждого направления. Прямая KL ставит среднее ученика между модами и делает его широким; обратная KL садится на самую большую моду. Пошаговый тур сравнивает две далёкие моды, две близкие и три моды.
+
+# ---------- Senior: feature distillation ----------
+h.feature: { en: "Feature distillation: hidden states, attention, the DeiT token", ru: "Дистилляция признаков: скрытые состояния, attention, токен DeiT" }
+feature.teaser: { en: "FitNets hint layers, TinyBERT layer mapping, DeiT hard vs soft distillation and the CNN teacher, when a projection layer is needed", ru: "hint-слои FitNets, сопоставление слоёв в TinyBERT, жёсткая и мягкая дистилляция в DeiT и CNN-учитель, когда нужен проекционный слой" }
+feature.body:
+  en: |
+    Why it matters: output matching gives the student one vector per example. Matching hidden layers gives a much denser signal, which helps deep, thin students and big compression ratios.
+
+    **FitNets** (Romero et al., ICLR 2015). The teacher's middle layer is a **hint**; the student's middle layer (the *guided* layer) must predict it, with an L2 loss. Training goes in two stages: first the student's lower half plus a regressor learns the hint, then the whole student is trained with normal KD. The idea was to train students that are **deeper and thinner** than the teacher. On CIFAR-10 a student with about 10.4× fewer parameters beat its larger teacher.
+
+    **TinyBERT** (Jiao et al., 2020). Every student layer $m$ copies a teacher layer $g(m)$. For a 4-layer student of the 12-layer BERT-base, $g(m) = 3m$: student layer 1 copies teacher layer 3, layer 2 copies layer 6, and so on. The losses: MSE between the attention matrices of each head (the scores before softmax worked better), MSE between hidden states, MSE between embeddings, and soft cross-entropy on the predictions.
+
+    **When you need a projection layer.** Feature losses compare tensors, so the shapes must match. TinyBERT's student is narrower ($d' < d$), so it learns a matrix $W_h$ of shape $d' \times d$ and uses $\mathrm{MSE}(H_S W_h, H_T)$. FitNets used a convolutional regressor, because a fully connected one on conv maps would be huge. No projection is needed when the widths match: DistilBERT keeps BERT's hidden size, starts from every other teacher layer and adds a cosine loss on the hidden states directly. Attention maps ($L \times L$ per head) do not depend on width, but the student needs the same number of heads, or you average heads first.
+
+    **DeiT's distillation token** (Touvron et al., 2021). A ViT gets one more learned token besides [CLS]. Its output head is trained on the teacher's predictions, while [CLS] is trained on the true label (see the [DeiT recipe](../../cv/vit-patching/#data)). Two findings from the paper:
+
+    - **Hard distillation beat soft.** With hard distillation the loss is $\tfrac12 \mathrm{CE}(y) + \tfrac12 \mathrm{CE}(y_t)$, where $y_t$ is the teacher's arg-max. DeiT-B reached 83.0% top-1 on ImageNet with it, against 81.8% with the usual soft KL (and 81.8% with no distillation). The teacher's hard label can change with each augmentation of the image, so it also corrects labels that no longer fit a crop.
+    - **A CNN teacher beat a transformer teacher.** With a RegNetY-16GF teacher (82.9%), DeiT-B with the distillation token reached 83.4%, **better than its teacher**. The authors explain it by the CNN passing on its inductive bias.
+  ru: |
+    Почему это важно: сравнение выходов даёт ученику один вектор на пример. Сравнение скрытых слоёв даёт гораздо более плотный сигнал, и это помогает глубоким узким ученикам и сильному сжатию.
+
+    **FitNets** (Romero et al., ICLR 2015). Средний слой учителя — это **подсказка (hint)**; средний слой ученика (*направляемый*, guided) должен её предсказывать, с лоссом L2. Обучение идёт в два этапа: сначала нижняя половина ученика вместе с регрессором учит подсказку, потом весь ученик обучается обычной дистилляцией. Идея была в том, чтобы учить учеников **глубже и уже** учителя. На CIFAR-10 ученик примерно с 10,4 раза меньшим числом параметров обошёл более крупного учителя.
+
+    **TinyBERT** (Jiao et al., 2020). Каждый слой ученика $m$ копирует слой учителя $g(m)$. Для 4-слойного ученика 12-слойного BERT-base $g(m) = 3m$: слой 1 ученика копирует слой 3 учителя, слой 2 — слой 6, и так далее. Лоссы: MSE между матрицами attention каждой головы (лучше сработали оценки до softmax), MSE между скрытыми состояниями, MSE между эмбеддингами и мягкая cross-entropy по предсказаниям.
+
+    **Когда нужен проекционный слой.** Лоссы по признакам сравнивают тензоры, поэтому формы должны совпадать. Ученик TinyBERT уже ($d' < d$), поэтому он учит матрицу $W_h$ формы $d' \times d$ и считает $\mathrm{MSE}(H_S W_h, H_T)$. FitNets использовал свёрточный регрессор, потому что полносвязный на свёрточных картах был бы огромным. Проекция не нужна, когда ширина совпадает: DistilBERT сохраняет размер скрытого слоя BERT, стартует с каждого второго слоя учителя и добавляет косинусный лосс прямо по скрытым состояниям. Карты attention ($L \times L$ на голову) от ширины не зависят, но ученику нужно то же число голов, иначе головы сначала усредняют.
+
+    **Токен дистилляции DeiT** (Touvron et al., 2021). ViT получает ещё один обучаемый токен рядом с [CLS]. Его выходная голова учится на предсказаниях учителя, а [CLS] — на настоящей метке (см. [рецепт DeiT](../../cv/vit-patching/#data)). Два вывода статьи:
+
+    - **Жёсткая дистилляция обошла мягкую.** При жёсткой дистилляции лосс равен $\tfrac12 \mathrm{CE}(y) + \tfrac12 \mathrm{CE}(y_t)$, где $y_t$ — arg-max учителя. DeiT-B с ней получил 83,0% top-1 на ImageNet против 81,8% с обычной мягкой KL (и 81,8% без дистилляции). Жёсткая метка учителя может меняться при каждой аугментации картинки, поэтому она ещё и исправляет метки, которые больше не подходят к кропу.
+    - **CNN-учитель обошёл учителя-трансформер.** С учителем RegNetY-16GF (82,9%) DeiT-B с токеном дистилляции получил 83,4% — **лучше своего учителя**. Авторы объясняют это тем, что CNN передаёт свой индуктивный bias (inductive bias).
+
+# ---------- Senior: pruning ----------
+h.prune: { en: "Pruning: what to remove, and when it is really faster", ru: "Прунинг: что удалять и когда это правда быстрее" }
+prune.teaser: { en: "magnitude pruning and the lottery ticket, why only structured or 2:4 sparsity speeds up a GPU, SparseGPT and Wanda, layer pruning, prune then distill", ru: "прунинг по модулю и лотерейный билет, почему GPU ускоряется только от структурной или 2:4 разреженности, SparseGPT и Wanda, удаление слоёв, сначала прунинг, потом дистилляция" }
+prune.body:
+  en: |
+    Why it matters: "just prune it" is a common answer, and the follow-up is always "will it actually run faster, and how do you recover the quality?"
+
+    **Unstructured magnitude pruning** (Han et al., 2015). Train, remove the weights with the smallest absolute value, then retrain the rest; repeat. On ImageNet this cut AlexNet from 61M to 6.7M parameters (9×) and VGG-16 from 138M to 10.3M (13×) without accuracy loss. The paper stresses that the retraining step is critical.
+
+    **The lottery ticket hypothesis** (Frankle & Carbin, ICLR 2019), in the paper's words: dense, randomly initialised, feed-forward networks contain subnetworks ("winning tickets") that, **when trained in isolation**, reach test accuracy comparable to the original network in a similar number of iterations. A ticket keeps **its original initial weights**: train, prune, reset the surviving weights to their starting values, repeat. They found tickets 10–20% of the original size (or less) on MNIST and CIFAR-10. Reinitialised at random, the same sparse structure trained much worse. For deeper networks the method needed learning-rate warm-up. It is a statement about trainability, not a recipe for faster inference.
+
+    **Structured vs unstructured.** A sparse matrix with zeros at random places is still stored and multiplied as a dense matrix by GPU tensor cores, so it is not faster. Real speed comes from:
+
+    - **Structured pruning:** remove whole attention heads, FFN channels, embedding width or layers. The result is a smaller dense model that runs fast everywhere.
+    - **2:4 semi-structured sparsity:** in every group of 4 weights, 2 are zero. Ampere and newer tensor cores skip them, for up to 2× peak (see [quantization](../quantization/#gpu)). SparseGPT measured 1.54–1.79× on single OPT-175B layer shapes, not the full 2×.
+    - Unstructured sparsity **can** pay off on CPUs with special engines: SparseGPT reports 1.57× at 40% and 2.16× at 60% sparsity for OPT-2.7B on DeepSparse.
+
+    **One-shot pruning of LLMs** (no retraining):
+
+    - **SparseGPT** (Frantar & Alistarh, 2023) solves a layer-wise reconstruction problem with second-order information. It prunes OPT-175B and BLOOM-176B in under 4.5 hours to 50–60% unstructured sparsity with a small perplexity increase; plain magnitude pruning collapses beyond about 30% at that scale. It also does 2:4 and 4:8, with larger losses for small models. Larger models are more compressible.
+    - **Wanda** (Sun et al., ICLR 2024) scores each weight by $|W_{ij}| \cdot \|X_j\|_2$: the weight's magnitude times the norm of its input activation, compared **within each output row**. No weight update. On LLaMA and LLaMA-2 at 50% it is close to SparseGPT; 50% sparse LLaMA-65B and LLaMA-2-70B match their dense zero-shot accuracy. But with 2:4 or 4:8 sparsity the large sparse models were worse than smaller dense ones without fine-tuning.
+
+    **Depth pruning.** Gromov et al. ("The Unreasonable Ineffectiveness of the Deeper Layers", ICLR 2025) remove a block of consecutive layers chosen by similarity between layer inputs, then "heal" with a little QLoRA fine-tuning. For Llama-2-70B up to roughly half of the layers could go before question-answering benchmarks collapsed. Reasoning-related tasks (GSM8K, HellaSwag) were harmed by any amount of pruning, so check your task, not only MMLU.
+
+    **Prune, then distill.** Pruning alone loses quality; distillation recovers it. Minitron's best practices: prefer width over depth pruning at these scales (≤ 15B), retrain with KD rather than normal training, use logit-only KD unless depth is cut a lot. That is also the recipe behind Llama 3.2 1B and 3B.
+  ru: |
+    Почему это важно: «просто сделаем прунинг» — частый ответ, и следующий вопрос всегда: «а это правда будет быстрее и как вернуть качество?»
+
+    **Неструктурный прунинг по модулю (magnitude pruning)** (Han et al., 2015). Обучить, удалить веса с самым маленьким модулем, дообучить остальные; повторить. На ImageNet это сократило AlexNet с 61M до 6,7M параметров (в 9 раз), а VGG-16 — со 138M до 10,3M (в 13 раз) без потери точности. Статья подчёркивает, что шаг дообучения критически важен.
+
+    **Гипотеза лотерейного билета (lottery ticket hypothesis)** (Frankle & Carbin, ICLR 2019), в формулировке статьи: плотные feed-forward сети со случайной инициализацией содержат подсети («выигрышные билеты»), которые, **если обучать их отдельно**, достигают точности на тесте, сравнимой с исходной сетью, примерно за то же число итераций. Билет сохраняет **свои исходные начальные веса**: обучить, сделать прунинг, вернуть оставшиеся веса к их стартовым значениям, повторить. Билеты нашлись размером 10–20% от исходной сети (или меньше) на MNIST и CIFAR-10. Та же разреженная структура со случайной переинициализацией обучалась гораздо хуже. Для глубоких сетей методу нужен был warm-up learning rate. Это утверждение про обучаемость, а не рецепт быстрого инференса.
+
+    **Структурный и неструктурный.** Разреженная матрица с нулями в случайных местах всё равно хранится и умножается тензорными ядрами GPU как плотная, поэтому быстрее не становится. Реальная скорость берётся из:
+
+    - **Структурного прунинга (structured pruning):** удалить целые головы attention, каналы FFN, ширину эмбеддинга или слои. Получается плотная модель поменьше, которая быстро работает везде.
+    - **Полуструктурной разреженности 2:4:** в каждой группе из 4 весов 2 равны нулю. Тензорные ядра Ampere и новее их пропускают, и пик растёт до 2× (см. [квантизацию](../quantization/#gpu)). SparseGPT намерил 1,54–1,79× на формах отдельных слоёв OPT-175B, а не полные 2×.
+    - Неструктурная разреженность **может** окупиться на CPU со специальными движками: SparseGPT сообщает 1,57× при 40% и 2,16× при 60% разреженности для OPT-2.7B на DeepSparse.
+
+    **Прунинг LLM за один проход** (без дообучения):
+
+    - **SparseGPT** (Frantar & Alistarh, 2023) решает задачу восстановления выхода каждого слоя с информацией второго порядка. Он прореживает OPT-175B и BLOOM-176B меньше чем за 4,5 часа до 50–60% неструктурной разреженности с небольшим ростом perplexity; обычный прунинг по модулю на таком масштабе разваливается после примерно 30%. Он умеет и 2:4, и 4:8, но с большими потерями на маленьких моделях. Чем больше модель, тем лучше она сжимается.
+    - **Wanda** (Sun et al., ICLR 2024) оценивает каждый вес как $|W_{ij}| \cdot \|X_j\|_2$: модуль веса, умноженный на норму его входной активации, и сравнивает **внутри каждой выходной строки**. Веса не обновляются. На LLaMA и LLaMA-2 при 50% он близок к SparseGPT; LLaMA-65B и LLaMA-2-70B с 50% разреженностью совпадают с плотными по zero-shot точности. Но при 2:4 или 4:8 большие разреженные модели без fine-tuning оказались хуже плотных моделей поменьше.
+
+    **Прунинг по глубине.** Gromov et al. («The Unreasonable Ineffectiveness of the Deeper Layers», ICLR 2025) удаляют блок подряд идущих слоёв, выбранный по сходству входов слоёв, а потом «лечат» небольшим fine-tuning через QLoRA. У Llama-2-70B можно было убрать примерно до половины слоёв, прежде чем бенчмарки на ответы на вопросы обваливались. Задачи, связанные с рассуждениями (GSM8K, HellaSwag), страдали от любого прунинга, так что проверяйте свою задачу, а не только MMLU.
+
+    **Сначала прунинг, потом дистилляция.** Прунинг сам по себе теряет качество; дистилляция его возвращает. Лучшие практики Minitron: на этих масштабах (≤ 15B) предпочитать прунинг по ширине, а не по глубине, дообучать с дистилляцией, а не обычным обучением, и использовать дистилляцию только логитов, если глубину сократили не сильно. Тот же рецепт стоит за Llama 3.2 1B и 3B.
+
+# ---------- Senior: when small wins ----------
+h.when: { en: "When a small tuned model beats a big prompted one", ru: "Когда маленькая дообученная модель лучше большой с промптом" }
+when.teaser: { en: "narrow stable tasks, enough examples, latency, cost and privacy; and when it does not work", ru: "узкие стабильные задачи, достаточно примеров, задержка, цена и приватность; и когда это не работает" }
+when.body:
+  en: |
+    Why it matters: "should we distil, or keep calling the big model?" is a design question in almost every LLM product interview.
+
+    **A small tuned model tends to win when:**
+
+    - **The task is narrow and stable:** classify support tickets, extract fields from invoices, rewrite text in one style, route queries. The student needs only a small slice of the teacher's knowledge.
+    - **You have enough examples**, or the teacher can make them: thousands of input–output pairs that look like production traffic.
+    - **Latency matters:** a 1–8B model on one GPU answers much faster than a large model behind an API, and there is no network round trip.
+    - **Cost at volume matters:** see the break-even in the Lead block.
+    - **Privacy or on-prem rules** forbid sending data to an external API.
+    - **You need control:** a fixed model version that does not change under you, with a known output format.
+
+    **It usually does not work when:**
+
+    - The task is **broad and open-ended** (a general assistant, research, long reasoning on new problems). A small model lacks the knowledge and the reasoning depth.
+    - **Requirements change fast.** Each change needs new data, retraining and evaluation; with a prompted large model you edit the prompt.
+    - **Volume is small.** The engineering cost never pays back.
+    - You have no way to **evaluate** it well, so you cannot see where the student fails.
+
+    A middle path: start with the big model and a prompt, log real traffic, and distil once the task and the format are stable.
+  ru: |
+    Почему это важно: «дистиллировать или продолжать звать большую модель?» — вопрос дизайна почти на каждом собеседовании про продукты на LLM.
+
+    **Маленькая дообученная модель обычно выигрывает, когда:**
+
+    - **Задача узкая и стабильная:** классифицировать обращения в поддержку, извлекать поля из счетов, переписывать текст в одном стиле, маршрутизировать запросы. Ученику нужен лишь маленький кусочек знаний учителя.
+    - **Примеров достаточно**, или их может сделать учитель: тысячи пар «вход — выход», похожих на трафик в продакшене.
+    - **Важна задержка:** модель на 1–8B на одной GPU отвечает гораздо быстрее, чем большая модель за API, и нет сетевого запроса.
+    - **Важна цена при большом объёме:** см. точку окупаемости в блоке Lead.
+    - **Правила приватности или on-prem** запрещают отправлять данные во внешний API.
+    - **Нужен контроль:** фиксированная версия модели, которая не меняется у вас под ногами, и известный формат ответа.
+
+    **Обычно не работает, когда:**
+
+    - Задача **широкая и открытая** (универсальный ассистент, исследование, длинные рассуждения над новыми задачами). Маленькой модели не хватает знаний и глубины рассуждений.
+    - **Требования быстро меняются.** Каждое изменение требует новых данных, дообучения и оценки; у большой модели с промптом вы просто правите промпт.
+    - **Объём маленький.** Инженерная работа никогда не окупится.
+    - У вас нет способа хорошо **оценить** модель, и вы не видите, где ученик ошибается.
+
+    Средний путь: начать с большой модели и промпта, логировать реальный трафик и дистиллировать, когда задача и формат устоялись.
+
+# ---------- Senior: capacity gap and inheritance ----------
+h.gap: { en: "The capacity gap, and what students inherit", ru: "Разрыв в ёмкости и что наследует ученик" }
+gap.teaser: { en: "why a bigger teacher can be worse, teacher assistants vs early stopping, small vs large teacher in Gemma 3, copied errors and how to filter synthetic data", ru: "почему учитель побольше может быть хуже, учитель-ассистент против ранней остановки, маленький и большой учитель в Gemma 3, скопированные ошибки и как фильтровать синтетику" }
+gap.body:
+  en: |
+    Why it matters: "use the biggest teacher you have" sounds right and is often wrong, and the student copies more than you want.
+
+    **The capacity gap.**
+
+    - **Mirzadeh et al. (AAAI 2020)** show that student accuracy drops when the gap between student and teacher is large: a fixed student cannot use an arbitrarily large teacher. Their fix is a **teacher assistant**: distil the big teacher into a mid-sized model first, then that into the student. Experiments: CIFAR-10/100 and ImageNet with CNNs and ResNets.
+    - **Cho & Hariharan (2019)** also find that larger, more accurate teachers often make worse teachers, and explain it by mismatched capacity. But in their experiments a sequence of distillation steps was **ineffective**. What helped was **stopping the teacher's training early**, so its outputs are easier to mimic.
+    - **Gemma 3's report** compares a small and a large teacher across training lengths: for short training the smaller teacher is better, and **for longer training the trend reverses**. The authors suspect the usual finding comes from short runs, where the regularising effect of a weaker teacher dominates.
+
+    So: try more than one teacher size, and do not judge from short runs alone.
+
+    **What students inherit.**
+
+    - **The teacher's errors.** A student trained to match the teacher learns its mistakes as well, with the same confidence. Facts the teacher hallucinates become training labels.
+    - **Biases and style.** Refusal patterns, verbosity, "As an AI…", the teacher's favourite phrases and its blind spots all transfer.
+    - **Weaker generalisation off the training distribution.** The student sees only what you generated, so rare input types are thin.
+
+    **Filter and verify synthetic data:**
+
+    - **Rejection sampling:** generate several answers per prompt and keep only those that pass a check. The DeepSeek-R1 SFT data kept only correct responses, and also dropped chain-of-thought with mixed languages, long paragraphs and code blocks.
+    - **Verifiers:** unit tests for code, exact answers for maths, schema checks for JSON, an LLM judge with a rubric for open text.
+    - **Dedup and diversity:** near-duplicate prompts and answers make the student memorise; cover the real input types on purpose.
+    - **Keep real data** in the mix, and hold out real examples for evaluation.
+
+    Filtering is also why a student **can beat its teacher** on a narrow task: it learns from the teacher's best, verified outputs rather than its average ones. DeiT's student beat its CNN teacher on ImageNet (83.4% vs 82.9%), helped by also training on the true labels.
+  ru: |
+    Почему это важно: «берите самого большого учителя» звучит правильно, но часто неверно, а ученик копирует больше, чем вам хочется.
+
+    **Разрыв в ёмкости (capacity gap).**
+
+    - **Mirzadeh et al. (AAAI 2020)** показывают, что точность ученика падает, когда разрыв между учеником и учителем большой: фиксированный ученик не может использовать сколь угодно большого учителя. Их решение — **учитель-ассистент (teacher assistant)**: сначала дистиллировать большого учителя в модель среднего размера, потом её — в ученика. Эксперименты: CIFAR-10/100 и ImageNet с CNN и ResNet.
+    - **Cho & Hariharan (2019)** тоже находят, что более крупные и точные учителя часто учат хуже, и объясняют это несовпадением ёмкости. Но в их экспериментах цепочка шагов дистилляции была **неэффективной**. Помогла **ранняя остановка обучения учителя**: его выходы становятся проще повторить.
+    - **Отчёт Gemma 3** сравнивает маленького и большого учителя при разной длине обучения: при коротком обучении лучше учитель поменьше, а **при более длинном тренд меняется на обратный**. Авторы предполагают, что привычный вывод появляется из-за коротких прогонов, где сильнее регуляризующий эффект слабого учителя.
+
+    Итого: пробуйте учителей разного размера и не судите только по коротким прогонам.
+
+    **Что наследует ученик.**
+
+    - **Ошибки учителя.** Ученик, обученный повторять учителя, выучивает и его ошибки, с той же уверенностью. Факты, которые учитель галлюцинирует, становятся метками для обучения.
+    - **Перекосы (biases) и стиль.** Шаблоны отказов, многословие, «Как ИИ, я…», любимые фразы учителя и его слепые зоны — всё переносится.
+    - **Хуже обобщение вне обучающего распределения.** Ученик видит только то, что вы сгенерировали, поэтому редких типов входа мало.
+
+    **Фильтруйте и проверяйте синтетические данные:**
+
+    - **Rejection sampling:** сгенерировать несколько ответов на промпт и оставить только те, что прошли проверку. В данных SFT DeepSeek-R1 оставили только правильные ответы, а ещё выбросили chain-of-thought со смесью языков, длинными абзацами и блоками кода.
+    - **Проверки (verifiers):** юнит-тесты для кода, точные ответы для математики, проверка схемы для JSON, LLM-судья с рубрикой для свободного текста.
+    - **Дедупликация и разнообразие:** почти одинаковые промпты и ответы заставляют ученика заучивать; специально покрывайте реальные типы входов.
+    - **Оставляйте реальные данные** в смеси и отложите реальные примеры для оценки.
+
+    Фильтрация — ещё и причина, почему ученик **может обойти учителя** на узкой задаче: он учится на лучших проверенных ответах учителя, а не на средних. Ученик DeiT обошёл своего CNN-учителя на ImageNet (83,4% против 82,9%), помогло и обучение на настоящих метках.
+
+# ---------- Senior: reasoning and drafts ----------
+h.reasoning: { en: "Distilling reasoning, and draft models for speculative decoding", ru: "Дистилляция рассуждений и draft-модели для speculative decoding" }
+reasoning.teaser: { en: "R1-style chain-of-thought traces, the R1 finding that distillation beat RL on a 32B model, DistillSpec and acceptance rates", ru: "цепочки рассуждений в стиле R1, вывод R1, что дистилляция обошла RL на модели 32B, DistillSpec и доля принятых токенов" }
+reasoning.body:
+  en: |
+    Why it matters: two of the most common uses of distillation in 2025–2026 are small reasoning models and fast draft models.
+
+    **Distilling reasoning.** A reasoning model writes a long chain of thought before its answer. Sequence-level distillation copies that behaviour: generate long traces with the teacher, keep the verified ones, and run SFT on the student. The DeepSeek-R1 paper did this with about 800k samples and only SFT (no RL) for the students. Its findings:
+
+    - DeepSeek-R1-Distill-Qwen-32B scored 72.6% pass@1 on AIME 2024 and 94.3% on MATH-500.
+    - The same base, Qwen2.5-32B, trained with large-scale RL **without** distillation for over 10k steps (Qwen2.5-32B-Zero), reached 47.0% on AIME 2024: on par with QwQ-32B-Preview and well below the distilled model on every benchmark in the table.
+    - The authors conclude that distilling a stronger model into a smaller one gives excellent results, while small models trained with their large-scale RL "require enormous computational power and may not even achieve the performance of distillation". They add that going beyond might still need stronger base models and larger-scale RL.
+
+    The traces are long, so training needs long context (the R1 students used a maximum length of 32,768 tokens), and serving the student also pays for long outputs.
+
+    **Draft models for speculative decoding.** In [speculative decoding](../decoding/#spec) a small draft model proposes tokens and the large target model verifies them. The output follows the target's distribution exactly; only the speed depends on the draft. The acceptance rate per token is $1 - \mathrm{TV}(p, q)$, one minus the total variation distance between the target's distribution $p$ and the draft's $q$. So a draft that matches the target better is accepted more often, and distillation is the direct way to make it match.
+
+    **DistillSpec** (Zhou et al., ICLR 2024) distils the draft from the target with two key choices: **on-policy data** generated by the draft itself, and a divergence chosen for the task and decoding strategy. The paper reports 10–45% speed-ups over standard speculative decoding with a non-distilled draft. A draft model must also share the target's tokenizer.
+  ru: |
+    Почему это важно: два из самых частых применений дистилляции в 2025–2026 годах — маленькие модели с рассуждениями и быстрые draft-модели.
+
+    **Дистилляция рассуждений.** Модель с рассуждениями (reasoning model) пишет длинную цепочку рассуждений (chain of thought) до ответа. Дистилляция на уровне последовательностей копирует это поведение: сгенерировать учителем длинные трассы, оставить проверенные и сделать SFT ученика. Статья DeepSeek-R1 сделала так на примерно 800 тысячах примеров и только SFT (без RL) для учеников. Её выводы:
+
+    - DeepSeek-R1-Distill-Qwen-32B набрал 72,6% pass@1 на AIME 2024 и 94,3% на MATH-500.
+    - Та же основа, Qwen2.5-32B, обученная большим RL **без** дистилляции дольше 10 тысяч шагов (Qwen2.5-32B-Zero), дошла до 47,0% на AIME 2024: на уровне QwQ-32B-Preview и заметно ниже дистиллированной модели на всех бенчмарках таблицы.
+    - Авторы делают вывод, что дистилляция сильной модели в маленькую даёт отличный результат, а маленьким моделям с их большим RL «нужны огромные вычисления, и они могут даже не догнать дистилляцию». Они добавляют, что для продвижения дальше всё равно могут понадобиться более сильные базовые модели и RL большего масштаба.
+
+    Трассы длинные, поэтому обучению нужен длинный контекст (ученики R1 обучались с максимальной длиной 32 768 токенов), а сервинг ученика тоже платит за длинные ответы.
+
+    **Draft-модели для speculative decoding.** В [speculative decoding](../decoding/#spec) маленькая draft-модель предлагает токены, а большая целевая модель (target) их проверяет. Выход в точности следует распределению целевой модели; от draft зависит только скорость. Доля принятия на токен равна $1 - \mathrm{TV}(p, q)$: единица минус расстояние полной вариации (total variation) между распределением целевой модели $p$ и draft $q$. Значит, draft, который лучше совпадает с целевой моделью, принимается чаще, и дистилляция — прямой способ добиться этого совпадения.
+
+    **DistillSpec** (Zhou et al., ICLR 2024) дистиллирует draft из целевой модели с двумя ключевыми решениями: **on-policy данные**, сгенерированные самим draft, и дивергенция, подобранная под задачу и способ декодирования. Статья сообщает ускорение на 10–45% относительно обычного speculative decoding с недистиллированным draft. Draft-модель к тому же должна иметь тот же токенизатор, что и целевая.
+
+# ---------- Senior: evaluation ----------
+h.eval: { en: "Evaluating a student", ru: "Как оценивать ученика" }
+eval.teaser: { en: "agreement with the teacher vs task metrics, slices where the student is much worse, regression gates", ru: "согласие с учителем против метрик задачи, срезы, где ученик сильно хуже, гейты на регрессии" }
+eval.body:
+  en: |
+    Why it matters: a student that matches the teacher on average can still fail badly on the inputs your users care about.
+
+    - **Agreement with the teacher** (same label, same extracted fields, low KL on held-out data) is cheap and needs no labels. It is a good training signal, but it rewards copying the teacher's mistakes. Report it, do not ship on it.
+    - **Task metrics on real, labelled data** decide. Use the same eval set for teacher and student, so you see the gap in numbers ("the student keeps 96% of the teacher's F1"). See [task-specific evals](../llm-evaluation/#task).
+    - **Slices.** Break the result down by input type, length, language, customer and rare categories. Distillation loses most on the tail, which an average hides. Look for slices where the student is much worse than the teacher, not just slightly worse overall.
+    - **Format and safety.** Check output-format compliance, refusals and safety prompts; they do not always transfer.
+    - **Calibration**, if you use the student's probabilities for thresholds or routing.
+    - **Speed and cost** measured on your serving stack, at your real batch sizes.
+    - **Gates:** set the minimum task score, the worst allowed slice and the latency target before training, and block the release if any fails.
+  ru: |
+    Почему это важно: ученик, который в среднем совпадает с учителем, всё равно может сильно ошибаться на тех входах, которые важны вашим пользователям.
+
+    - **Согласие с учителем** (та же метка, те же извлечённые поля, маленькая KL на отложенных данных) дешёвое и не требует разметки. Это хороший сигнал при обучении, но он поощряет копирование ошибок учителя. Показывайте его, но не выкатывайте по нему.
+    - **Решают метрики задачи на реальных размеченных данных.** Используйте один и тот же набор для учителя и ученика, чтобы видеть разрыв в числах («ученик сохраняет 96% F1 учителя»). См. [оценку под свою задачу](../llm-evaluation/#task).
+    - **Срезы.** Разбейте результат по типу входа, длине, языку, клиенту и редким категориям. Дистилляция больше всего теряет на хвосте, который среднее прячет. Ищите срезы, где ученик сильно хуже учителя, а не просто немного хуже в целом.
+    - **Формат и безопасность.** Проверяйте соблюдение формата ответа, отказы и промпты на безопасность; они переносятся не всегда.
+    - **Калибровка**, если вы используете вероятности ученика для порогов или маршрутизации.
+    - **Скорость и цена**, измеренные на вашем стеке сервинга при ваших реальных размерах batch.
+    - **Гейты:** до обучения задайте минимальный балл задачи, худший допустимый срез и целевую задержку, и блокируйте релиз, если что-то не прошло.
+
+# ---------- Lead: cost model ----------
+h.cost: { en: "The decision and the cost model: API vs a distilled model", ru: "Решение и модель затрат: API против дистиллированной модели" }
+cost.teaser: { en: "a worked break-even with every number labelled as an assumption, and why the comparison must include a small hosted model", ru: "разбор точки окупаемости, где каждое число помечено как допущение, и почему сравнивать нужно и с маленькой моделью по API" }
+cost.body:
+  en: |
+    Why it matters: a Lead must show, with numbers, when owning a model is cheaper than renting one, and say which assumption the answer depends on.
+
+    **The setup. Every number here is an assumption; replace it with yours.**
+
+    - Traffic: **200,000 queries per day**, each 1,500 input and 300 output tokens.
+    - Large model via API: **\$3 per 1M input tokens, \$15 per 1M output tokens**.
+    - Student: an 8B model on rented GPUs at **\$2.50 per GPU-hour**. One GPU sustains **10 queries per second** at this length (about 3,000 output tokens per second with batching; measure it on your stack). Peak traffic is 3× the average.
+    - Data generation: 100,000 prompts × 4 samples each through the same API, 1,000 input + 600 output tokens per sample, then rejection sampling.
+    - Engineering: 2 engineers × 2 months at **\$20,000 per engineer-month**, plus 0.25 of an engineer to maintain it afterwards.
+
+    **API cost.** Per query: $1{,}500 \times \$3/10^6 + 300 \times \$15/10^6 = \$0.0045 + \$0.0045 = \$0.009$. Per day: $200{,}000 \times \$0.009 = \$1{,}800$. Per month (30 days): **\$54,000**.
+
+    **Self-hosted cost.**
+
+    1. Capacity: the average is $200{,}000 / 86{,}400 \approx 2.3$ queries per second, the peak about 7. One GPU (10 per second) is enough; run **2 for redundancy**.
+    2. GPUs: $2 \times 24 \times 30 \times \$2.50 = \$3{,}600$ per month.
+    3. Maintenance: $0.25 \times \$20{,}000 = \$5{,}000$ per month. Running total: **\$8,600 per month**.
+
+    **One-off costs.**
+
+    1. Data: $400{,}000$ samples × $(1{,}000 \times \$3 + 600 \times \$15)/10^6 = 400{,}000 \times \$0.012 = \$4{,}800$.
+    2. Training: say 100,000 kept examples × 1,600 tokens × 3 epochs = $4.8 \times 10^8$ tokens. FLOPs ≈ $6 \times 8 \times 10^9 \times 4.8 \times 10^8 = 2.3 \times 10^{19}$. At an assumed 400 TFLOP/s effective that is $5.8 \times 10^4$ s ≈ 16 GPU-hours ≈ \$40. Even 10 experiments cost about \$400. Training is the cheap part.
+    3. Engineering: $2 \times 2 \times \$20{,}000 = \$80{,}000$. Evaluation and labelling: say \$5,000.
+    4. Total one-off ≈ **\$90,000**.
+
+    **Break-even.** Savings are $\$54{,}000 - \$8{,}600 = \$45{,}400$ per month, so the one-off pays back in about $\$90{,}000 / \$45{,}400 \approx 2$ months.
+
+    **Break-even volume** over a 12-month horizon. Monthly self-host cost with the one-off spread over 12 months: $\$8{,}600 + \$90{,}000/12 = \$16{,}100$. The API costs $\$0.009 \times 30 = \$0.27$ per month for each daily query. Break-even: $\$16{,}100 / \$0.27 \approx$ **60,000 queries per day**. Below that, keep the API.
+
+    **What changes the answer:**
+
+    - **Compare with a small hosted model too.** At an assumed \$0.15 / \$0.60 per 1M tokens, a query costs $1{,}500 \times 0.15 + 300 \times 0.60 = 405$ millionths of a dollar ≈ \$0.0004. 200k queries per day is then about \$2,400 per month, less than the 2 GPUs alone. Distil only if that small API model is not good enough.
+    - **Engineering time dominates** the one-off cost, not GPUs. Teams usually underestimate it.
+    - **Utilisation.** Two GPUs at 2.3 queries per second average are mostly idle. Larger traffic, or sharing the GPUs with other models, improves the economics; spiky traffic makes it worse. See [cost per token](../inference-optimization/#cost).
+    - **Quantization** of the student (FP8 or 4-bit weights) can cut the GPU count further.
+    - **Teacher price changes.** API prices fall over time, which moves the break-even up.
+  ru: |
+    Почему это важно: Lead должен показать в числах, когда своя модель дешевле аренды, и сказать, от какого допущения зависит ответ.
+
+    **Условия. Каждое число здесь — допущение; подставьте свои.**
+
+    - Трафик: **200 000 запросов в день**, в каждом 1 500 входных и 300 выходных токенов.
+    - Большая модель через API: **\$3 за 1M входных токенов, \$15 за 1M выходных**.
+    - Ученик: модель 8B на арендованных GPU по **\$2,50 за GPU-час**. Одна GPU держит **10 запросов в секунду** такой длины (около 3 000 выходных токенов в секунду с batching; измерьте на своём стеке). Пиковый трафик в 3 раза выше среднего.
+    - Генерация данных: 100 000 промптов × 4 сэмпла через тот же API, 1 000 входных + 600 выходных токенов на сэмпл, потом rejection sampling.
+    - Инженерная работа: 2 инженера × 2 месяца по **\$20 000 за инженеро-месяц**, плюс 0,25 инженера на поддержку после.
+
+    **Цена API.** На запрос: 1 500 × \$3/10⁶ + 300 × \$15/10⁶ = \$0,0045 + \$0,0045 = \$0,009. В день: 200 000 × \$0,009 = \$1 800. В месяц (30 дней): **\$54 000**.
+
+    **Цена своей модели.**
+
+    1. Мощность: в среднем 200 000 / 86 400 ≈ 2,3 запроса в секунду, пик — около 7. Одной GPU (10 в секунду) хватает; держим **2 для резерва**.
+    2. GPU: 2 × 24 × 30 × \$2,50 = \$3 600 в месяц.
+    3. Поддержка: 0,25 × \$20 000 = \$5 000 в месяц. Итого текущие: **\$8 600 в месяц**.
+
+    **Разовые затраты.**
+
+    1. Данные: 400 000 сэмплов × (1 000 × \$3 + 600 × \$15)/10⁶ = 400 000 × \$0,012 = \$4 800.
+    2. Обучение: скажем, 100 000 оставленных примеров × 1 600 токенов × 3 эпохи = 4,8 × 10⁸ токенов. FLOPs ≈ 6 × 8 × 10⁹ × 4,8 × 10⁸ = 2,3 × 10¹⁹. При допущении 400 TFLOP/s эффективной скорости это 5,8 × 10⁴ с ≈ 16 GPU-часов ≈ \$40. Даже 10 экспериментов стоят около \$400. Обучение — дешёвая часть.
+    3. Инженерная работа: 2 × 2 × \$20 000 = \$80 000. Оценка и разметка: скажем, \$5 000.
+    4. Итого разовых ≈ **\$90 000**.
+
+    **Окупаемость.** Экономия \$54 000 − \$8 600 = \$45 400 в месяц, так что разовые затраты окупаются примерно за \$90 000 / \$45 400 ≈ 2 месяца.
+
+    **Объём окупаемости** на горизонте 12 месяцев. Месячная цена своей модели с разовыми затратами, разнесёнными на 12 месяцев: \$8 600 + \$90 000/12 = \$16 100. API стоит \$0,009 × 30 = \$0,27 в месяц на каждый ежедневный запрос. Точка окупаемости: \$16 100 / \$0,27 ≈ **60 000 запросов в день**. Ниже — оставайтесь на API.
+
+    **Что меняет ответ:**
+
+    - **Сравнивайте и с маленькой моделью по API.** При допущении \$0,15 / \$0,60 за 1M токенов запрос стоит 1 500 × 0,15 + 300 × 0,60 = 405 миллионных доллара ≈ \$0,0004. Тогда 200 тысяч запросов в день — около \$2 400 в месяц, меньше, чем одни только 2 GPU. Дистиллируйте, только если эта маленькая модель по API недостаточно хороша.
+    - **Разовые затраты определяет инженерное время**, а не GPU. Команды обычно его недооценивают.
+    - **Загрузка.** Две GPU при среднем 2,3 запроса в секунду в основном простаивают. Больший трафик или общие GPU с другими моделями улучшают экономику; пиковый трафик ухудшает. См. [цену токена](../inference-optimization/#cost).
+    - **Квантизация** ученика (веса в FP8 или 4 битах) может ещё сократить число GPU.
+    - **Меняется цена учителя.** Цены API со временем падают, и точка окупаемости сдвигается вверх.
+
+# ---------- Lead: pipeline and risks ----------
+h.pipeline: { en: "The pipeline, refreshing it, and the risks", ru: "Конвейер, его обновление и риски" }
+pipeline.teaser: { en: "teacher → data → filtering → SFT → KD → gates → quantize → deploy; licences, leaking private prompts, silent drift, owning a model", ru: "учитель → данные → фильтрация → SFT → KD → гейты → квантизация → выкатка; лицензии, утечка приватных промптов, тихий дрейф, владение моделью" }
+pipeline.body:
+  en: |
+    Why it matters: a distilled model is not a one-off artefact. It is a pipeline that must be rerun when the teacher, the data or the task changes.
+
+    **The pipeline:**
+
+    1. **Choose the teacher** and check its licence and terms for training on outputs.
+    2. **Collect prompts** that look like production: logged traffic (with consent and PII removed), plus generated prompts for rare cases.
+    3. **Generate** several outputs per prompt with the teacher. Store the teacher's top-$k$ logits too, if you plan token-level KD and the vocabularies match.
+    4. **Filter and verify:** rejection sampling, verifiers, an LLM judge, dedup, a decontamination check against your eval sets.
+    5. **Train the student:** SFT on the kept outputs first; then, optionally, logit KD (same tokenizer) or on-policy KD (the student generates, the teacher scores).
+    6. **Evaluate against gates:** task metrics, the worst slice, format, safety, latency.
+    7. **Quantize** (FP8 or 4-bit) and re-run the gates on the quantized model.
+    8. **Deploy behind a router or a canary,** keep the teacher as a fallback for low-confidence inputs, and log disagreements.
+
+    **Refreshing.** When a better teacher appears, rerun steps 3–7 on the same prompt set and compare with the current student on the same gates. Keep prompts, filters and eval sets versioned so a refresh is a rerun, not a new project. Use the logged disagreements and fallbacks as new training prompts.
+
+    **Risks:**
+
+    - **Licence and ToS.** Using outputs of a model whose terms forbid it can force you to throw the student away. Record which teacher and which terms each dataset came from.
+    - **Leaking private data into the teacher API.** Generating data from real user prompts sends them to a third party. Check the provider's data-retention and training terms, remove personal data, or use an open-weight teacher you host yourself.
+    - **Silent quality drift on rare inputs.** The student looks fine on average and fails on the tail; production traffic also drifts away from the training prompts. Monitor per-slice metrics and the fallback rate, and sample outputs for review.
+    - **Owning a model vs an API dependency.** You gain control, price and privacy, and you take on serving, on-call, security patches and retraining. With an API you get improvements for free but can be hit by price changes, deprecations and silent model updates.
+  ru: |
+    Почему это важно: дистиллированная модель — не разовый артефакт. Это конвейер, который нужно перезапускать, когда меняется учитель, данные или задача.
+
+    **Конвейер:**
+
+    1. **Выберите учителя** и проверьте его лицензию и условия на обучение по его выходам.
+    2. **Соберите промпты**, похожие на продакшен: залогированный трафик (с согласием и без персональных данных) плюс сгенерированные промпты для редких случаев.
+    3. **Сгенерируйте** учителем несколько ответов на промпт. Сохраните и top-$k$ логиты учителя, если планируете дистилляцию на уровне токенов и словари совпадают.
+    4. **Отфильтруйте и проверьте:** rejection sampling, проверки, LLM-судья, дедупликация, проверка на пересечение с вашими наборами для оценки (decontamination).
+    5. **Обучите ученика:** сначала SFT на оставленных ответах; потом, по желанию, дистилляция логитов (тот же токенизатор) или on-policy дистилляция (ученик генерирует, учитель оценивает).
+    6. **Оцените по гейтам:** метрики задачи, худший срез, формат, безопасность, задержка.
+    7. **Квантизуйте** (FP8 или 4 бита) и прогоните гейты заново на квантизованной модели.
+    8. **Выкатите за роутером или канарейкой (canary),** держите учителя запасным вариантом для неуверенных входов и логируйте расхождения.
+
+    **Обновление.** Когда появляется учитель получше, перезапустите шаги 3–7 на том же наборе промптов и сравните с текущим учеником по тем же гейтам. Храните промпты, фильтры и наборы для оценки с версиями, чтобы обновление было перезапуском, а не новым проектом. Залогированные расхождения и обращения к запасной модели используйте как новые промпты для обучения.
+
+    **Риски:**
+
+    - **Лицензия и условия использования.** Если учиться на выходах модели, условия которой это запрещают, ученика, возможно, придётся выбросить. Записывайте, от какого учителя и по каким условиям получен каждый датасет.
+    - **Утечка приватных данных в API учителя.** Генерация данных по реальным промптам пользователей отправляет их третьей стороне. Проверьте условия провайдера о хранении и обучении на данных, удалите персональные данные или используйте открытого учителя на своих серверах.
+    - **Тихий дрейф качества на редких входах.** В среднем ученик выглядит хорошо, а на хвосте ошибается; трафик в продакшене к тому же уходит от обучающих промптов. Следите за метриками по срезам и долей обращений к запасной модели, и выборочно читайте ответы.
+    - **Своя модель против зависимости от API.** Вы получаете контроль, цену и приватность, но берёте на себя сервинг, дежурства, патчи безопасности и переобучение. С API улучшения приходят бесплатно, но вас могут задеть изменения цен, снятие моделей с поддержки и тихие обновления модели.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Distillation is just fine-tuning on the teacher's outputs." That is only sequence-level KD. Logit distillation matches the teacher's whole distribution per token, and feature distillation matches hidden states; they carry more signal per example.
+    - "The temperature only goes on the teacher." The same $T$ goes on both softmaxes in the soft term, the student uses $T = 1$ at test time, and the soft term is multiplied by $T^2$. Forget the $T^2$ and raising $T$ silently shrinks the soft gradients by about $1/T^2$.
+    - "Any teacher and student work with token-level KD." The vocabularies must match column by column. With different tokenizers use sequence-level KD or a cross-tokenizer method.
+    - "A bigger teacher is always better." A large capacity gap can hurt (Mirzadeh et al.; Cho & Hariharan); Gemma 3 found the smaller teacher better for short training and the larger one for long training. Try sizes.
+    - "50% unstructured sparsity makes it 2× faster on a GPU." Tensor cores still do dense maths on random zeros. You need structured pruning or 2:4 sparsity (measured 1.5–1.8× per layer in SparseGPT, not 2×); unstructured sparsity pays off mainly on CPUs with special engines.
+    - "The student can't beat the teacher." It can: DeiT's student beat its CNN teacher (83.4% vs 82.9%), and a student trained on filtered, verified teacher outputs can beat the teacher's average on a narrow task.
+    - "Using API outputs for training is always allowed." Many terms forbid using outputs to build competing models (OpenAI's Terms of Use do). Check the licence and terms first.
+  ru: |
+    - «Дистилляция — это просто fine-tuning на ответах учителя». Это только дистилляция на уровне последовательностей. Дистилляция логитов повторяет всё распределение учителя на каждом токене, а дистилляция признаков — скрытые состояния; в них больше сигнала на пример.
+    - «Температура ставится только на учителя». Одна и та же $T$ стоит в обоих softmax в мягком слагаемом, на тесте ученик работает при $T = 1$, а мягкое слагаемое умножается на $T^2$. Забудьте $T^2$ — и рост $T$ тихо уменьшит мягкие градиенты примерно в $T^2$ раз.
+    - «С дистилляцией на уровне токенов работает любая пара учитель — ученик». Словари должны совпадать столбец в столбец. При разных токенизаторах используйте дистилляцию на уровне последовательностей или метод для разных токенизаторов.
+    - «Учитель побольше всегда лучше». Большой разрыв в ёмкости может вредить (Mirzadeh et al.; Cho & Hariharan); Gemma 3 нашла, что при коротком обучении лучше учитель поменьше, а при долгом — побольше. Пробуйте разные размеры.
+    - «50% неструктурной разреженности дают ускорение в 2 раза на GPU». Тензорные ядра всё равно считают плотно по случайным нулям. Нужен структурный прунинг или разреженность 2:4 (в SparseGPT намерено 1,5–1,8× на слой, а не 2×); неструктурная разреженность окупается в основном на CPU со специальными движками.
+    - «Ученик не может обойти учителя». Может: ученик DeiT обошёл своего CNN-учителя (83,4% против 82,9%), а ученик, обученный на отфильтрованных проверенных ответах учителя, может обойти средний уровень учителя на узкой задаче.
+    - «Использовать ответы API для обучения можно всегда». Многие условия запрещают использовать ответы для создания конкурирующих моделей (Terms of Use OpenAI — запрещают). Сначала проверьте лицензию и условия.
