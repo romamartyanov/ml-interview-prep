@@ -92,6 +92,8 @@ export const VIZ = [
   "VlmPrefillCalc",
   "TemporalLab",
   "LongVideoPlanner",
+  "CollapseLab",
+  "DinoHeadLab",
 ] as const;
 
 export type Block =
