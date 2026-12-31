@@ -140,7 +140,7 @@ This is the area with the least coverage and the one Senior and Lead interviews 
 | Profiling and speed-ups | PyTorch profiler, data-loader bottlenecks, torch.compile, CUDA graphs, kernel fusion | Senior | New idea |
 | Data pipelines and labelling | Data versioning, labelling workflows and QA, weak supervision, synthetic data, dataset cards | Senior | New idea |
 | Training infrastructure | Experiment tracking, checkpointing and resuming, reproducibility, hyperparameter search | Senior | New idea |
-| Model serving patterns | Batch vs online, latency budgets, autoscaling, model registry, canary and shadow deploys | Senior | Taken (Linux, `model-serving`, 2026-12-31) |
+| Model serving patterns | Batch vs online, latency budgets, autoscaling, model registry, canary and shadow deploys | Senior | Published (`model-serving`, 2026-12-31) |
 | Monitoring and drift | Data and concept drift, feedback loops, alerts, when to retrain | Senior | New idea |
 | A/B testing | Experiment design, sample size, guardrail metrics, novelty effects, offline-online gaps | Senior | New idea |
 | Cost estimation | GPU-hours, cost per token or per image, VRAM sizing, build vs buy vs API | Lead | Part of a page |
