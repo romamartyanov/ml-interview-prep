@@ -58,7 +58,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Decoding | Greedy, beam, temperature, top-k/top-p, speculative decoding | Mid | Published |
 | LoRA | Low-rank adapters, QLoRA, rank choice | Mid | Published |
 | Prompting and structured output | In-context learning, few-shot, JSON/grammar-constrained output, prompt versioning | Mid | New idea |
-| Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Taken (Mac, `vector-search`, writing since 2026-12-30) |
+| Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Published |
 | RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Taken (Mac, 2026-12-31) |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
 | Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Part of a page |
