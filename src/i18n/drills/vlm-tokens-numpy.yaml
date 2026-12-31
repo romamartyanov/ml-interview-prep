@@ -1,0 +1,59 @@
+# Text of the vlm-tokens-numpy drill. Code and tests: src/content/drills/vlm-tokens-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "VLM image tokens in numpy: counts, 2 × 2 merge, placeholders and M-RoPE", ru: "Токены картинки в VLM на numpy: подсчёт, слияние 2 × 2, заглушки и M-RoPE" }
+body:
+  en: |
+    Write the bookkeeping around image tokens in a vision-language model with **numpy only**. Interviewers ask for exactly these pieces: how many tokens an image becomes, how neighbouring patches are merged, how image features replace the placeholder in the prompt, and how Qwen2-VL numbers the positions. Most real bugs live here, not in the attention code.
+
+    Patch features are `(N, D)` arrays in **raster order** (row by row, left to right). Images are described by their height and width in pixels.
+
+    Write six functions:
+
+    1. `smart_resize(h, w, factor=28, min_pixels=56*56, max_pixels=28*28*1280)`: Qwen2-VL's resize rule. Round each side to the **nearest** multiple of `factor` (Python's `round`). If the area is above `max_pixels`, compute `beta = sqrt(h·w / max_pixels)` and set each side to `max(factor, floor(side / beta / factor) · factor)`. If it is below `min_pixels`, use `beta = sqrt(min_pixels / (h·w))` and `ceil(side · beta / factor) · factor`. Return `(new_h, new_w)`.
+    2. `count_tokens(h, w, strategy, size=336, p=14, grid=(2, 2), global_view=True, min_pixels, max_pixels)`: the LLM tokens for one image, without special markers.
+       - `"resize"`: the image becomes `size × size`, so `(size // p)²` tokens (576 for LLaVA-1.5).
+       - `"anyres"`: `grid = (rows, cols)` tiles of `size × size`, plus one global view when `global_view` is true and there is more than one tile; each pass gives `(size // p)²` tokens.
+       - `"dynamic"`: `smart_resize` with `factor = 2·p`, then `(H/p)·(W/p)` patches merged 2 × 2, so divide by 4.
+       - Any other strategy: `ValueError`.
+    3. `merge_2x2(feats, gh, gw)`: `(gh·gw, D)` → `(gh/2 · gw/2, 4·D)`. Each output row concatenates one 2 × 2 block as `[top-left, top-right, bottom-left, bottom-right]`; output rows are in raster order over the blocks. Raise `ValueError` if `gh` or `gw` is odd or the row count is wrong. Hint: `reshape` to `(gh/2, 2, gw/2, 2, D)`, then a `transpose`.
+    4. `build_sequence(text_ids, embed_table, images, image_id)`: `text_ids` holds **one** `image_id` placeholder per image. Look up text embeddings in `embed_table` `(V, D)` and replace each placeholder by all rows of its image `(n_i, D)`, in order. Return `(emb, is_image)`: `emb` is `(L, D)` with `L = len(text_ids) − len(images) + Σ n_i`, and `is_image` is a bool array of length `L`. Raise `ValueError` when the number of placeholders differs from the number of images, or an image has the wrong width.
+    5. `mrope_positions(n_before, gh, gw, n_after)`: M-RoPE position ids, shape `(3, L)`, rows = (time, height, width). Text tokens get the same id in all three rows, counting from 0. The image (a `gh × gw` grid of merged tokens, raster order) starts at `s = n_before`: time `s`, height `s + row`, width `s + col`. The text after it starts at the largest id used so far plus one.
+    6. `kv_bytes(layers, kv_heads, head_dim, n_tokens, bytes_per_el=2)`: the KV-cache size in bytes.
+
+    Numbers to check yourself against: a 1,754 × 1,240 A4 scan becomes 1,176 × 840 and 1,260 tokens with the default `max_pixels`; 5 text tokens, a 2 × 3 image and 2 more text tokens give time ids `0 1 2 3 4 5 5 5 5 5 5 8 9`.
+
+    **Stretch (Senior):** extend `count_tokens` with an `"internvl"` strategy: 448-px tiles, pick the `(cols, rows)` grid with at most 12 tiles whose aspect ratio is closest to the image, add a thumbnail when there is more than one tile, 256 tokens per tile. A 1,344 × 1,344 photo should give 3 × 3 + 1 = 2,560 tokens.
+  ru: |
+    Напишите учёт токенов картинки в vision-language модели **только на numpy**. Интервьюеры спрашивают именно эти куски: во сколько токенов превращается картинка, как сливаются соседние патчи, как признаки картинки заменяют заглушку в промпте и как Qwen2-VL нумерует позиции. Большая часть реальных багов живёт здесь, а не в коде attention.
+
+    Признаки патчей — массивы `(N, D)` в **raster order** (по строкам, слева направо). Картинки описываются высотой и шириной в пикселях.
+
+    Напишите шесть функций:
+
+    1. `smart_resize(h, w, factor=28, min_pixels=56*56, max_pixels=28*28*1280)`: правило resize из Qwen2-VL. Округлите каждую сторону до **ближайшего** кратного `factor` (питоновский `round`). Если площадь больше `max_pixels`, посчитайте `beta = sqrt(h·w / max_pixels)` и возьмите каждую сторону как `max(factor, floor(side / beta / factor) · factor)`. Если меньше `min_pixels`, возьмите `beta = sqrt(min_pixels / (h·w))` и `ceil(side · beta / factor) · factor`. Верните `(new_h, new_w)`.
+    2. `count_tokens(h, w, strategy, size=336, p=14, grid=(2, 2), global_view=True, min_pixels, max_pixels)`: токены LLM для одной картинки, без специальных маркеров.
+       - `"resize"`: картинка становится `size × size`, значит `(size // p)²` токенов (576 у LLaVA-1.5).
+       - `"anyres"`: `grid = (rows, cols)` тайлов `size × size` плюс один общий вид, если `global_view` истинно и тайлов больше одного; каждый проход даёт `(size // p)²` токенов.
+       - `"dynamic"`: `smart_resize` с `factor = 2·p`, затем `(H/p)·(W/p)` патчей сливаются 2 × 2, то есть делим на 4.
+       - Любой другой способ: `ValueError`.
+    3. `merge_2x2(feats, gh, gw)`: `(gh·gw, D)` → `(gh/2 · gw/2, 4·D)`. Каждая строка выхода — конкатенация одного блока 2 × 2 в порядке `[верх-лево, верх-право, низ-лево, низ-право]`; строки выхода идут в raster order по блокам. Бросайте `ValueError`, если `gh` или `gw` нечётные или число строк неверное. Подсказка: `reshape` в `(gh/2, 2, gw/2, 2, D)`, затем `transpose`.
+    4. `build_sequence(text_ids, embed_table, images, image_id)`: в `text_ids` **одна** заглушка `image_id` на картинку. Возьмите текстовые эмбеддинги из `embed_table` `(V, D)` и замените каждую заглушку всеми строками её картинки `(n_i, D)`, по порядку. Верните `(emb, is_image)`: `emb` формы `(L, D)`, где `L = len(text_ids) − len(images) + Σ n_i`, а `is_image` — bool-массив длины `L`. Бросайте `ValueError`, если число заглушек не равно числу картинок или у картинки неверная ширина.
+    5. `mrope_positions(n_before, gh, gw, n_after)`: id позиций M-RoPE, форма `(3, L)`, строки = (время, высота, ширина). Текстовые токены получают одинаковый id во всех трёх строках, считая от 0. Картинка (сетка `gh × gw` слитых токенов, raster order) начинается с `s = n_before`: время `s`, высота `s + row`, ширина `s + col`. Текст после неё начинается с наибольшего уже использованного id плюс один.
+    6. `kv_bytes(layers, kv_heads, head_dim, n_tokens, bytes_per_el=2)`: размер KV cache в байтах.
+
+    Числа для самопроверки: скан A4 1 754 × 1 240 при `max_pixels` по умолчанию становится 1 176 × 840 и 1 260 токенами; 5 текстовых токенов, картинка 2 × 3 и ещё 2 текстовых токена дают id времени `0 1 2 3 4 5 5 5 5 5 5 8 9`.
+
+    **Со звёздочкой (Senior):** добавьте в `count_tokens` способ `"internvl"`: тайлы 448 px, выбрать сетку `(cols, rows)` не больше чем из 12 тайлов с соотношением сторон, ближайшим к картинке, добавить миниатюру, если тайлов больше одного, по 256 токенов на тайл. Фото 1 344 × 1 344 должно дать 3 × 3 + 1 = 2 560 токенов.
+
+test.test_smart_resize_round: { en: "smart_resize rounds each side to the nearest multiple of 28 (A4 1754 × 1240 → 1764 × 1232)", ru: "smart_resize округляет каждую сторону до ближайшего кратного 28 (A4 1754 × 1240 → 1764 × 1232)" }
+test.test_smart_resize_limits: { en: "above max_pixels both sides shrink and round down; below min_pixels they grow and round up", ru: "выше max_pixels обе стороны уменьшаются с округлением вниз; ниже min_pixels растут с округлением вверх" }
+test.test_count_tokens_fixed: { en: "count_tokens: resize to 336 → 576 whatever the image; AnyRes 2 × 2 + global view → 2,880", ru: "count_tokens: resize до 336 → 576 для любой картинки; AnyRes 2 × 2 + общий вид → 2 880" }
+test.test_count_tokens_dynamic: { en: "count_tokens dynamic: 224² → 64, 1344² → 2,304 (large max) or 1,225 (default), A4 → 1,260", ru: "count_tokens dynamic: 224² → 64, 1344² → 2 304 (большой max) или 1 225 (по умолчанию), A4 → 1 260" }
+test.test_merge_order: { en: "merge_2x2 concatenates [top-left, top-right, bottom-left, bottom-right] and keeps raster order", ru: "merge_2x2 склеивает [верх-лево, верх-право, низ-лево, низ-право] и сохраняет raster order" }
+test.test_merge_reference: { en: "merge_2x2 matches a loop reference on random features (6 × 4 grid, D = 5)", ru: "merge_2x2 совпадает с эталоном на циклах на случайных признаках (сетка 6 × 4, D = 5)" }
+test.test_merge_errors: { en: "merge_2x2 raises ValueError for an odd grid or a wrong number of rows", ru: "merge_2x2 бросает ValueError для нечётной сетки или неверного числа строк" }
+test.test_build_sequence: { en: "build_sequence puts each image's rows where its placeholder was; the mask marks them", ru: "build_sequence ставит строки каждой картинки на место её заглушки; маска их отмечает" }
+test.test_build_sequence_errors: { en: "build_sequence raises ValueError when placeholders and images do not match", ru: "build_sequence бросает ValueError, когда заглушки и картинки не совпадают" }
+test.test_mrope_positions: { en: "mrope_positions: 5 text + a 2 × 3 image + 2 text gives the ids from the page", ru: "mrope_positions: 5 текстовых + картинка 2 × 3 + 2 текстовых дают id со страницы" }
+test.test_kv_bytes: { en: "kv_bytes: LLaVA-1.5-7B, one image → 288 MiB; Qwen2-VL-7B, 2,304 tokens → 126 MiB", ru: "kv_bytes: LLaVA-1.5-7B, одна картинка → 288 MiB; Qwen2-VL-7B, 2 304 токена → 126 MiB" }
