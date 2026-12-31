@@ -1,0 +1,918 @@
+# Text of the "Video generation" page. Page structure: src/content/concepts/gen/video-generation.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Paper numbers come from the papers, official pages, configs and code listed in the writer's report.
+# GPU throughput and prices are assumptions and are labelled so. The basics (3D VAE, spacetime patches, token count,
+# full vs factorised attention, I2V, FLOPs formula) live on the DiT and flow matching page and are only linked here.
+
+title: { en: "Video generation", ru: "Генерация видео" }
+summary:
+  en: "How text-to-video models work beyond the basics: causal 3D VAEs and what temporal compression costs, why frames flicker and how joint denoising fixes it (Video LDM, Imagen Video), long videos with Diffusion Forcing, CausVid, Self Forcing and a KV cache, control (image-to-video, first and last frame, camera with Plücker rays, trajectories, editing), audio, data pipelines and progressive training, evaluation (FVD's content bias, VBench, human evaluation), a worked cost for a 5-second 720p clip, inference speed-ups (sparse attention, caching, sequence parallelism, VAE tiling), training-cost planning, safety and provenance."
+  ru: "Как устроены text-to-video модели глубже основ: причинные 3D VAE и чем платят за сжатие по времени, почему кадры мерцают и как это лечит совместное расшумление (Video LDM, Imagen Video), длинные видео через Diffusion Forcing, CausVid, Self Forcing и KV cache, управление (image-to-video, первый и последний кадр, камера через лучи Плюккера, траектории, редактирование), звук, пайплайны данных и поэтапное обучение, оценка (смещение FVD к содержанию, VBench, оценка людьми), расчёт стоимости клипа 5 секунд в 720p, ускорение инференса (разреженный attention, кэширование, sequence parallelism, тайлинг VAE), планирование стоимости обучения, безопасность и происхождение контента."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. It builds on [DiT and flow matching](../dit-flow-matching/#video), which already covers the basics of video models. Here is the one-paragraph version of that section; the rest of this page goes deeper.*
+
+    **The basics in one paragraph.** A video model is an image diffusion transformer (DiT) with a time axis. A 3D VAE compresses the video, usually 4× in time and 8 × 8 in space, so $1 + 4k$ frames become $1 + k$ latent frames. The latent is cut into spacetime patches (usually 1 × 2 × 2), which become tokens. Five seconds of 720p is about 75,000–120,000 tokens, and current open models (HunyuanVideo, Wan, CogVideoX) run full 3D attention over all of them. Training uses flow matching, and the text enters through cross-attention or joint attention.
+
+    **What is hard about video, and what this page is about:**
+
+    1. **Consistency over time.** Each frame can look fine while the video flickers, faces change and objects vanish. The fix is to make all frames *together*, so the model sees every frame while it denoises.
+    2. **Length.** Attention compares every token with every other one, so twice as long costs more than twice as much. For videos longer than the training clips (usually 5–16 seconds), models generate in chunks, each chunk conditioned on the previous ones through a KV cache, like an LLM writing text. Then errors pile up (drift).
+    3. **Control.** Users want to give a start image, an end image, a camera path or a motion, not just a prompt.
+    4. **Cost.** One 5-second 720p clip from a 14B model with 50 steps and guidance is about 680 PFLOP: about half an hour on one GPU at an assumed 400 TFLOP/s. Speeding this up is a large part of the field.
+    5. **Evaluation.** Per-frame metrics miss flicker, and the standard video metric (FVD) mostly rewards per-frame quality.
+
+    An everyday example. An image model is a painter who paints one picture. A video model is an animator who must paint 120 pictures that match: the same face, the same light, a motion that makes sense. Painting each one separately, however well, gives a flip-book that jitters.
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Она опирается на страницу [DiT и flow matching](../dit-flow-matching/#video), где уже есть основы видеомоделей. Ниже — их краткое изложение в одном абзаце; остальная страница идёт глубже.*
+
+    **Основы в одном абзаце.** Видеомодель — это диффузионный трансформер для картинок (DiT) с осью времени. 3D VAE сжимает видео, обычно в 4× по времени и в 8 × 8 по пространству, так что $1 + 4k$ кадров превращаются в $1 + k$ латентных кадров. Латент режется на пространственно-временные патчи (обычно 1 × 2 × 2), они и становятся токенами. Пять секунд в 720p — это примерно 75 000–120 000 токенов, и современные открытые модели (HunyuanVideo, Wan, CogVideoX) гоняют по всем ним полный 3D attention. Обучают через flow matching, текст подаётся через cross-attention или joint attention.
+
+    **Что в видео трудно и о чём эта страница:**
+
+    1. **Согласованность во времени.** Каждый кадр может выглядеть хорошо, а видео мерцает, лица меняются, предметы исчезают. Лечится тем, что все кадры делаются *вместе*: модель видит все кадры, пока расшумляет.
+    2. **Длина.** Attention сравнивает каждый токен с каждым, поэтому видео вдвое длиннее стоит больше чем вдвое дороже. Для видео длиннее обучающих клипов (обычно 5–16 секунд) модели генерируют по чанкам: каждый чанк опирается на предыдущие через KV cache, как LLM, которая пишет текст. Тогда копятся ошибки (дрейф).
+    3. **Управление.** Пользователи хотят дать стартовую картинку, конечную картинку, путь камеры или движение, а не только промпт.
+    4. **Стоимость.** Один клип 5 секунд в 720p от модели на 14B с 50 шагами и guidance — это около 680 PFLOP: примерно полчаса на одной GPU при допущении 400 TFLOP/s. Ускорение — большая часть всей области.
+    5. **Оценка.** Метрики по кадрам не видят мерцания, а стандартная метрика для видео (FVD) в основном награждает качество отдельных кадров.
+
+    Пример из жизни. Модель картинок — художник, который пишет одну картину. Видеомодель — аниматор, который должен нарисовать 120 картинок, подходящих друг к другу: то же лицо, тот же свет, осмысленное движение. Если рисовать каждую отдельно, пусть даже отлично, получится дрожащий флипбук.
+
+# ---------- see ----------
+h.see: { en: "See it: why frames made one by one flicker", ru: "Посмотреть вживую: почему кадры по отдельности мерцают" }
+see.body:
+  en: |
+    A toy video: a disk moves one pixel to the right per frame. Four "models" draw it. Two of them make the same per-frame errors; the only difference is whether neighbouring frames get *similar* errors (as when all frames are denoised together) or unrelated ones (as when an image model runs once per frame). The **x–t slice** shows one row of pixels stacked over time: smooth motion is a clean diagonal band.
+  ru: |
+    Игрушечное видео: диск сдвигается на один пиксель вправо за кадр. Его рисуют четыре «модели». Две из них делают одни и те же ошибки в кадрах; разница только в том, получают ли соседние кадры *похожие* ошибки (как при совместном расшумлении всех кадров) или не связанные (как когда модель картинок запускается на каждый кадр). **Срез x–t** — это одна строка пикселей, сложенная во времени: плавное движение выглядит ровной диагональной полосой.
+see.after:
+  en: |
+    What to take from it:
+
+    - **A per-frame score cannot see order.** The independent and coupled videos use the same errors in a different order, so their per-frame scores are equal, while one jitters and the other does not.
+    - **A temporal metric needs the motion.** Warp error moves frame $t$ by the true motion and compares it with frame $t + 1$. Real metrics estimate that motion with optical flow; the toy knows it.
+    - **A frozen video games simple temporal metrics.** It has zero flicker and perfect frames. You need a motion check next to every smoothness check.
+  ru: |
+    Что отсюда вынести:
+
+    - **Оценка по кадрам не видит порядка.** Независимое и связанное видео используют одни и те же ошибки в разном порядке, поэтому оценки по кадрам у них равны, хотя одно дрожит, а другое нет.
+    - **Метрике по времени нужно движение.** Ошибка варпа сдвигает кадр $t$ на настоящее движение и сравнивает с кадром $t + 1$. Настоящие метрики оценивают это движение через optical flow; игрушка его знает.
+    - **Застывшее видео обманывает простые метрики по времени.** У него нулевое мерцание и идеальные кадры. Рядом с каждой проверкой плавности нужна проверка движения.
+
+# ---------- latents ----------
+h.latents: { en: "Video latents: the causal 3D VAE", ru: "Латенты видео: причинный 3D VAE" }
+latents.body:
+  en: |
+    The VAE decides how many tokens the transformer must handle and how much detail survives. For video it also decides whether the output flickers.
+
+    **Why "causal" in time.** In a causal 3D VAE every temporal convolution only looks at the current and earlier frames. The first frame is encoded alone, then every 4 frames become one latent frame: $T = 1 + (F - 1)/4$. Two things follow:
+
+    - **An image is a one-frame video.** The same VAE and the same transformer train on images and videos together.
+    - **Any length, in chunks.** Wan's VAE encodes a video in chunks of $1, 4, 4, \dots$ frames and caches the last frames of each chunk for the next one (2 cached frames for a kernel of size 3). Memory stays bounded however long the video is, and the cache carries features across chunk borders, so chunks join without seams.
+
+    Not every VAE is causal. Movie Gen's temporal autoencoder compresses 8× in time and space without the causal trick; a clip of $T'$ frames gives $\lceil T'/8 \rceil$ latent frames.
+
+    **Temporal compression against quality.** More compression in time means fewer tokens, so generation is cheaper. But the decoder must then rebuild several frames from one latent frame. Fast motion and fine texture are the first to suffer, and decoder errors that differ from frame to frame look like flicker. Most open models stop at 4× in time. LTX-Video goes to 8 × 32 × 32 and only 6,144 tokens for 121 frames, and lets its decoder do the last denoising step to recover detail (see [the levers section](../dit-flow-matching/#levers)).
+
+    Video LDM (Blattmann et al., 2023) shows the decoder side of the same problem. Their image autoencoder, used frame by frame, made flickering videos. They fine-tuned **only the decoder** on video, with temporal layers and a patch-wise 3D-convolution discriminator that judges short clips, not single frames. The encoder stayed the same, so the latent space did not change and the diffusion model did not need retraining.
+
+    **Decoder cost and tiling.** The decoder runs at full pixel resolution over every frame, so for long or high-resolution videos it can run out of memory. The fix is tiling:
+
+    - **Movie Gen** splits a video in time into tiles of 32 raw frames (4 latent frames). The encoder uses no overlap. The decoder uses an overlap of 16 frames (2 latent frames) and blends the overlap linearly, so tile borders do not show as a jump.
+    - **HunyuanVideo** tiles in space and time with overlap and linear blending, and fine-tunes the VAE with tiling randomly turned on and off, so the model learns to look the same either way.
+
+    With a few-step model the transformer may need only 4 calls, so decode becomes a visible share of the latency. Measure it separately.
+  ru: |
+    VAE решает, сколько токенов должен обработать трансформер и сколько деталей сохранится. Для видео он ещё и решает, будет ли результат мерцать.
+
+    **Почему «причинный» по времени.** В причинном (causal) 3D VAE каждая свёртка по времени смотрит только на текущий и прошлые кадры. Первый кадр кодируется отдельно, дальше каждые 4 кадра становятся одним латентным кадром: $T = 1 + (F - 1)/4$. Из этого следуют две вещи:
+
+    - **Картинка — это видео из одного кадра.** Один и тот же VAE и один и тот же трансформер учатся на картинках и видео вместе.
+    - **Любая длина, по кускам.** VAE в Wan кодирует видео кусками по $1, 4, 4, \dots$ кадров и кэширует последние кадры каждого куска для следующего (2 кадра для ядра размера 3). Память не растёт с длиной видео, а кэш переносит признаки через границы кусков, так что куски стыкуются без швов.
+
+    Не каждый VAE причинный. Временной автоэнкодер Movie Gen сжимает в 8× по времени и по пространству без этого трюка; клип из $T'$ кадров даёт $\lceil T'/8 \rceil$ латентных кадров.
+
+    **Сжатие по времени против качества.** Чем сильнее сжатие по времени, тем меньше токенов и тем дешевле генерация. Но декодер должен восстановить несколько кадров из одного латентного. Первыми страдают быстрое движение и мелкая текстура, а ошибки декодера, которые меняются от кадра к кадру, выглядят как мерцание. Большинство открытых моделей останавливаются на 4× по времени. LTX-Video идёт до 8 × 32 × 32 и всего 6 144 токенов на 121 кадр, а последний шаг расшумления отдаёт декодеру, чтобы вернуть детали (см. [раздел про рычаги](../dit-flow-matching/#levers)).
+
+    Video LDM (Blattmann et al., 2023) показывает ту же проблему со стороны декодера. Их автоэнкодер для картинок, применённый к каждому кадру, давал мерцающее видео. Они дообучили **только декодер** на видео, с временными слоями и дискриминатором на 3D-свёртках по патчам, который оценивает короткие клипы, а не отдельные кадры. Энкодер не меняли, поэтому латентное пространство осталось прежним и диффузионную модель не пришлось переобучать.
+
+    **Стоимость декодера и тайлинг.** Декодер работает на полном разрешении в пикселях по каждому кадру, поэтому на длинном видео или в высоком разрешении ему может не хватить памяти. Решение — тайлинг:
+
+    - **Movie Gen** режет видео по времени на тайлы по 32 настоящих кадра (4 латентных). Энкодер работает без перекрытия. Декодер использует перекрытие в 16 кадров (2 латентных) и линейно смешивает перекрытие, чтобы стыки тайлов не выглядели скачком.
+    - **HunyuanVideo** делит и по пространству, и по времени с перекрытием и линейным смешиванием, а VAE дообучает со случайно включённым и выключенным тайлингом, чтобы модель выглядела одинаково в обоих режимах.
+
+    У модели на несколько шагов трансформеру может хватить 4 вызовов, и тогда декодирование становится заметной частью задержки. Меряйте его отдельно.
+
+# ---------- consistency ----------
+h.consist: { en: "Consistency over time: what breaks and how models fix it", ru: "Согласованность во времени: что ломается и как модели это чинят" }
+consist.body:
+  en: |
+    **What breaks.** Interviewers like to ask you to name the failure modes. The common ones:
+
+    - **Flicker**: texture, light or colour "boils" from frame to frame, while each frame is fine.
+    - **Identity drift**: a face, a logo or clothing slowly changes.
+    - **Object permanence**: something goes behind an occluder and does not come back, or comes back different.
+    - **Implausible motion and physics**: limbs bend wrongly, objects merge or pass through each other, liquids behave like solids.
+    - **No motion at all**: the model plays safe and returns an almost still image with a slight zoom.
+
+    **Why.** If frames are sampled separately, each one is a separate random draw. Nothing makes the errors of frame $t$ and $t + 1$ agree, so they jump (the lab above). Consistency needs the model to **see all frames while it denoises**, so that one denoising run decides the whole clip.
+
+    **Three steps in how models got there:**
+
+    **1. Add temporal layers to an image model (Video LDM, 2023).** Start from a trained Stable Diffusion. Between its spatial layers, insert **temporal layers**: attention along the frame axis and 3D-convolution residual blocks. Freeze the spatial layers; train only the temporal ones on video. Each temporal layer's output is mixed with its input: $\alpha \cdot z + (1 - \alpha) \cdot z'$, with a learned $\alpha$. With $\alpha = 1$ the network is exactly the image model again. A bonus: the same temporal layers work on top of DreamBooth fine-tunes of the image model. The decoder was also fine-tuned on video (previous section). The paper reaches 1280 × 2048 and 113 frames (4.7 s at 24 fps) for text-to-video.
+
+    [AnimateDiff](../gen-fine-tuning/#video) is the same idea as a plug-in: a motion module trained once and inserted into any personalised model of the same base.
+
+    **2. Make every stage temporal (Imagen Video, 2022).** Imagen Video is a cascade of 7 models (11.6B diffusion parameters in total, plus a frozen T5-XXL text encoder). The base model makes a short, small, low-fps video; then models alternate between spatial and temporal super-resolution:
+
+    <div class="table-wrap">
+
+    | Stage | Output (frames × width × height) | fps |
+    |---|---|---|
+    | Base, 5.6B | 16 × 40 × 24 | 3 |
+    | Temporal SR, 1.7B | 32 × 40 × 24 | 6 |
+    | Spatial SR, 1.4B | 32 × 80 × 48 | 6 |
+    | Spatial SR, 1.2B | 32 × 320 × 192 | 6 |
+    | Temporal SR, 780M | 64 × 320 × 192 | 12 |
+    | Temporal SR, 630M | 128 × 320 × 192 | 24 |
+    | Spatial SR, 340M | 128 × 1280 × 768 | 24 |
+
+    </div>
+
+    The key design choice: **every super-resolution model processes a whole block of frames at once**, with temporal convolutions (the base model has temporal attention). A per-frame upscaler would add its own detail to each frame and bring the flicker back. The paper says this choice avoids such per-frame artefacts.
+
+    **3. Full 3D attention (current DiTs).** HunyuanVideo, Wan and CogVideoX let every token attend to every other token across space and time ([why they chose it](../dit-flow-matching/#video)). There is no separate "temporal module" any more: consistency comes from the same attention that handles space. The price is cost, which the next sections are about.
+  ru: |
+    **Что ломается.** На собеседовании любят просить назвать виды сбоев. Частые:
+
+    - **Мерцание (flicker)**: текстура, свет или цвет «кипят» от кадра к кадру, хотя каждый кадр сам по себе в порядке.
+    - **Дрейф идентичности**: лицо, логотип или одежда постепенно меняются.
+    - **Постоянство объектов**: что-то уходит за препятствие и не возвращается или возвращается другим.
+    - **Неправдоподобные движение и физика**: конечности гнутся не туда, предметы сливаются или проходят друг сквозь друга, жидкость ведёт себя как твёрдое тело.
+    - **Нет движения вообще**: модель перестраховывается и выдаёт почти неподвижную картинку с лёгким зумом.
+
+    **Почему.** Если кадры сэмплируются отдельно, каждый из них — отдельная случайная выборка. Ничто не заставляет ошибки кадров $t$ и $t + 1$ совпадать, и они скачут (лаборатория выше). Для согласованности модель должна **видеть все кадры, пока расшумляет**, чтобы один прогон расшумления решал весь клип сразу.
+
+    **Три шага, которыми модели к этому пришли:**
+
+    **1. Добавить временные слои в модель картинок (Video LDM, 2023).** Берём обученный Stable Diffusion. Между его пространственными слоями вставляем **временные слои**: attention вдоль оси кадров и residual-блоки на 3D-свёртках. Пространственные слои замораживаем, на видео учим только временные. Выход каждого временного слоя смешивается с его входом: $\alpha \cdot z + (1 - \alpha) \cdot z'$, где $\alpha$ обучается. При $\alpha = 1$ сеть в точности снова модель картинок. Бонус: те же временные слои работают поверх DreamBooth-дообучений модели картинок. Декодер тоже дообучили на видео (предыдущий раздел). В статье text-to-video доходит до 1280 × 2048 и 113 кадров (4,7 с при 24 fps).
+
+    [AnimateDiff](../gen-fine-tuning/#video) — та же идея в виде плагина: модуль движения обучают один раз и вставляют в любую персонализированную модель на той же базе.
+
+    **2. Сделать временной каждую стадию (Imagen Video, 2022).** Imagen Video — каскад из 7 моделей (всего 11,6B параметров диффузии плюс замороженный текстовый энкодер T5-XXL). Базовая модель делает короткое маленькое видео с низким fps; дальше модели чередуют пространственное и временное повышение разрешения:
+
+    <div class="table-wrap">
+
+    | Стадия | Выход (кадры × ширина × высота) | fps |
+    |---|---|---|
+    | База, 5,6B | 16 × 40 × 24 | 3 |
+    | Временное SR, 1,7B | 32 × 40 × 24 | 6 |
+    | Пространственное SR, 1,4B | 32 × 80 × 48 | 6 |
+    | Пространственное SR, 1,2B | 32 × 320 × 192 | 6 |
+    | Временное SR, 780M | 64 × 320 × 192 | 12 |
+    | Временное SR, 630M | 128 × 320 × 192 | 24 |
+    | Пространственное SR, 340M | 128 × 1280 × 768 | 24 |
+
+    </div>
+
+    Главное решение: **каждая модель повышения разрешения обрабатывает целый блок кадров сразу**, с временными свёртками (у базовой модели — временной attention). Апскейлер по кадрам добавлял бы в каждый кадр свои детали и вернул бы мерцание. В статье сказано, что этот выбор избавляет от таких артефактов по кадрам.
+
+    **3. Полный 3D attention (современные DiT).** HunyuanVideo, Wan и CogVideoX дают каждому токену смотреть на каждый другой по пространству и времени ([почему они так решили](../dit-flow-matching/#video)). Отдельного «временного модуля» больше нет: согласованность даёт тот же attention, что работает с пространством. Плата — стоимость, о ней следующие разделы.
+
+# ---------- math ----------
+h.math: { en: "The arithmetic: tokens, attention and the cost of a clip", ru: "Арифметика: токены, attention и стоимость клипа" }
+math.body:
+  en: |
+    Four formulas you should be able to write on a whiteboard.
+
+    **1. Latent frames.** With a causal VAE that compresses $t$ times in time:
+
+    $$
+    T = 1 + \frac{F - 1}{t}
+    $$
+
+    $F$ = video frames, $T$ = latent frames. $F - 1$ must divide by $t$, which is why models ask for 81, 121 or 129 frames. Wan's 81 frames at 16 fps (about 5 s) give $1 + 80/4 = 21$ latent frames.
+
+    **2. Tokens.** With spatial compression $s$ and a $1 \times p \times p$ patch:
+
+    $$
+    N = T \cdot \frac{H}{s\,p} \cdot \frac{W}{s\,p}
+    $$
+
+    Wan at 1280 × 720: $720/16 = 45$, $1280/16 = 80$, so 3,600 tokens per latent frame and $N = 21 \times 3{,}600 = 75{,}600$ tokens.
+
+    **3. Attention work, one shot against chunks.** Count attention in "latent frame pairs" (multiply by tokens per frame squared to get token pairs). One shot with full attention: every frame attends to every frame, $T^2$. Chunked generation makes $c$ new frames at a time, and each chunk attends to itself plus up to $k$ earlier frames from the KV cache:
+
+    $$
+    A_{\text{full}} = T^2, \qquad A_{\text{chunked}} = \sum_{\text{chunks}} (\text{new frames}) \times (\text{new} + \text{context frames})
+    $$
+
+    Example, $T = 21$, $c = 3$, $k = 6$: chunks see 3, 6, 9, 9, 9, 9, 9 frames, so $A_{\text{chunked}} = 3 \cdot (3 + 6 + 9 \cdot 5) = 162$ against $21^2 = 441$, 2.7× less. The full cost grows with $T^2$, the chunked one only with $T$, because $c + k$ is fixed.
+
+    **4. FLOPs per network call** (from the [cost section](../dit-flow-matching/#cost) of the DiT page): $2PN + 4LN^2d$, with $P$ parameters, $L$ layers, width $d$. Multiply by steps, and by 2 with classifier-free guidance (two calls per step).
+
+    **Worked example: a 5-second 720p clip from Wan 2.1 14B** (40 layers, width 5,120; 50 steps and guidance scale 5.0 are the defaults in Wan's `generate.py`).
+
+    - Linear layers: $2 \times 14 \times 10^9 \times 75{,}600 \approx 2.1$ PFLOP per call.
+    - Attention: $40 \times 4 \times 75{,}600^2 \times 5{,}120 \approx 4.7$ PFLOP per call.
+    - Per call about **6.8 PFLOP, 69% of it attention**.
+    - 50 steps × 2 calls (CFG) = 100 calls ≈ **680 PFLOP** per clip.
+    - Assume **400 TFLOP/s** effective on one H100 and **\$3 per GPU-hour** (round assumptions, the same as on the DiT page): $680 \times 10^{15} / (4 \times 10^{14}) = 1{,}700$ s ≈ **28 GPU-minutes**, about **\$1.42 per clip** or **\$0.28 per second of video**.
+
+    A reality check against a published measurement: the STA paper reports HunyuanVideo at 5 s of 720p (117 frames at 1280 × 768, about 115K tokens, 50 steps) taking 945 s on one H100 with FlashAttention-3, for 574 PFLOP. That is about 600 TFLOP/s achieved, so 400 is on the safe side. Text tokens, the text encoder and the VAE are left out of the estimate.
+  ru: |
+    Четыре формулы, которые стоит уметь написать на доске.
+
+    **1. Латентные кадры.** Для причинного VAE со сжатием в $t$ раз по времени:
+
+    $$
+    T = 1 + \frac{F - 1}{t}
+    $$
+
+    $F$ — кадры видео, $T$ — латентные кадры. $F - 1$ должно делиться на $t$, поэтому модели просят 81, 121 или 129 кадров. 81 кадр Wan при 16 fps (около 5 с) дают $1 + 80/4 = 21$ латентный кадр.
+
+    **2. Токены.** При пространственном сжатии $s$ и патче $1 \times p \times p$:
+
+    $$
+    N = T \cdot \frac{H}{s\,p} \cdot \frac{W}{s\,p}
+    $$
+
+    Wan в 1280 × 720: $720/16 = 45$, $1280/16 = 80$, то есть 3 600 токенов на латентный кадр и $N = 21 \times 3{,}600 = 75{,}600$ токенов.
+
+    **3. Работа attention: один проход против чанков.** Считаем attention в «парах латентных кадров» (умножьте на квадрат числа токенов на кадр, чтобы получить пары токенов). Один проход с полным attention: каждый кадр смотрит на каждый, $T^2$. Генерация по чанкам делает $c$ новых кадров за раз, и каждый чанк смотрит на себя и ещё до $k$ прошлых кадров из KV cache:
+
+    $$
+    A_{\text{full}} = T^2, \qquad A_{\text{chunked}} = \sum_{\text{chunks}} (\text{new frames}) \times (\text{new} + \text{context frames})
+    $$
+
+    Пример: $T = 21$, $c = 3$, $k = 6$. Чанки видят 3, 6, 9, 9, 9, 9, 9 кадров, так что $A_{\text{chunked}} = 3 \cdot (3 + 6 + 9 \cdot 5) = 162$ против $21^2 = 441$, в 2,7× меньше. Полная стоимость растёт как $T^2$, по чанкам — только как $T$, потому что $c + k$ фиксировано.
+
+    **4. FLOPs на один вызов сети** (из [раздела про стоимость](../dit-flow-matching/#cost) страницы про DiT): $2PN + 4LN^2d$, где $P$ — параметры, $L$ — слои, $d$ — ширина. Умножаем на число шагов и на 2 при classifier-free guidance (два вызова на шаг).
+
+    **Пример: клип 5 секунд в 720p от Wan 2.1 14B** (40 слоёв, ширина 5 120; 50 шагов и guidance scale 5.0 — значения по умолчанию в `generate.py` Wan).
+
+    - Линейные слои: $2 \times 14 \times 10^9 \times 75{,}600 \approx 2.1$ PFLOP на вызов.
+    - Attention: $40 \times 4 \times 75{,}600^2 \times 5{,}120 \approx 4.7$ PFLOP на вызов.
+    - На вызов около **6,8 PFLOP, 69% из них — attention**.
+    - 50 шагов × 2 вызова (CFG) = 100 вызовов ≈ **680 PFLOP** на клип.
+    - Допустим **400 TFLOP/s** реальной производительности на одной H100 и **\$3 за GPU-час** (круглые допущения, как на странице про DiT): $680 \times 10^{15} / (4 \times 10^{14}) = 1{,}700$ с ≈ **28 GPU-минут**, около **\$1,42 за клип** или **\$0,28 за секунду видео**.
+
+    Проверка по опубликованному замеру: статья STA сообщает, что HunyuanVideo делает 5 с 720p (117 кадров в 1280 × 768, около 115K токенов, 50 шагов) за 945 с на одной H100 с FlashAttention-3, при 574 PFLOP. Это около 600 TFLOP/s на деле, так что 400 — с запасом. Текстовые токены, текстовый энкодер и VAE в оценку не входят.
+math.after:
+  en: |
+    Things to try in the planner: double the length and watch the one-shot cost grow 3.2× while chunked grows about 2×; step 3 swaps in LTX-Video, and the token count falls from 75,600 to 6,144 (a different resolution and frame rate, but mostly the 8 × 32 × 32 VAE); then the streaming preset, where a 4-step model without guidance makes video faster than real time on paper.
+  ru: |
+    Что попробовать в планировщике: удвойте длину и посмотрите, как стоимость одного прохода растёт в 3,2×, а по чанкам — примерно в 2×; на шаге 3 стоит LTX-Video, и токенов становится 6 144 вместо 75 600 (другие разрешение и fps, но в основном это заслуга VAE 8 × 32 × 32); потом пресет для стриминга, где модель на 4 шага без guidance на бумаге делает видео быстрее реального времени.
+
+# ---------- code ----------
+h.code: { en: "Code", ru: "Код" }
+code.body:
+  en: |
+    First the budget, then the run. The budget function needs no GPU and catches most "why is this so slow" surprises before they happen.
+
+    ```python
+    def video_budget(seconds, fps, h, w, t_comp=4, s_comp=8, patch=2):
+        k = round(seconds * fps / t_comp)
+        frames = 1 + t_comp * k                    # causal VAE wants 1 + 4k frames
+        latent_t = 1 + (frames - 1) // t_comp
+        per_frame = (h // (s_comp * patch)) * (w // (s_comp * patch))
+        return frames, latent_t, latent_t * per_frame
+
+    print(video_budget(5, 16, 720, 1280))          # (81, 21, 75600)
+    print(video_budget(10, 16, 720, 1280))         # (161, 41, 147600): 2x tokens, ~3x cost
+    ```
+
+    Generating with diffusers (Wan 2.1 14B, 720p). `guidance_scale > 1` means two transformer calls per step.
+
+    ```python
+    import torch
+    from diffusers import AutoModel, WanPipeline
+    from diffusers.utils import export_to_video
+
+    mid = "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+    vae = AutoModel.from_pretrained(mid, subfolder="vae", dtype=torch.float32)
+    pipe = WanPipeline.from_pretrained(mid, vae=vae, dtype=torch.bfloat16).to("cuda")
+    pipe.vae.enable_tiling()                       # decode in spatial tiles: less memory
+
+    video = pipe(prompt="a white ferret leaps into a stream, low-angle tracking shot",
+                 negative_prompt="static, blurred, overexposed",
+                 height=720, width=1280, num_frames=81,
+                 num_inference_steps=50, guidance_scale=5.0).frames[0]
+    export_to_video(video, "ferret.mp4", fps=16)
+    ```
+
+    The shape of chunked (autoregressive) generation, as in CausVid and Self Forcing. This is pseudocode: `denoise` and `write_kv` stand for calls of a causal video DiT.
+
+    ```python
+    cache = KVCache(max_frames=context)            # keys/values of earlier latent frames
+    for chunk in range(n_chunks):
+        x = torch.randn(chunk_frames, C, h, w)
+        for t in [999, 748, 502, 247]:             # CausVid's 4 denoising timesteps
+            x = denoise(x, t, cache)               # attends to itself + cached past
+        cache.append(write_kv(x, t=0))             # one extra pass on the clean chunk
+        yield vae.decode(x)                        # stream it out while the next chunk runs
+    ```
+  ru: |
+    Сначала бюджет, потом запуск. Функции бюджета не нужна GPU, и она ловит большую часть сюрпризов вида «почему так медленно» заранее.
+
+    ```python
+    def video_budget(seconds, fps, h, w, t_comp=4, s_comp=8, patch=2):
+        k = round(seconds * fps / t_comp)
+        frames = 1 + t_comp * k                    # causal VAE wants 1 + 4k frames
+        latent_t = 1 + (frames - 1) // t_comp
+        per_frame = (h // (s_comp * patch)) * (w // (s_comp * patch))
+        return frames, latent_t, latent_t * per_frame
+
+    print(video_budget(5, 16, 720, 1280))          # (81, 21, 75600)
+    print(video_budget(10, 16, 720, 1280))         # (161, 41, 147600): 2x tokens, ~3x cost
+    ```
+
+    Генерация через diffusers (Wan 2.1 14B, 720p). `guidance_scale > 1` означает два вызова трансформера на шаг.
+
+    ```python
+    import torch
+    from diffusers import AutoModel, WanPipeline
+    from diffusers.utils import export_to_video
+
+    mid = "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+    vae = AutoModel.from_pretrained(mid, subfolder="vae", dtype=torch.float32)
+    pipe = WanPipeline.from_pretrained(mid, vae=vae, dtype=torch.bfloat16).to("cuda")
+    pipe.vae.enable_tiling()                       # decode in spatial tiles: less memory
+
+    video = pipe(prompt="a white ferret leaps into a stream, low-angle tracking shot",
+                 negative_prompt="static, blurred, overexposed",
+                 height=720, width=1280, num_frames=81,
+                 num_inference_steps=50, guidance_scale=5.0).frames[0]
+    export_to_video(video, "ferret.mp4", fps=16)
+    ```
+
+    Как выглядит генерация по чанкам (авторегрессионная), как в CausVid и Self Forcing. Это псевдокод: `denoise` и `write_kv` обозначают вызовы причинного видео-DiT.
+
+    ```python
+    cache = KVCache(max_frames=context)            # keys/values of earlier latent frames
+    for chunk in range(n_chunks):
+        x = torch.randn(chunk_frames, C, h, w)
+        for t in [999, 748, 502, 247]:             # CausVid's 4 denoising timesteps
+            x = denoise(x, t, cache)               # attends to itself + cached past
+        cache.append(write_kv(x, t=0))             # one extra pass on the clean chunk
+        yield vae.decode(x)                        # stream it out while the next chunk runs
+    ```
+
+# ---------- long videos (senior) ----------
+h.long: { en: "Long videos: chunks, KV cache and drift", ru: "Длинные видео: чанки, KV cache и дрейф" }
+long.teaser: { en: "Diffusion Forcing, CausVid, Self Forcing, exposure bias, and what the KV cache costs", ru: "Diffusion Forcing, CausVid, Self Forcing, exposure bias и сколько стоит KV cache" }
+long.body:
+  en: |
+    **Why it matters.** "Make it a minute long" is the most common product request, and one-shot generation cannot do it: cost grows with the square of length, and models are trained on 5–16 second clips. The answer in the last two years is to generate video the way an LLM writes text: chunk by chunk, with a cache of the past.
+
+    **The idea.** Split the latent frames into chunks. Generate chunk 1. Generate chunk 2 while it attends to chunk 1, and so on. Attention is **block-causal**: a chunk sees itself and earlier chunks, never later ones. The keys and values of finished chunks are kept in a **KV cache** (the same idea as in [LLM serving](../../llm/kv-cache/)), so the past is not recomputed. With a fixed context window, the cost per second of video stays flat however long the video is (planner above).
+
+    **The problem: exposure bias.** In training, the model conditions on real past frames. At inference it conditions on its *own* past frames, which have small errors. The model has never seen such inputs, so it makes bigger errors, which feed the next chunk. Colours shift, faces change, the scene degrades. This is **drift**. The three papers below are three answers to it.
+
+    **1. Diffusion Forcing (Chen et al., 2024).** Give **every frame its own noise level** in training, picked independently. "Noising is partial masking": a clean frame is fully known, pure noise is fully unknown, and anything in between is partly known. A model trained this way can denoise any mix, for example clean past frames with noisy future ones. Two tricks for stability:
+
+    - At inference, mark past frames as *slightly* noisy ($0 < k \ll K$ on a scale of $K$ noise levels), so the model does not trust them fully.
+    - Schedules where later frames stay noisier than earlier ones (a "zig-zag"), so the future is decided gradually.
+
+    On Minecraft and DMLab it rolled out far past the training length (for example 1,000 frames) where teacher-forcing and full-sequence baselines diverged. The paper's model is a small recurrent network; the idea was then scaled by others.
+
+    **2. CausVid (Yin et al., 2024).** Take a strong *bidirectional* teacher (all frames attend to all) and distil it into a *causal*, 4-step student.
+
+    - Block-causal attention over chunks of 5 latent frames, per-chunk noise levels in the spirit of Diffusion Forcing, a KV cache at inference.
+    - Distillation with DMD (distribution matching distillation), from a bidirectional teacher to a causal student. The student first learns from 1,000 ODE pairs (noise → teacher's output), then DMD.
+    - At inference, after each chunk one extra forward pass at $t = 0$ writes the clean chunk to the cache.
+    - Results on one H100: first frame after **1.3 s**, then about **9.4 FPS**; 84.27 on VBench-Long. Trained on 10-second clips; with a sliding window it makes longer videos, and the paper shows quality still degrades for very long ones.
+
+    **3. Self Forcing (Huang et al., 2025).** Attack exposure bias directly: during training, **roll the model out on its own outputs** with the KV cache, exactly as at inference, and score the whole generated video with a video-level distribution-matching loss (DMD, SiD or a GAN loss). The model learns to recover from its own mistakes. To keep training affordable, each chunk is denoised for a randomly chosen number of steps, gradients flow only through the last of those steps, and they do not flow into the cached keys and values.
+
+    Built on Wan 2.1 1.3B (832 × 480, 16 fps, 5 s), 4 steps, chunks of 3 latent frames:
+
+    <div class="table-wrap">
+
+    | Model (one H100) | Throughput | Latency | VBench total |
+    |---|---|---|---|
+    | Wan 2.1 1.3B, bidirectional | 0.78 FPS | 103 s | 84.26 |
+    | CausVid on the same base | 17.0 FPS | 0.69 s | 81.20 |
+    | Self Forcing, chunk-wise | 17.0 FPS | 0.69 s | 84.31 |
+
+    </div>
+
+    Same speed as CausVid, better quality, about 150× lower latency than the base model. For longer videos it uses a **rolling KV cache** (drop the oldest frames). The paper notes that quality still degrades well past the training length.
+
+    **What the KV cache costs.** Per token: K and V, in every layer, of width $d$, in bf16: $2 \cdot L \cdot d \cdot 2$ bytes. Wan 1.3B: $2 \times 30 \times 1{,}536 \times 2 \approx 180$ KiB per token. One 832 × 480 latent frame is 1,560 tokens, about 275 MiB. A context of 18 latent frames is about **4.8 GiB** per video stream. For Wan 14B at 720p (about 800 KiB per token), a context of only 6 latent frames is already 16.5 GiB. This is what limits how many streams fit on one GPU.
+
+    **The interview summary.** Chunking fixes cost; it does not fix drift. Expect the interviewer to ask "what happens at minute 3?" The honest answer: quality degrades past the training length; mitigations are training on self-rollouts (Self Forcing), noisy conditioning (Diffusion Forcing), longer training clips, and re-anchoring on a reference frame. Measure drift with temporal metrics over the whole length, not on the first 5 seconds.
+  ru: |
+    **Зачем это нужно.** «Сделайте минуту» — самая частая просьба от продукта, а генерация за один проход этого не умеет: стоимость растёт как квадрат длины, а модели обучены на клипах по 5–16 секунд. Ответ последних двух лет — генерировать видео так, как LLM пишет текст: по чанкам, с кэшем прошлого.
+
+    **Идея.** Делим латентные кадры на чанки. Генерируем чанк 1. Генерируем чанк 2, пока он смотрит на чанк 1, и так далее. Attention **блочно-причинный (block-causal)**: чанк видит себя и прошлые чанки, но никогда будущие. Ключи и значения готовых чанков хранятся в **KV cache** (та же идея, что в [сервинге LLM](../../llm/kv-cache/)), так что прошлое не пересчитывается. При фиксированном окне контекста стоимость секунды видео не растёт с длиной (планировщик выше).
+
+    **Проблема: exposure bias.** При обучении модель опирается на настоящие прошлые кадры. При инференсе — на *свои* прошлые кадры, в которых есть мелкие ошибки. Таких входов модель не видела, поэтому ошибается сильнее, и это идёт в следующий чанк. Сдвигаются цвета, меняются лица, сцена портится. Это **дрейф**. Три статьи ниже — три ответа на него.
+
+    **1. Diffusion Forcing (Chen et al., 2024).** При обучении даём **каждому кадру свой уровень шума**, выбранный независимо. «Зашумление — это частичная маска»: чистый кадр известен полностью, чистый шум не известен совсем, всё между ними известно частично. Модель, обученная так, умеет расшумлять любую смесь, например чистые прошлые кадры и шумные будущие. Два трюка для стабильности:
+
+    - При инференсе помечать прошлые кадры как *слегка* шумные ($0 < k \ll K$ на шкале из $K$ уровней шума), чтобы модель не доверяла им полностью.
+    - Расписания, где поздние кадры остаются шумнее ранних («зигзаг»), чтобы будущее решалось постепенно.
+
+    На Minecraft и DMLab она генерировала далеко за пределами длины обучения (например, 1 000 кадров), где бейзлайны с teacher forcing и на всю последовательность расходились. Модель в статье — маленькая рекуррентная сеть; масштабировали идею уже другие.
+
+    **2. CausVid (Yin et al., 2024).** Берём сильного *двунаправленного* учителя (все кадры смотрят на все) и дистиллируем в *причинного* ученика на 4 шага.
+
+    - Блочно-причинный attention по чанкам из 5 латентных кадров, свой уровень шума для каждого чанка в духе Diffusion Forcing, KV cache при инференсе.
+    - Дистилляция через DMD (distribution matching distillation) от двунаправленного учителя к причинному ученику. Сначала ученик учится на 1 000 ODE-пар (шум → выход учителя), потом DMD.
+    - При инференсе после каждого чанка один дополнительный проход при $t = 0$ записывает чистый чанк в кэш.
+    - Результаты на одной H100: первый кадр через **1,3 с**, дальше около **9,4 FPS**; 84,27 на VBench-Long. Обучен на 10-секундных клипах; со скользящим окном делает видео длиннее, и статья показывает, что на очень длинных качество всё равно падает.
+
+    **3. Self Forcing (Huang et al., 2025).** Бьёт по exposure bias напрямую: при обучении **модель разворачивается на собственных выходах** с KV cache, ровно как при инференсе, а весь сгенерированный ролик оценивается лоссом сопоставления распределений на уровне видео (DMD, SiD или GAN-лосс). Модель учится выправлять свои же ошибки. Чтобы обучение оставалось по карману, каждый чанк расшумляется случайно выбранное число шагов, градиенты идут только через последний из этих шагов и не идут в закэшированные ключи и значения.
+
+    Построен на Wan 2.1 1.3B (832 × 480, 16 fps, 5 с), 4 шага, чанки по 3 латентных кадра:
+
+    <div class="table-wrap">
+
+    | Модель (одна H100) | Пропускная способность | Задержка | VBench total |
+    |---|---|---|---|
+    | Wan 2.1 1.3B, двунаправленная | 0,78 FPS | 103 с | 84,26 |
+    | CausVid на той же базе | 17,0 FPS | 0,69 с | 81,20 |
+    | Self Forcing, по чанкам | 17,0 FPS | 0,69 с | 84,31 |
+
+    </div>
+
+    Скорость как у CausVid, качество выше, задержка примерно в 150× ниже, чем у базовой модели. Для видео длиннее он использует **скользящий KV cache** (старые кадры выбрасываются). В статье отмечено, что далеко за пределами длины обучения качество всё равно падает.
+
+    **Сколько стоит KV cache.** На токен: K и V в каждом слое, ширины $d$, в bf16: $2 \cdot L \cdot d \cdot 2$ байт. Wan 1.3B: $2 \times 30 \times 1{,}536 \times 2 \approx 180$ KiB на токен. Один латентный кадр 832 × 480 — это 1 560 токенов, около 275 MiB. Контекст из 18 латентных кадров — около **4,8 GiB** на один поток видео. Для Wan 14B в 720p (около 800 KiB на токен) даже контекст всего из 6 латентных кадров — уже 16,5 GiB. Именно это ограничивает, сколько потоков влезет на одну GPU.
+
+    **Итог для собеседования.** Чанки решают проблему стоимости, но не дрейфа. Ждите вопроса «а что будет на третьей минуте?». Честный ответ: за пределами длины обучения качество падает; помогают обучение на собственных развёртках (Self Forcing), шумное условие (Diffusion Forcing), более длинные клипы в обучении и повторная привязка к опорному кадру. Дрейф меряют метриками по времени на всей длине, а не на первых 5 секундах.
+
+# ---------- control (senior) ----------
+h.control: { en: "Control: images, camera, motion and editing", ru: "Управление: картинки, камера, движение и редактирование" }
+control.teaser: { en: "image-to-video, first and last frame, Plücker rays for camera paths, trajectories, video-to-video editing", ru: "image-to-video, первый и последний кадр, лучи Плюккера для пути камеры, траектории, редактирование video-to-video" }
+control.body:
+  en: |
+    **Why it matters.** A prompt is a weak control for a professional: "slow dolly-in" is understood loosely, and the same prompt gives a different shot every time. Products sell control: start from my image, end on my logo, follow this camera path.
+
+    **Image-to-video (I2V).** The given image must become frame 1. The recipe used by Wan is on the [DiT page](../dit-flow-matching/#video): encode the image as the first frame of an otherwise empty video, add a mask (1 = keep, 0 = generate), concatenate both to the noisy latent along the channel axis, and zero-initialise the new input weights so training starts from the text-to-video model.
+
+    **First and last frame.** The same mask idea extends to more known frames: give the first and the last frame and let the model fill the motion between them. Wan released a separate model for this (Wan2.1-FLF2V-14B, 720p only). Uses: transitions between two shots, loops (same first and last frame), and stitching long videos from keyframes.
+
+    **Camera control with Plücker rays (CameraCtrl, He et al.).** A camera path is a sequence of poses (position and rotation per frame, plus intrinsics). Raw matrices are hard for a network to use, so CameraCtrl turns each pose into a per-pixel map. For each pixel, take the ray from the camera centre $o$ through that pixel, with direction $d$, and write it as a **Plücker embedding**:
+
+    $$
+    p = (o \times d,\; d) \in \mathbb{R}^6
+    $$
+
+    Six numbers per pixel that describe the ray in 3D. The whole path becomes a tensor of shape frames × 6 × height × width: an "image" of rays that a small convolutional encoder can read, aligned with the video pixels. CameraCtrl adds the encoder's features to the temporal attention layers of the video model (AnimateDiff, Stable Video Diffusion) and trains on RealEstate10K, a dataset of videos with estimated camera poses. Wan's report describes the same Plücker input, encoded with PixelUnshuffle and convolutions, injected by a zero-initialised adapter as a scale and shift: $f \leftarrow (\gamma + 1) \cdot f + \beta$.
+
+    A cheaper option, from Movie Gen: classify the camera motion of each training clip (16 classes: zoom out, pan left and so on) and put it at the start of the caption. Users then ask for camera moves in words.
+
+    **Object motion and trajectories.**
+
+    - **DragNUWA**: text, an image and drawn trajectories together; the user drags points along paths.
+    - **MotionCtrl**: separate controls for camera motion (poses) and object motion (trajectories), so you can move the camera without moving the object, or the other way round.
+
+    **Editing (video-to-video).** The simplest method is SDEdit-style: encode the input video, add noise to a middle level $t$, and denoise with a new prompt. Small $t$ keeps structure and changes style; large $t$ changes more and keeps less. CausVid shows this works in streaming mode with its causal model. For stronger structure, use a per-frame control signal (depth, pose, edges) through a ControlNet-style branch; see [ControlNet and adapters](../gen-fine-tuning/#control). Wan's VACE is one model for many creation and editing tasks.
+
+    **Training data is the bottleneck.** Every control needs labels: camera poses (estimated with structure-from-motion; Wan used VGG-SfM), tracked points, depth maps. The control is only as good as the estimator that made those labels.
+  ru: |
+    **Зачем это нужно.** Промпт — слабое управление для профессионала: «медленный наезд камеры» понимается приблизительно, и один и тот же промпт каждый раз даёт другой кадр. Продукты продают управление: начни с моей картинки, закончи на моём логотипе, проведи камеру по этому пути.
+
+    **Image-to-video (I2V).** Данная картинка должна стать кадром 1. Рецепт Wan есть на [странице про DiT](../dit-flow-matching/#video): закодировать картинку как первый кадр пустого в остальном видео, добавить маску (1 — оставить, 0 — сгенерировать), сконкатенировать обе с шумным латентом по оси каналов и инициализировать новые входные веса нулями, чтобы обучение стартовало с поведения text-to-video модели.
+
+    **Первый и последний кадр.** Та же идея с маской переносится на большее число известных кадров: дать первый и последний кадр и позволить модели заполнить движение между ними. Wan выпустил для этого отдельную модель (Wan2.1-FLF2V-14B, только 720p). Применения: переходы между двумя кадрами, зацикленные ролики (одинаковые первый и последний кадр), сборка длинного видео из ключевых кадров.
+
+    **Управление камерой через лучи Плюккера (CameraCtrl, He et al.).** Путь камеры — это последовательность поз (положение и поворот в каждом кадре плюс внутренние параметры). Голые матрицы сети использовать трудно, поэтому CameraCtrl превращает каждую позу в карту по пикселям. Для каждого пикселя берём луч из центра камеры $o$ через этот пиксель с направлением $d$ и записываем его как **вложение Плюккера (Plücker embedding)**:
+
+    $$
+    p = (o \times d,\; d) \in \mathbb{R}^6
+    $$
+
+    Шесть чисел на пиксель, которые описывают луч в 3D. Весь путь превращается в тензор формы кадры × 6 × высота × ширина: «картинку» из лучей, которую может читать маленький свёрточный энкодер и которая выровнена с пикселями видео. CameraCtrl добавляет признаки энкодера во временные слои attention видеомодели (AnimateDiff, Stable Video Diffusion) и учится на RealEstate10K — датасете видео с оценёнными позами камеры. В отчёте Wan описан тот же вход Плюккера: его кодируют через PixelUnshuffle и свёртки и подают через адаптер с нулевой инициализацией как масштаб и сдвиг: $f \leftarrow (\gamma + 1) \cdot f + \beta$.
+
+    Вариант дешевле, из Movie Gen: классифицировать движение камеры в каждом обучающем клипе (16 классов: отъезд, панорама влево и так далее) и ставить его в начало подписи. Тогда пользователи просят движение камеры словами.
+
+    **Движение объектов и траектории.**
+
+    - **DragNUWA**: текст, картинка и нарисованные траектории вместе; пользователь тянет точки по путям.
+    - **MotionCtrl**: отдельное управление движением камеры (позы) и движением объектов (траектории), так что можно двигать камеру, не двигая объект, и наоборот.
+
+    **Редактирование (video-to-video).** Самый простой способ — в стиле SDEdit: закодировать входное видео, добавить шум до среднего уровня $t$ и расшумить с новым промптом. Малое $t$ сохраняет структуру и меняет стиль; большое $t$ меняет больше и сохраняет меньше. CausVid показывает, что это работает и в потоковом режиме на его причинной модели. Для более жёсткой структуры подают сигнал управления по кадрам (глубина, поза, края) через ветку в стиле ControlNet; см. [ControlNet и адаптеры](../gen-fine-tuning/#control). VACE у Wan — одна модель для многих задач создания и редактирования.
+
+    **Узкое место — данные.** Каждому виду управления нужны метки: позы камеры (оценивают через structure-from-motion; Wan использовал VGG-SfM), отслеженные точки, карты глубины. Управление не лучше оценщика, который сделал эти метки.
+
+# ---------- audio (senior) ----------
+h.audio: { en: "Audio, briefly", ru: "Звук, коротко" }
+audio.teaser: { en: "joint audio generation against a separate video-to-audio model", ru: "совместная генерация звука против отдельной модели video-to-audio" }
+audio.body:
+  en: |
+    **Why it matters.** A silent clip is half a product. Sound effects, ambience, music and speech must match what happens on screen, to the frame.
+
+    Two designs are public:
+
+    - **A separate video-to-audio model after the video.** Movie Gen Audio is a 13B model that takes a video (and optional text) and generates 48 kHz sound effects and music synchronised with it. The video model stays as it is; the audio model can also be used on real videos. Wan's report likewise describes a video-to-audio model, and says it does not generate speech.
+    - **Audio generated natively with the video.** Google's Veo 3 page says it generates "all audio natively", including sound effects, ambient noise and dialogue. The page does not describe the architecture.
+
+    The hard parts in an interview answer: **synchronisation** (a footstep on the frame where the foot lands), **speech with lip-sync**, and evaluation, which again needs humans.
+  ru: |
+    **Зачем это нужно.** Немой клип — половина продукта. Звуковые эффекты, фон, музыка и речь должны совпадать с тем, что на экране, с точностью до кадра.
+
+    Публично известны два подхода:
+
+    - **Отдельная модель video-to-audio после видео.** Movie Gen Audio — модель на 13B, которая берёт видео (и, по желанию, текст) и генерирует звуковые эффекты и музыку в 48 кГц, синхронные с ним. Видеомодель остаётся как есть; аудиомодель можно применять и к настоящим видео. В отчёте Wan тоже описана модель video-to-audio, и там сказано, что речь она не генерирует.
+    - **Звук генерируется вместе с видео.** На странице Veo 3 от Google сказано, что модель генерирует «весь звук нативно», включая звуковые эффекты, фоновый шум и диалоги. Архитектура на странице не описана.
+
+    Трудные места для ответа на собеседовании: **синхронизация** (шаг звучит в кадре, где нога касается земли), **речь с синхронизацией губ** и оценка, для которой снова нужны люди.
+
+# ---------- data (senior) ----------
+h.data: { en: "Data: the pipeline, buckets and training stages", ru: "Данные: пайплайн, бакеты и этапы обучения" }
+data.teaser: { en: "Movie Gen's filtering pipeline step by step, duration buckets, images mixed with video, and the progressive recipe in numbers", ru: "пайплайн фильтрации Movie Gen по шагам, бакеты по длительности, картинки вперемешку с видео и поэтапный рецепт в цифрах" }
+data.body:
+  en: |
+    **Why it matters.** At the same architecture and compute, data decides the result. The [DiT page](../dit-flow-matching/#lead) lists the usual curation steps. Here is one pipeline in full, because interviewers ask "how would you build the dataset?" and expect concrete filters.
+
+    **Movie Gen's pipeline** (pool of 4 s – 2 min videos → clips of 4–16 s, a single shot, real motion):
+
+    1. **Visual filtering.** Minimum width or height 720 px. Aspect ratio mix of 60% landscape, 40% portrait. A video OCR model drops clips with too much text. FFmpeg scene-boundary detection cuts 4–16 s clips. Small models score aesthetics, visual quality, large borders and visual effects.
+    2. **Motion filtering.** A static-video detector removes clips without motion. VMAF motion scores and motion vectors keep "reasonable" motion. PySceneDetect's shot-boundary detection removes jittery camera work. Slideshows and other special effects are removed.
+    3. **Content filtering.** Near-duplicates are removed with a copy-detection embedding. Clips are clustered by concept, and each cluster is sampled in proportion to the **inverse square root of its size**, so common concepts (people talking) do not drown rare ones.
+    4. **Captioning.** LLaMa3-Video (8B and 70B, fine-tuned for captions; 70% / 30% of the set) writes captions of about 100 words. A camera-motion classifier (16 classes) adds the camera move at the start of the caption.
+
+    Wan adds two filters worth knowing: an **NSFW score**, and a **synthetic-image detector**, because the report finds that even a small share (under 10%) of generated images in the data degrades the model. Its filters remove about 50% of the initial data, and clips are sorted into six motion-quality tiers.
+
+    **Buckets.** Batches need equal shapes. Movie Gen groups clips into five aspect-ratio buckets and five duration buckets, each with a fixed number of latent frames, and adds the fps to the caption so one model learns several frame rates:
+
+    <div class="table-wrap">
+
+    | Clip duration | fps | Video frames | Latent frames |
+    |---|---|---|---|
+    | 10.67 s | 24 | 256 | 32 |
+    | 16 s | 16 | 256 | 32 |
+    | 12–16 s | 21–16 | 256 | 32 |
+    | 8–12 s | 24–16 | 192 | 24 |
+    | 4–8 s | 32–16 | 128 | 16 |
+
+    </div>
+
+    (Movie Gen's autoencoder compresses 8× in time: 256 / 8 = 32.)
+
+    **Images together with video.** Image datasets are larger, cleaner and more varied than video datasets. Models learn concepts and looks from images, and motion from video. Movie Gen first trains text-to-image, then trains on images and video together, with images at a **1:10 ratio** over video. It reports that training on video from scratch converged more slowly than starting from the image model.
+
+    **Progressive training.** Spend most steps where tokens are cheap. Movie Gen's recipe:
+
+    <div class="table-wrap">
+
+    | Stage | Iterations | Samples seen |
+    |---|---|---|
+    | 256 px text-to-image | 210k | 1.94B images |
+    | 256 px images + video | 185k | 394.8M |
+    | 768 px images + video | 74.5k | 73.8M |
+    | Fine-tuning on a small hand-picked set | — | — |
+
+    </div>
+
+    The paper notes that joint image-and-video training is much slower than image-only training because the sequences are much longer (for example 32×), and that validation loss tracked human evaluation well. In the fine-tuning stage they train several models and average them. Wan's stages follow the same shape: 256 px images, then joint training at 192 px video (5 s, 16 fps) with 256 px images, then 480p, then 720p, then post-training.
+  ru: |
+    **Зачем это нужно.** При той же архитектуре и тех же вычислениях результат решают данные. На [странице про DiT](../dit-flow-matching/#lead) перечислены обычные шаги отбора. Здесь один пайплайн целиком, потому что на собеседовании спрашивают «как бы вы собрали датасет?» и ждут конкретных фильтров.
+
+    **Пайплайн Movie Gen** (исходные видео от 4 с до 2 мин → клипы по 4–16 с, один план, настоящее движение):
+
+    1. **Визуальная фильтрация.** Ширина или высота не меньше 720 px. Смесь соотношений сторон: 60% горизонтальных, 40% вертикальных. Модель OCR для видео выкидывает клипы с избытком текста. Детектор смены сцен из FFmpeg нарезает клипы по 4–16 с. Небольшие модели оценивают эстетику, визуальное качество, крупные рамки и визуальные эффекты.
+    2. **Фильтрация по движению.** Детектор статичных видео убирает клипы без движения. Оценки движения VMAF и векторы движения оставляют «разумное» движение. Детектор границ планов из PySceneDetect убирает дёрганую камеру. Слайдшоу и прочие спецэффекты удаляются.
+    3. **Фильтрация по содержанию.** Почти-дубликаты удаляются по эмбеддингу для поиска копий. Клипы кластеризуются по смыслу, и из каждого кластера берут пропорционально **обратному корню из его размера**, чтобы частые темы (говорящие люди) не заглушали редкие.
+    4. **Подписи.** LLaMa3-Video (8B и 70B, дообученные на подписи; 70% / 30% набора) пишет подписи примерно по 100 слов. Классификатор движения камеры (16 классов) добавляет движение камеры в начало подписи.
+
+    Wan добавляет два фильтра, которые стоит знать: **оценку NSFW** и **детектор синтетических картинок**, потому что в отчёте сказано, что даже небольшая доля (меньше 10%) сгенерированных картинок в данных ухудшает модель. Фильтры убирают около 50% исходных данных, а клипы раскладываются на шесть уровней качества движения.
+
+    **Бакеты.** Батчам нужны одинаковые формы. Movie Gen группирует клипы в пять бакетов по соотношению сторон и пять бакетов по длительности, у каждого фиксированное число латентных кадров, и добавляет fps в подпись, чтобы одна модель выучила несколько частот кадров:
+
+    <div class="table-wrap">
+
+    | Длительность клипа | fps | Кадры видео | Латентные кадры |
+    |---|---|---|---|
+    | 10,67 с | 24 | 256 | 32 |
+    | 16 с | 16 | 256 | 32 |
+    | 12–16 с | 21–16 | 256 | 32 |
+    | 8–12 с | 24–16 | 192 | 24 |
+    | 4–8 с | 32–16 | 128 | 16 |
+
+    </div>
+
+    (Автоэнкодер Movie Gen сжимает в 8× по времени: 256 / 8 = 32.)
+
+    **Картинки вместе с видео.** Датасеты картинок больше, чище и разнообразнее видеодатасетов. Модели учат понятия и внешний вид по картинкам, а движение — по видео. Movie Gen сначала учит text-to-image, потом учит на картинках и видео вместе, с картинками в **соотношении 1:10** к видео. Авторы пишут, что обучение на видео с нуля сходилось медленнее, чем старт с модели картинок.
+
+    **Поэтапное обучение.** Большую часть шагов делайте там, где токены дешёвые. Рецепт Movie Gen:
+
+    <div class="table-wrap">
+
+    | Этап | Итерации | Просмотрено примеров |
+    |---|---|---|
+    | 256 px, text-to-image | 210k | 1,94B картинок |
+    | 256 px, картинки + видео | 185k | 394,8M |
+    | 768 px, картинки + видео | 74,5k | 73,8M |
+    | Дообучение на небольшом отобранном вручную наборе | — | — |
+
+    </div>
+
+    В статье отмечено, что совместное обучение на картинках и видео гораздо медленнее обучения только на картинках, потому что последовательности намного длиннее (например, в 32×), и что validation loss хорошо следовал оценке людей. На этапе дообучения обучают несколько моделей и усредняют их. Этапы Wan устроены так же: картинки 256 px, потом совместное обучение на видео 192 px (5 с, 16 fps) с картинками 256 px, потом 480p, потом 720p, потом пост-обучение.
+
+# ---------- evaluation (senior) ----------
+h.eval: { en: "Evaluation: why the usual metrics mislead", ru: "Оценка: почему обычные метрики обманывают" }
+eval.teaser: { en: "FVD and its content bias in numbers, VBench's dimensions and how each is computed, human evaluation and arenas", ru: "FVD и его смещение к содержанию в цифрах, измерения VBench и как считается каждое, оценка людьми и арены" }
+eval.body:
+  en: |
+    **Why it matters.** Video metrics are known to reward the wrong things. A team that optimises a bad metric ships worse models while the dashboard goes green. Interviewers check that you know *which* metric fails *how*.
+
+    **FVD (Fréchet Video Distance, Unterthiner et al., 2018).** FID for video. Run real and generated videos through I3D, an action-recognition network trained on Kinetics. Fit a Gaussian to each set of features and measure the distance between the two Gaussians:
+
+    $$
+    \text{FVD} = \lVert \mu_r - \mu_g \rVert^2 + \operatorname{Tr}\!\left(\Sigma_r + \Sigma_g - 2(\Sigma_r \Sigma_g)^{1/2}\right)
+    $$
+
+    $\mu$ and $\Sigma$ are the mean and covariance of the features; lower is better.
+
+    **FVD's content bias (Ge et al., 2024).** The paper's first figure is the best interview example. Video (a) has mild spatial distortion and no temporal problem: FVD 317.10. Video (b) has slightly less spatial distortion but **severe temporal inconsistency**, every frame altered differently, clearly visible to people: FVD **310.52**, a *better* score. The cause: I3D was trained on Kinetics, where the content of a frame often gives away the action (see a saxophone, guess "playing saxophone"), so its features care little about motion. The paper finds features from a self-supervised video model (VideoMAE-v2) much more sensitive to time.
+
+    Movie Gen goes further: it reports that FVD and IS do not correlate with human evaluation of video quality, and does not use them to compare models.
+
+    **VBench (Huang et al., 2023): 16 dimensions in two groups.** About 100 prompts per dimension, and human preference annotations to check that each dimension agrees with people.
+
+    - **Video quality, temporal:** subject consistency (DINO features of the subject across frames), background consistency (CLIP features), temporal flickering (mean absolute difference between frames, on prompts for static scenes), motion smoothness (how well a frame-interpolation model predicts the frames in between), **dynamic degree** (optical flow with RAFT: is there motion at all?).
+    - **Video quality, per frame:** aesthetic quality (LAION aesthetic predictor), imaging quality (MUSIQ: noise, blur, overexposure).
+    - **Video–condition consistency:** object class, multiple objects, human action, colour, spatial relationship, scene, appearance style, temporal style, overall consistency.
+
+    Read the temporal scores together with dynamic degree: a nearly still video wins on consistency and flicker (the frozen video in the lab). For long videos there is VBench-Long, used by CausVid and Self Forcing.
+
+    **Human evaluation.** The real target. Movie Gen's setup is a good template:
+
+    - A fixed set of **1,003 prompts** (Movie Gen Video Bench) covering many concepts and motion types.
+    - Side-by-side comparison on separate questions: text alignment, visual quality, realness, aesthetics.
+    - Majority vote of 3 annotators for text alignment and quality, 6 for the more subjective realness and aesthetics; regular audits of the annotations.
+    - Report the **net win rate**: win % minus loss %.
+
+    Public **arenas** (for example Artificial Analysis's text-to-video arena) show users two videos for one prompt and ask which is better. Useful as an outside view; they do not test your product's prompts.
+
+    **Why per-frame metrics fail.** A per-frame score (aesthetic, CLIP similarity to the prompt, imaging quality) averaged over frames cannot see the *order* of frames. Shuffle the frames of a video and the score stays the same, while the video becomes noise. The lab above shows a milder version: the same errors in a different order give the same per-frame score and very different flicker. Always pair per-frame scores with at least one temporal metric and one motion metric.
+  ru: |
+    **Зачем это нужно.** Метрики для видео, как известно, награждают не то. Команда, которая оптимизирует плохую метрику, выкатывает модели хуже, а дашборд зеленеет. На собеседовании проверяют, знаете ли вы, *какая* метрика ломается и *как*.
+
+    **FVD (Fréchet Video Distance, Unterthiner et al., 2018).** FID для видео. Пропускаем настоящие и сгенерированные видео через I3D — сеть для распознавания действий, обученную на Kinetics. Подгоняем гауссиану к признакам каждого набора и меряем расстояние между двумя гауссианами:
+
+    $$
+    \text{FVD} = \lVert \mu_r - \mu_g \rVert^2 + \operatorname{Tr}\!\left(\Sigma_r + \Sigma_g - 2(\Sigma_r \Sigma_g)^{1/2}\right)
+    $$
+
+    $\mu$ и $\Sigma$ — среднее и ковариация признаков; чем меньше, тем лучше.
+
+    **Смещение FVD к содержанию (Ge et al., 2024).** Первый рисунок статьи — лучший пример для собеседования. У видео (a) лёгкие пространственные искажения и нет проблем во времени: FVD 317,10. У видео (b) пространственных искажений чуть меньше, но **сильная несогласованность во времени** — каждый кадр изменён по-своему, людям это хорошо видно: FVD **310,52**, то есть оценка *лучше*. Причина: I3D обучали на Kinetics, где содержание кадра часто выдаёт действие (видишь саксофон — угадываешь «игру на саксофоне»), поэтому её признакам почти всё равно, есть ли движение. В статье признаки самообучаемой видеомодели (VideoMAE-v2) оказываются гораздо чувствительнее ко времени.
+
+    Movie Gen идёт дальше: пишет, что FVD и IS не коррелируют с оценкой качества видео людьми, и не сравнивает модели по ним.
+
+    **VBench (Huang et al., 2023): 16 измерений в двух группах.** Примерно 100 промптов на измерение и разметка предпочтений людей, чтобы проверить, что каждое измерение согласуется с людьми.
+
+    - **Качество видео, во времени:** согласованность объекта (признаки DINO объекта по кадрам), согласованность фона (признаки CLIP), мерцание (среднее абсолютное отличие между кадрами, на промптах со статичными сценами), плавность движения (насколько хорошо модель интерполяции кадров предсказывает промежуточные кадры), **dynamic degree** (optical flow через RAFT: есть ли движение вообще?).
+    - **Качество видео, по кадрам:** эстетика (предсказатель эстетики LAION), качество изображения (MUSIQ: шум, размытие, пересвет).
+    - **Соответствие видео условию:** класс объекта, несколько объектов, действие человека, цвет, пространственное отношение, сцена, стиль внешнего вида, стиль во времени, общее соответствие.
+
+    Читайте оценки во времени вместе с dynamic degree: почти неподвижное видео выигрывает по согласованности и мерцанию (застывшее видео в лаборатории). Для длинных видео есть VBench-Long, его используют CausVid и Self Forcing.
+
+    **Оценка людьми.** Настоящая цель. Схема Movie Gen — хороший шаблон:
+
+    - Фиксированный набор из **1 003 промптов** (Movie Gen Video Bench), покрывающий много понятий и типов движения.
+    - Сравнение бок о бок по отдельным вопросам: соответствие тексту, визуальное качество, реалистичность, эстетика.
+    - Голосование большинством из 3 разметчиков для соответствия тексту и качества и из 6 — для более субъективных реалистичности и эстетики; регулярные проверки разметки.
+    - Итог — **net win rate**: процент побед минус процент поражений.
+
+    Публичные **арены** (например, арена text-to-video у Artificial Analysis) показывают пользователям два видео на один промпт и спрашивают, какое лучше. Полезно как взгляд со стороны; ваши продуктовые промпты они не проверяют.
+
+    **Почему метрики по кадрам не работают.** Оценка по кадрам (эстетика, CLIP-сходство с промптом, качество изображения), усреднённая по кадрам, не видит *порядка* кадров. Перемешайте кадры видео — оценка не изменится, а видео превратится в шум. Лаборатория выше показывает более мягкий вариант: те же ошибки в другом порядке дают ту же оценку по кадрам и совсем другое мерцание. Всегда ставьте рядом с оценками по кадрам хотя бы одну метрику во времени и одну метрику движения.
+
+# ---------- speed (senior) ----------
+h.speed: { en: "Making inference faster", ru: "Как ускорить инференс" }
+speed.teaser: { en: "steps and guidance, sparse attention (STA, Sparse VideoGen), caching, sequence parallelism with xDiT, FP8, with measured speed-ups", ru: "шаги и guidance, разреженный attention (STA, Sparse VideoGen), кэширование, sequence parallelism через xDiT, FP8 — с замеренными ускорениями" }
+speed.body:
+  en: |
+    **Why it matters.** Half an hour of GPU time per 5-second clip (the worked example) rules out most products. The general list of levers is in the [DiT cost section](../dit-flow-matching/#cost); here are the video-specific ones with measured numbers. Each attacks one factor of *steps × calls per step × cost per call*.
+
+    **1. Fewer steps.** Step distillation works for video too ([how it works](../dit-flow-matching/#fewstep)): CausVid and Self Forcing use 4 steps. It is harder than for images. Movie Gen reports that the motion and the composition of a video are more sensitive to the number of steps than a still image is. Without any training, Movie Gen's linear-quadratic schedule follows the first 25 steps of a long linear schedule and covers the rest with 25 quadratically spaced steps: 50 steps that closely match 1,000, which the paper calls up to ~20× faster (in practice it uses 50 steps to emulate 250).
+
+    **2. One call per step instead of two.** Classifier-free guidance doubles the calls. Guidance distillation trains the model to take the guidance scale as an input and produce the guided output in one call; HunyuanVideo's released transformer has such an input (`guidance_embeds` in its config). If you keep real CFG, run the conditional and unconditional calls on two GPUs in parallel (xDiT's "CFG parallel"): same cost, half the latency.
+
+    **3. Sparse attention.** Attention is 69% of the compute in the worked example and 81% at 10 seconds; in the STA paper's measurement it takes 800 of 945 seconds. It is the main target.
+
+    - **Sliding Tile Attention (STA).** Attention scores in trained video DiTs concentrate in local 3D windows. STA attends only to nearby tiles in space and time, computed tile by tile so the GPU stays efficient (58.79% MFU). On HunyuanVideo, 5 s of 720p: **945 s → 501 s** with no training, **268 s** after fine-tuning (with a 0.09% drop on VBench). The first few steps keep full attention.
+    - **Sparse VideoGen.** Heads fall into two kinds: **spatial heads** attend mostly within the same frame, **temporal heads** attend to the same position in other frames. A quick online check picks the kind per head and step, and a data-layout change makes the temporal pattern contiguous in memory. Training-free; in the paper's experiments the first 25% of denoising steps stay dense, as in earlier work. End-to-end up to **2.28×** on CogVideoX-v1.5, **2.33×** on HunyuanVideo (with FP8 attention added), **1.51×** on Wan 2.1.
+
+    **4. Reuse work between steps.** Neighbouring steps produce similar features. TeaCache (on the DiT page) skips a step's transformer when a cheap signal says the output will barely change. Wan's report combines attention caching and CFG caching for **1.62×**.
+
+    **5. Split one video over GPUs.** A 75,000-token sequence does not need to sit on one GPU.
+
+    - **Ulysses**: all-to-all communication so each GPU computes full attention for a subset of heads. Limited by the head count: xDiT notes CogVideoX's 30 heads cap how far Ulysses alone can scale.
+    - **Ring attention**: each GPU keeps a slice of the queries and passes K/V blocks around a ring.
+    - **USP** combines both; Wan uses ring outside and Ulysses inside, plus FSDP for the weights.
+    - **xDiT** measured CogVideoX-5B (49 frames, 720 × 480, 50 steps) at **311 s → 52 s on 12 L40 GPUs** (6.0×). Latency goes down; total GPU-seconds do not.
+
+    **6. Cheaper arithmetic.** FP8 matrix multiplies: Wan reports 1.13× on the DiT (not on the whole pipeline). FlashAttention-3 against FlashAttention-2 on the same HunyuanVideo clip: 945 s against 1,496 s (from the STA paper).
+
+    **7. The VAE.** With 4 steps, decoding is no longer small. Tile it and measure it ([latents section](#latents)).
+
+    **Putting it together.** A 4-step, guidance-free student of Wan 14B would need 4 calls instead of 100: about 27 PFLOP, roughly 70 s on one GPU at the same assumptions, *if* the quality holds. Then sparse attention and caching multiply on top. Always re-check quality after each lever: they interact (caching does little for a 4-step model, there is little left to skip).
+  ru: |
+    **Зачем это нужно.** Полчаса GPU на клип 5 секунд (пример выше) закрывают дорогу большинству продуктов. Общий список рычагов есть в [разделе про стоимость на странице про DiT](../dit-flow-matching/#cost); здесь — рычаги именно для видео, с замеренными цифрами. Каждый бьёт по одному множителю в *шаги × вызовы на шаг × стоимость вызова*.
+
+    **1. Меньше шагов.** Дистилляция шагов работает и для видео ([как она устроена](../dit-flow-matching/#fewstep)): CausVid и Self Forcing используют 4 шага. Это труднее, чем для картинок. Movie Gen пишет, что движение и композиция видео чувствительнее к числу шагов, чем статичная картинка. Без всякого обучения линейно-квадратичное расписание Movie Gen повторяет первые 25 шагов длинного линейного расписания, а остаток покрывает 25 шагами, расставленными по квадратичному закону: 50 шагов, которые близко повторяют 1 000; в статье это названо ускорением до ~20× (на практике авторы используют 50 шагов вместо 250).
+
+    **2. Один вызов на шаг вместо двух.** Classifier-free guidance удваивает число вызовов. Guidance distillation учит модель принимать guidance scale на вход и выдавать результат с guidance за один вызов; у выложенного трансформера HunyuanVideo такой вход есть (`guidance_embeds` в конфиге). Если оставляете настоящий CFG, запускайте условный и безусловный вызовы на двух GPU параллельно («CFG parallel» в xDiT): стоимость та же, задержка вдвое меньше.
+
+    **3. Разреженный attention.** В примере выше на attention приходится 69% вычислений, а при 10 секундах — 81%; в замере из статьи STA он занимает 800 из 945 секунд. Главная цель — он.
+
+    - **Sliding Tile Attention (STA).** Оценки attention в обученных видео-DiT сосредоточены в локальных 3D-окнах. STA смотрит только на соседние тайлы в пространстве и времени и считает тайл за тайлом, чтобы GPU работала эффективно (58,79% MFU). На HunyuanVideo, 5 с в 720p: **945 с → 501 с** без обучения, **268 с** после дообучения (с падением на 0,09% по VBench). Первые несколько шагов остаются с полным attention.
+    - **Sparse VideoGen.** Головы бывают двух видов: **пространственные** смотрят в основном внутри своего кадра, **временные** — на ту же позицию в других кадрах. Быстрая проверка на лету выбирает вид для каждой головы и шага, а смена раскладки данных делает временной шаблон непрерывным в памяти. Без обучения; в экспериментах статьи первые 25% шагов денойзинга остаются плотными, как и в более ранних работах. Ускорение целиком до **2,28×** на CogVideoX-v1.5, **2,33×** на HunyuanVideo (с добавленным FP8 attention), **1,51×** на Wan 2.1.
+
+    **4. Переиспользовать работу между шагами.** Соседние шаги дают похожие признаки. TeaCache (на странице про DiT) пропускает трансформер на шаге, когда дешёвый сигнал говорит, что выход почти не изменится. В отчёте Wan кэширование attention и кэширование CFG вместе дают **1,62×**.
+
+    **5. Разложить одно видео на несколько GPU.** Последовательности из 75 000 токенов не обязательно жить на одной GPU.
+
+    - **Ulysses**: обмен all-to-all, после которого каждая GPU считает полный attention для части голов. Ограничен числом голов: в xDiT отмечено, что 30 голов CogVideoX ограничивают, насколько далеко масштабируется один Ulysses.
+    - **Ring attention**: каждая GPU держит кусок запросов и передаёт блоки K/V по кольцу.
+    - **USP** сочетает оба; Wan ставит ring снаружи и Ulysses внутри, плюс FSDP для весов.
+    - **xDiT** замерил CogVideoX-5B (49 кадров, 720 × 480, 50 шагов): **311 с → 52 с на 12 GPU L40** (6,0×). Задержка падает; суммарные GPU-секунды — нет.
+
+    **6. Дешёвая арифметика.** Умножение матриц в FP8: Wan сообщает 1,13× на DiT (а не на весь пайплайн). FlashAttention-3 против FlashAttention-2 на том же клипе HunyuanVideo: 945 с против 1 496 с (из статьи STA).
+
+    **7. VAE.** При 4 шагах декодирование уже не мелочь. Делите его на тайлы и меряйте ([раздел про латенты](#latents)).
+
+    **Всё вместе.** Ученику Wan 14B на 4 шага без guidance нужно 4 вызова вместо 100: около 27 PFLOP, примерно 70 с на одной GPU при тех же допущениях, *если* качество сохранится. Сверху умножаются разреженный attention и кэширование. После каждого рычага заново проверяйте качество: они взаимодействуют (кэширование почти ничего не даёт модели на 4 шага, там уже нечего пропускать).
+
+# ---------- lead: build vs buy ----------
+h.build: { en: "Build, fine-tune or buy", ru: "Строить, дообучать или покупать" }
+build.teaser: { en: "your cost per second of video against an API price, what decides the choice, and the trap of comparing peak numbers", ru: "ваша стоимость секунды видео против цены API, что решает выбор, и ловушка сравнения пиковых цифр" }
+build.body:
+  en: |
+    **Why it matters.** Video generation is expensive enough that the build-or-buy choice decides whether the product makes money. The general table (API, open weights, train from scratch) and licence notes are on the [DiT page](../dit-flow-matching/#lead). Video adds a few things.
+
+    **Compute your own cost per second of video first.** With the worked example's assumptions: about \$0.28 per output second for Wan 14B at 50 steps with CFG; about \$0.01 for a 4-step guidance-free student, if you have one that is good enough. Then correct for reality: GPUs are not busy all the time (at 50% utilisation, double the numbers), failed and rejected generations count (if users regenerate twice on average, triple them), and someone must run the service. Compare *that* with the API's price per second.
+
+    **What decides it, beyond price:**
+
+    - **Control features.** If the product needs first/last frame, camera paths, editing or a fine-tuned character, check that the API offers them. Open models give you all of them, at the cost of building the serving.
+    - **Latency and streaming.** Interactive products need seconds to first frame. That needs a causal, few-step model (CausVid, Self Forcing) on your own GPUs, or an API that offers streaming.
+    - **Data and rights.** Customer images and videos (faces) may not be allowed to leave your cloud. Check the licence of open weights for commercial use.
+    - **Safety obligations.** With an API, the provider filters and watermarks; with your own model, you must (next block).
+
+    **A typical path:** start with an API to learn what users want, keep a prompt set and a human evaluation protocol from day one, and move high-volume, stable workloads to open weights plus distillation when the numbers say so. The evaluation set is what lets you switch.
+  ru: |
+    **Зачем это нужно.** Генерация видео настолько дорогая, что выбор «строить или покупать» решает, зарабатывает ли продукт. Общая таблица (API, открытые веса, обучение с нуля) и заметки о лицензиях — на [странице про DiT](../dit-flow-matching/#lead). Видео добавляет несколько вещей.
+
+    **Сначала посчитайте свою стоимость секунды видео.** С допущениями из примера выше: около \$0,28 за секунду результата для Wan 14B на 50 шагах с CFG; около \$0,01 для ученика на 4 шага без guidance, если у вас есть достаточно хороший. Потом поправьте на реальность: GPU заняты не всё время (при загрузке 50% удвойте цифры), неудачные и отвергнутые генерации тоже считаются (если пользователи в среднем перегенерируют дважды, утройте), и кто-то должен поддерживать сервис. Сравнивайте с ценой API за секунду *это* число.
+
+    **Что решает, кроме цены:**
+
+    - **Возможности управления.** Если продукту нужны первый/последний кадр, путь камеры, редактирование или дообученный персонаж, проверьте, что API это умеет. Открытые модели дают всё это ценой собственного сервинга.
+    - **Задержка и стриминг.** Интерактивным продуктам нужны секунды до первого кадра. Для этого нужна причинная модель на несколько шагов (CausVid, Self Forcing) на своих GPU или API со стримингом.
+    - **Данные и права.** Картинкам и видео клиентов (лицам) может быть нельзя покидать ваше облако. Проверьте, разрешает ли лицензия открытых весов коммерческое использование.
+    - **Обязательства по безопасности.** С API фильтрует и ставит водяные знаки провайдер; со своей моделью — вы (следующий блок).
+
+    **Обычный путь:** начать с API, чтобы понять, чего хотят пользователи, с первого дня держать набор промптов и протокол оценки людьми, и переносить большие стабильные нагрузки на открытые веса с дистилляцией, когда цифры это оправдывают. Именно набор для оценки позволяет переключаться.
+
+# ---------- lead: training cost ----------
+h.traincost: { en: "Planning the cost of training", ru: "Планирование стоимости обучения" }
+traincost.teaser: { en: "Open-Sora 2.0's $200k budget stage by stage, Movie Gen's scale, and the costs outside the GPU bill", ru: "бюджет Open-Sora 2.0 в $200k по этапам, масштаб Movie Gen и расходы помимо счёта за GPU" }
+traincost.body:
+  en: |
+    **Why it matters.** A Lead is asked "what would it cost us to train our own?" The honest answer is a range with its assumptions, built from published runs.
+
+    **One published budget, stage by stage: Open-Sora 2.0** (an 11B model initialised from the Flux image model; the paper assumes \$2 per H200 GPU-hour):
+
+    <div class="table-wrap">
+
+    | Stage | Data | Iterations | GPUs | GPU-days | Cost |
+    |---|---|---|---|---|---|
+    | 256 px text-to-video | 70M | 85k | 224 | 2,240 | \$107.5k |
+    | 256 px text/image-to-video | 10M | 13k | 192 | 384 | \$18.4k |
+    | 768 px text/image-to-video | 5M | 13k | 192 | 1,536 | \$73.7k |
+    | Total | | | | 4,160 | \$199.6k |
+
+    </div>
+
+    Check the arithmetic: $4{,}160 \times 24 \times 2 = 199{,}680$ dollars. Lessons:
+
+    - **High resolution is where the money goes per sample.** The 768 px stage costs 70% as much as the 256 px stage on a fraction of the data. The paper measures a 129-frame video at 768 px as 40× slower to train than at 256 px, because of quadratic attention.
+    - **Start from an image model.** Open-Sora starts from Flux; Movie Gen and Wan start with text-to-image stages. The concepts are learned where they are cheap.
+    - **Compress harder to save tokens.** Open-Sora's Video DC-AE (4 × 32 × 32) cuts a 5-second 768 px clip at 24 fps from 76k tokens (with HunyuanVideo's VAE) to 19k.
+
+    **The other end of the scale.** Movie Gen (30B) trained on up to 6,144 H100 GPUs. Open-Sora's own comparison puts Movie Gen at about 1.25M H100-hours and Step-Video at about 500k, both *estimated by Open-Sora* from public information, against its own 100k.
+
+    **Costs outside the GPU bill**, often as large in effort:
+
+    - **Data**: licensing, storage of petabytes of video, and the curation pipeline itself (scene detection, OCR, aesthetics, motion, deduplication over millions of clips), plus **captioning** every clip with a VLM: an inference job of its own.
+    - **Failed and exploratory runs**: the published number is one successful run.
+    - **Evaluation**: human raters for every checkpoint you compare.
+    - **People**: a research team, a data team, and infrastructure engineers for a multi-thousand-GPU job.
+
+    A planning formula to sanity-check a proposal: training compute ≈ 3 × (forward FLOPs per sample at that stage's tokens) × (samples seen), summed over stages; divide by a measured throughput, not a peak one.
+  ru: |
+    **Зачем это нужно.** Lead-а спрашивают: «сколько нам будет стоить обучить свою?» Честный ответ — диапазон с допущениями, собранный по опубликованным запускам.
+
+    **Один опубликованный бюджет по этапам: Open-Sora 2.0** (модель на 11B, инициализированная от модели картинок Flux; в статье принято \$2 за GPU-час H200):
+
+    <div class="table-wrap">
+
+    | Этап | Данные | Итерации | GPU | GPU-дни | Стоимость |
+    |---|---|---|---|---|---|
+    | 256 px, text-to-video | 70M | 85k | 224 | 2 240 | \$107,5k |
+    | 256 px, text/image-to-video | 10M | 13k | 192 | 384 | \$18,4k |
+    | 768 px, text/image-to-video | 5M | 13k | 192 | 1 536 | \$73,7k |
+    | Итого | | | | 4 160 | \$199,6k |
+
+    </div>
+
+    Проверим арифметику: $4{,}160 \times 24 \times 2 = 199{,}680$ долларов. Выводы:
+
+    - **Высокое разрешение — это то, куда уходят деньги в пересчёте на пример.** Этап 768 px стоит 70% от этапа 256 px на малой доле данных. В статье замерено, что видео из 129 кадров в 768 px учится в 40× медленнее, чем в 256 px, из-за квадратичного attention.
+    - **Начинайте с модели картинок.** Open-Sora стартует с Flux; Movie Gen и Wan начинают с этапов text-to-image. Понятия выучиваются там, где это дёшево.
+    - **Сжимайте сильнее, чтобы экономить токены.** Video DC-AE в Open-Sora (4 × 32 × 32) сокращает клип 5 секунд в 768 px при 24 fps с 76k токенов (у VAE HunyuanVideo) до 19k.
+
+    **Другой конец шкалы.** Movie Gen (30B) обучали на 6 144 GPU H100 максимум. В сравнении от самих Open-Sora у Movie Gen около 1,25M H100-часов, у Step-Video около 500k — обе цифры *оценены авторами Open-Sora* по открытой информации, против их собственных 100k.
+
+    **Расходы помимо счёта за GPU**, часто такие же большие по усилиям:
+
+    - **Данные**: лицензии, хранение петабайтов видео и сам пайплайн отбора (детекция сцен, OCR, эстетика, движение, дедупликация по миллионам клипов), плюс **подписи** к каждому клипу через VLM — отдельная задача инференса.
+    - **Неудачные и исследовательские запуски**: опубликованная цифра — это один удачный запуск.
+    - **Оценка**: разметчики-люди для каждого сравниваемого чекпойнта.
+    - **Люди**: исследовательская команда, команда данных и инженеры инфраструктуры для задачи на тысячи GPU.
+
+    Формула для проверки предложения на здравый смысл: вычисления на обучение ≈ 3 × (FLOPs прямого прохода на пример при токенах этого этапа) × (просмотренные примеры), сумма по этапам; делить на замеренную производительность, а не на пиковую.
+
+# ---------- lead: safety ----------
+h.safety: { en: "Safety, provenance and rules", ru: "Безопасность, происхождение и правила" }
+safety.teaser: { en: "filters at three points, watermarks against metadata, likeness and consent, regulation in general terms", ru: "фильтры в трёх местах, водяные знаки против метаданных, внешность и согласие, регулирование в общих чертах" }
+safety.body:
+  en: |
+    **Why it matters.** Realistic video of real people is the most abusable thing these models make. A Lead owns the plan for it, and an interviewer will ask.
+
+    **Filter at three points.**
+
+    - **Training data**: remove NSFW and abusive content before training (Wan scores NSFW as part of its filtering).
+    - **Input**: classify prompts, and check uploaded images for real people, minors and public figures, especially for image-to-video, which turns a photo of a real person into a video of them.
+    - **Output**: run safety classifiers on sampled frames of the generated video (and on the audio, if any) before it is shown.
+
+    **Mark what you make. Two complementary tools:**
+
+    - **Content credentials (C2PA)**: "an open technical standard for publishers, creators and consumers to establish the origin and edits of digital content". Signed metadata says what made the file and how it was edited. It is easy to read but can be stripped by re-encoding or a screenshot.
+    - **Invisible watermarks**: Google's SynthID marks images, audio, text and video, is designed to be imperceptible and to survive common changes such as cropping, filters, frame-rate changes and lossy compression. Google states that Veo videos carry SynthID. No watermark is unremovable; treat it as one signal among several.
+
+    Use both: metadata for honest pipelines, the watermark for when metadata is lost.
+
+    **Likeness and consent.** Require consent for any real person in an upload, block public figures by default, and keep the decisions logged. The same rules as for [personal fine-tunes](../gen-fine-tuning/#risk) apply, at higher stakes because video is more convincing.
+
+    **Regulation, in general terms.** Rules that require labelling of AI-generated or manipulated media are spreading, and the EU AI Act includes transparency duties of this kind. Laws differ by country and change often: involve legal early and design marking and logging in from the start, because adding them later means re-processing everything.
+  ru: |
+    **Зачем это нужно.** Реалистичное видео с реальными людьми — то, чем эти модели проще всего злоупотребить. План на этот счёт — зона ответственности Lead-а, и на собеседовании об этом спросят.
+
+    **Фильтровать в трёх местах.**
+
+    - **Данные для обучения**: убрать NSFW и вредный контент до обучения (Wan оценивает NSFW в рамках своей фильтрации).
+    - **Вход**: классифицировать промпты и проверять загруженные картинки на реальных людей, несовершеннолетних и публичных лиц, особенно для image-to-video, который превращает фото реального человека в видео с ним.
+    - **Выход**: прогонять классификаторы безопасности по выборке кадров сгенерированного видео (и по звуку, если он есть) до показа.
+
+    **Маркировать то, что сделано. Два дополняющих друг друга инструмента:**
+
+    - **Content credentials (C2PA)**: «открытый технический стандарт для издателей, авторов и потребителей, позволяющий установить происхождение и правки цифрового контента». Подписанные метаданные говорят, что создало файл и как его редактировали. Их легко прочитать, но их можно потерять при перекодировании или скриншоте.
+    - **Невидимые водяные знаки**: SynthID от Google маркирует картинки, звук, текст и видео; он задуман незаметным и устойчивым к обычным изменениям — обрезке, фильтрам, смене частоты кадров и сжатию с потерями. Google пишет, что видео Veo несут SynthID. Неудаляемых водяных знаков не бывает; считайте его одним сигналом из нескольких.
+
+    Используйте оба: метаданные для честных пайплайнов, водяной знак — для случаев, когда метаданные потеряны.
+
+    **Внешность и согласие.** Требуйте согласия для каждого реального человека на загрузке, по умолчанию блокируйте публичных лиц и логируйте решения. Действуют те же правила, что и для [персональных дообучений](../gen-fine-tuning/#risk), только ставки выше: видео убедительнее.
+
+    **Регулирование в общих чертах.** Правила, требующие маркировать сгенерированные или изменённые ИИ медиа, распространяются, и в EU AI Act есть обязанности прозрачности такого рода. Законы различаются по странам и часто меняются: подключайте юристов рано и закладывайте маркировку и логирование с самого начала, потому что добавить их потом — значит переобработать всё.
+
+# ---------- lead: world models ----------
+h.world: { en: "Where it is going: world models", ru: "Куда всё идёт: world models" }
+world.teaser: { en: "interactive video that responds to actions, in two sentences", ru: "интерактивное видео, которое отвечает на действия, в двух предложениях" }
+world.body:
+  en: |
+    A causal, chunked video model that also takes the user's actions as input becomes an interactive "world model": DeepMind's Genie 3 generates an explorable world frame by frame from a text description and the user's actions, in real time at 24 fps and 720p, and stays consistent for a few minutes. The open problems are the ones from this page, at a harder level: drift over long horizons, memory of what was seen (Genie 3 describes visual memory of about a minute), and the cost of real-time generation.
+  ru: |
+    Причинная видеомодель с генерацией по чанкам, которая принимает на вход ещё и действия пользователя, становится интерактивной «моделью мира» (world model): Genie 3 от DeepMind генерирует мир, по которому можно ходить, кадр за кадром по текстовому описанию и действиям пользователя, в реальном времени при 24 fps и 720p, и остаётся согласованным несколько минут. Открытые проблемы — те же, что на этой странице, только сложнее: дрейф на длинном горизонте, память о том, что уже было видно (Genie 3 описывает визуальную память примерно на минуту), и стоимость генерации в реальном времени.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - **"Generate frames with a strong image model and smooth them afterwards."** Each frame is a separate random draw; smoothing blurs the jitter but cannot make the errors agree. Consistency comes from denoising all frames together (or chunks that attend to the past).
+    - **"Twice as long costs twice as much."** Attention grows with the square of the tokens: for Wan 14B at 720p, 5 → 10 seconds costs 3.2×, and attention goes from 69% to 81% of the compute. Chunked generation is what makes cost linear.
+    - **"Chunked generation with a KV cache solves long video."** It solves cost, not quality. Errors pile up past the training length (drift); CausVid and Self Forcing both report it. Ask how drift is measured, and over what length.
+    - **"FVD went down, so the videos got better."** FVD with I3D features mostly tracks per-frame quality: a clip with severe temporal inconsistency scored *better* than one with mild spatial distortion (310.52 against 317.10). Use temporal metrics, a motion check and human evaluation.
+    - **"Great consistency scores"** for a model that barely moves. Flicker and consistency reward still video; read VBench's dynamic degree next to them.
+    - **Forgetting the multipliers in a cost estimate.** Guidance doubles the calls; frame counts must be $1 + 4k$; and a 4-step model does not make the whole pipeline 12× faster, because the text encoder and the VAE decoder do not shrink.
+    - **Training at full resolution and length from the start.** Published recipes spend most of their steps on low-resolution, short clips and images, and only finish at high resolution, where one sample costs tens of times more.
+  ru: |
+    - **«Сгенерировать кадры сильной моделью картинок и потом сгладить».** Каждый кадр — отдельная случайная выборка; сглаживание размывает дрожание, но не может сделать ошибки согласованными. Согласованность даёт совместное расшумление всех кадров (или чанки, которые смотрят на прошлое).
+    - **«Вдвое длиннее — вдвое дороже».** Attention растёт как квадрат числа токенов: для Wan 14B в 720p переход с 5 на 10 секунд стоит 3,2×, а доля attention растёт с 69% до 81% вычислений. Линейной стоимость делает генерация по чанкам.
+    - **«Генерация по чанкам с KV cache решает длинные видео».** Она решает стоимость, но не качество. За пределами длины обучения копятся ошибки (дрейф); об этом пишут и CausVid, и Self Forcing. Спросите, как меряют дрейф и на какой длине.
+    - **«FVD упал, значит, видео стали лучше».** FVD на признаках I3D в основном следит за качеством кадров: клип с сильной несогласованностью во времени получил оценку *лучше*, чем клип с лёгкими пространственными искажениями (310,52 против 317,10). Используйте метрики во времени, проверку движения и оценку людьми.
+    - **«Отличные оценки согласованности»** у модели, которая почти не двигается. Мерцание и согласованность награждают неподвижное видео; читайте рядом с ними dynamic degree из VBench.
+    - **Забытые множители в оценке стоимости.** Guidance удваивает число вызовов; число кадров должно быть $1 + 4k$; а модель на 4 шага не делает весь пайплайн в 12× быстрее, потому что текстовый энкодер и декодер VAE не уменьшаются.
+    - **Обучение сразу в полном разрешении и полной длине.** Опубликованные рецепты тратят большую часть шагов на короткие клипы в низком разрешении и картинки и только в конце переходят к высокому разрешению, где один пример стоит в десятки раз дороже.
