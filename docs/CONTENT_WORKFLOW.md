@@ -107,7 +107,7 @@ A session can stop at any moment (usage limits, the other machine taking over), 
 | 18 | multimodal-llms (TOPIC_MAP: "Multimodal LLMs") | llm/57 (suggested) | senior | mm- (suggested) | vlm-tokens-numpy | done (fact-checked and published 2026-12-31) |
 | 19 | video-generation (TOPIC_MAP: "Video generation") | gen/25 (suggested) | senior | vgen- (suggested) | video-tokens-numpy | done (fact-checked and published 2026-12-31) |
 | 20 | efficient-attention (TOPIC_MAP: "Efficient attention and new architectures") | llm/17 | senior | ea- | flash-attention-numpy | writing: **Mac** (2026-12-31) |
-| 21 | self-supervised-vision (TOPIC_MAP: "Self-supervised vision"; owner: include DINOv3 in depth) | cv/42 | senior | ssl- | ssl-numpy | taken: **Mac** (2026-12-31) |
+| 21 | self-supervised-vision (TOPIC_MAP: "Self-supervised vision"; owner: include DINOv3 in depth) | cv/42 | senior | ssl- | ssl-numpy | writing: **Mac** (2026-12-31) |
 | 22 | monitoring-drift (TOPIC_MAP: "Monitoring and drift" + "A/B testing") | core/62 | senior | mon- | drift-ab-numpy | taken: **Mac** (2026-12-31) |
 
 **Who works on what (owner's split, 2026-12-31).** Two machines write topics at the same time. The owner gave each one five topics; the table above says which machine owns each row (**Linux** = the Linux desktop session, **Mac** = the MacBook session; the Mac also still owns `vector-search`). Rules:
