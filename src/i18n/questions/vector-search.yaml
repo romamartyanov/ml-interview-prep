@@ -11,13 +11,13 @@ vs-what-ann.key_points:
   en:
     - "Task: given a query vector, find the k stored vectors closest to it (by L2, inner product or cosine)"
     - "Exact (flat, brute-force) search compares with all n vectors: n·d multiply-adds per query, O(nd); for 1M × 768 that is 7.68e8 multiply-adds and 3.07 GB of fp32 to read"
-    - "Exact search is fine up to a few million vectors on CPU or tens of millions on a GPU, and it is the ground truth for measuring ANN"
+    - "As a rough rule of thumb, exact search is fine up to a few million vectors on CPU or tens of millions on a GPU, and it is the ground truth for measuring ANN"
     - "ANN indexes organise vectors in advance so a query touches a small part: IVF (clusters), HNSW (graph), PQ (compressed codes)"
     - "The price is recall below 1: the index can miss true neighbours. Trade-off between recall, latency/QPS, memory and build/update time"
   ru:
     - "Задача: по вектору запроса найти k ближайших сохранённых векторов (по L2, скалярному произведению или косинусу)"
     - "Точный (flat, brute force) поиск сравнивает со всеми n векторами: n·d умножений-сложений на запрос, O(nd); для 1 млн × 768 это 7.68e8 умножений-сложений и 3.07 GB fp32 на чтение"
-    - "Точного поиска хватает до нескольких миллионов векторов на CPU или десятков миллионов на GPU, и он служит эталоном для измерения ANN"
+    - "По грубому правилу, точного поиска хватает до нескольких миллионов векторов на CPU или десятков миллионов на GPU, и он служит эталоном для измерения ANN"
     - "ANN-индексы заранее упорядочивают векторы, чтобы запрос касался малой части: IVF (кластеры), HNSW (граф), PQ (сжатые коды)"
     - "Цена — recall меньше 1: индекс может пропустить настоящих соседей. Компромисс между recall, задержкой/QPS, памятью и временем построения/обновления"
 vs-what-ann.answer:
@@ -26,7 +26,7 @@ vs-what-ann.answer:
 
     **The task.** An embedding model maps texts or images to vectors so that similar meaning gives nearby vectors. Given a query vector, return the $k$ closest stored vectors.
 
-    **Exact search** computes the similarity to all $n$ vectors and keeps the best $k$. Cost: $n \cdot d$ multiply-adds per query. For 1M vectors of 768 numbers: $7.68 \times 10^8$ multiply-adds, and the whole $10^6 \times 768 \times 4$ B = 3.07 GB matrix is read for each query. On a CPU a single query is limited by memory bandwidth (tens of milliseconds); batching many queries turns it into a matrix multiply, which is fast, especially on a GPU.
+    **Exact search** computes the similarity to all $n$ vectors and keeps the best $k$. Cost: $n \cdot d$ multiply-adds per query. For 1M vectors of 768 numbers: $7.68 \times 10^8$ multiply-adds, and the whole $10^6 \times 768 \times 4$ B = 3.07 GB matrix is read for each query. On a CPU a single query is limited by memory bandwidth (roughly 10–60 ms, depending on how much of the bandwidth one query gets); batching many queries turns it into a matrix multiply, which is fast, especially on a GPU.
 
     **ANN indexes** prepare a structure once so each query looks at a small part:
     - **IVF:** k-means clusters; scan only the `nprobe` clusters nearest to the query.
@@ -39,7 +39,7 @@ vs-what-ann.answer:
 
     **Задача.** Модель эмбеддингов переводит тексты или картинки в векторы так, что похожий смысл даёт близкие векторы. По вектору запроса нужно вернуть $k$ ближайших сохранённых векторов.
 
-    **Точный поиск** считает похожесть со всеми $n$ векторами и оставляет $k$ лучших. Цена: $n \cdot d$ умножений-сложений на запрос. Для 1 млн векторов по 768 чисел: $7.68 \times 10^8$ умножений-сложений, и на каждый запрос читается вся матрица $10^6 \times 768 \times 4$ B = 3.07 GB. На CPU одиночный запрос упирается в пропускную способность памяти (десятки миллисекунд); batch из многих запросов превращается в матричное умножение, а оно быстрое, особенно на GPU.
+    **Точный поиск** считает похожесть со всеми $n$ векторами и оставляет $k$ лучших. Цена: $n \cdot d$ умножений-сложений на запрос. Для 1 млн векторов по 768 чисел: $7.68 \times 10^8$ умножений-сложений, и на каждый запрос читается вся матрица $10^6 \times 768 \times 4$ B = 3.07 GB. На CPU одиночный запрос упирается в пропускную способность памяти (грубо 10–60 мс, смотря какую долю пропускной способности получает один запрос); batch из многих запросов превращается в матричное умножение, а оно быстрое, особенно на GPU.
 
     **ANN-индексы** один раз готовят структуру, чтобы каждый запрос смотрел на малую часть:
     - **IVF:** кластеры k-means; просматриваются только `nprobe` кластеров, ближайших к запросу.
@@ -200,7 +200,7 @@ vs-hnsw.answer:
     **Search:**
     1. Start at the entry point on the top layer.
     2. On each upper layer, move greedily to the neighbour closest to the query until nothing is closer; then drop one layer.
-    3. On layer 0, run a beam search with a candidate list of size `efSearch`: expand the closest unexpanded candidate, score its neighbours, keep the best `ef`. Stop when no candidate can improve the list. Return the best $k$.
+    3. On layer 0, run a beam search with a candidate list of size `efSearch`: expand the closest unexpanded candidate, score its neighbours, keep the best `ef`. Stop when the closest unexpanded candidate is farther than the worst of the `ef` in the list. Return the best $k$.
 
     **Parameters:**
     - **M**: links per node. hnswlib suggests 12–48 for most cases. More links: higher recall (especially for high-dimensional data), more memory, slower build.
@@ -211,12 +211,12 @@ vs-hnsw.answer:
   ru: |
     **Главное:** HNSW — граф соседей из слоёв. Поиск жадно спускается с верхних слоёв с длинными связями до полного нижнего слоя, а потом исследует нижний слой небольшим пучком.
 
-    **Устройство.** Слой 0 содержит все векторы, каждый связан с $2M$ ближними векторами. Каждому вектору ещё случайно назначается верхний уровень $\lfloor -\ln U \cdot m_L \rfloor$ с $m_L = 1/\ln M$, поэтому примерно 1 из $M$ векторов есть на слое 1, 1 из $M^2$ — на слое 2, и так далее. Верхние слои редкие, поэтому связи на них длинные: они работают как скоростные трассы.
+    **Устройство.** Слой 0 содержит все векторы, каждый связан не более чем с $2M$ ближними векторами. Каждому вектору ещё случайно назначается верхний уровень $\lfloor -\ln U \cdot m_L \rfloor$ с $m_L = 1/\ln M$, поэтому примерно 1 из $M$ векторов есть на слое 1, 1 из $M^2$ — на слое 2, и так далее. Верхние слои редкие, поэтому связи на них длинные: они работают как скоростные трассы.
 
     **Поиск:**
     1. Начинаем с точки входа на верхнем слое.
     2. На каждом верхнем слое жадно переходим к соседу, ближайшему к запросу, пока ближе никого нет; потом спускаемся на слой ниже.
-    3. На слое 0 запускаем поиск с пучком со списком кандидатов размера `efSearch`: раскрываем ближайшего нераскрытого кандидата, оцениваем его соседей, оставляем `ef` лучших. Останавливаемся, когда ни один кандидат не может улучшить список. Возвращаем $k$ лучших.
+    3. На слое 0 запускаем поиск с пучком со списком кандидатов размера `efSearch`: раскрываем ближайшего нераскрытого кандидата, оцениваем его соседей, оставляем `ef` лучших. Останавливаемся, когда ближайший нераскрытый кандидат дальше худшего из `ef` в списке. Возвращаем $k$ лучших.
 
     **Параметры:**
     - **M** — связей на узел. hnswlib советует 12–48 для большинства случаев. Больше связей: выше recall (особенно на данных большой размерности), больше памяти, медленнее построение.
@@ -313,13 +313,13 @@ vs-brute-force.answer:
 
     **Work per query:** $2 \times 10^6 \times 1{,}024 \approx 2.05 \times 10^9$ multiply-adds. At 50 QPS: about $10^{11}$ multiply-adds per second.
 
-    **CPU, one query at a time.** Each query reads the whole 8.19 GB matrix once. At roughly 50 GB/s of memory bandwidth (a rough figure; servers vary) that is about 160 ms per query, and queries compete for the same bandwidth. 50 QPS one at a time would need about 8.19 GB × 50 ≈ 410 GB/s of reads. Too much for a typical server.
+    **CPU, one query at a time.** Each query reads the whole 8.19 GB matrix once. At roughly 50 GB/s of memory bandwidth (a rough figure; servers vary) that is about 160 ms per query, and queries compete for the same bandwidth. 50 QPS one at a time would need about 8.19 GB × 50 ≈ 410 GB/s of reads. That is most of the theoretical peak of even a large current server socket (12-channel DDR5: about 460–615 GB/s), and sustained bandwidth is lower, so there is no headroom left.
 
     **Batching fixes the bandwidth problem.** Collect queries into small batches (say every 20–50 ms) and compute $QX^\top$: the matrix is read once per batch. The arithmetic, $10^{11}$ multiply-adds per second, is easy for a GPU and possible with BLAS on a multi-core CPU, at the price of the batching delay.
 
     **Options:**
     - **GPU brute force:** 8 GB fits; recall is exactly 1; filters and deletes are trivial. Good if you have the GPU.
-    - **HNSW or IVF on CPU:** a few milliseconds per query at recall around 0.95–0.99, after tuning on your queries. Costs build time and some recall.
+    - **HNSW or IVF on CPU:** roughly a few milliseconds per query at recall around 0.95–0.99 (a rough figure; measure on your data), after tuning on your queries. Costs build time and some recall.
 
     Whatever you choose, keep exact search for the ground truth.
   ru: |
@@ -329,13 +329,13 @@ vs-brute-force.answer:
 
     **Работа на запрос:** $2 \times 10^6 \times 1\,024 \approx 2.05 \times 10^9$ умножений-сложений. При 50 QPS: около $10^{11}$ умножений-сложений в секунду.
 
-    **CPU, по одному запросу.** Каждый запрос один раз читает всю матрицу 8.19 GB. При пропускной способности памяти примерно 50 GB/s (грубая цифра; серверы разные) это около 160 мс на запрос, и запросы делят одну и ту же пропускную способность. 50 QPS по одному потребовали бы около 8.19 GB × 50 ≈ 410 GB/s чтения. Для типичного сервера слишком много.
+    **CPU, по одному запросу.** Каждый запрос один раз читает всю матрицу 8.19 GB. При пропускной способности памяти примерно 50 GB/s (грубая цифра; серверы разные) это около 160 мс на запрос, и запросы делят одну и ту же пропускную способность. 50 QPS по одному потребовали бы около 8.19 GB × 50 ≈ 410 GB/s чтения. Это бо́льшая часть теоретического пика даже крупного современного серверного сокета (12 каналов DDR5: около 460–615 GB/s), а реальная устойчивая пропускная способность ниже, так что запаса не остаётся.
 
     **Batching решает проблему пропускной способности.** Собирайте запросы в маленькие batch (скажем, каждые 20–50 мс) и считайте $QX^\top$: матрица читается один раз на batch. Арифметика, $10^{11}$ умножений-сложений в секунду, легка для GPU и посильна BLAS на многоядерном CPU — ценой задержки на сбор batch.
 
     **Варианты:**
     - **Полный перебор на GPU:** 8 GB влезают; recall ровно 1; фильтры и удаления тривиальны. Хорошо, если GPU есть.
-    - **HNSW или IVF на CPU:** несколько миллисекунд на запрос при recall около 0.95–0.99 после настройки на ваших запросах. Цена — время построения и немного recall.
+    - **HNSW или IVF на CPU:** грубо несколько миллисекунд на запрос при recall около 0.95–0.99 (грубая цифра; измерьте на своих данных) после настройки на ваших запросах. Цена — время построения и немного recall.
 
     Что бы вы ни выбрали, оставьте точный поиск как эталон.
 vs-brute-force.follow_ups:
@@ -352,24 +352,24 @@ vs-filtered.q:
   ru: "Каждый пользователь видит только документы своей команды — около 1% корпуса. Как совместить этот фильтр с ANN-поиском?"
 vs-filtered.key_points:
   en:
-    - "Post-filtering fails: with s = 1%, the top 100 keeps about 1 match; you would need ≈ k / s = 1,000 candidates for k = 10, more if the filter is unrelated to the query"
+    - "Post-filtering fails: with s = 1%, the top 100 keeps about 1 match; you would need ≈ k / s = 1,000 candidates for k = 10 if the filter is independent of the query, more if the allowed documents lie far from it"
     - "Pre-filtering: select the ~1% with a normal index, then exact search on that subset; correct and cheap for selective filters"
-    - "Filtering during graph search: with strict filters HNSW breaks (≈ 2M·s = 0.64 passing neighbours per node at M = 32), islands or 1/s more visited nodes"
+    - "Filtering during graph search: with strict filters HNSW breaks (≈ 2M·s = 0.64 passing neighbours per node at M = 32 if allowed nodes are spread at random), islands or 1/s more visited nodes"
     - "Engines switch by selectivity (Qdrant planner: strict filter → payload index + full rescore; pgvector: exact for low-percentage conditions), or build filter-aware graphs (Qdrant extra edges, ACORN, Filtered-DiskANN)"
     - "Here: partition by team (separate index / partial index / partition key) gives exact isolation; permission filter must be applied at query time, never only post-hoc"
   ru:
-    - "Post-filtering не работает: при s = 1% в top 100 остаётся около 1 совпадения; для k = 10 нужно ≈ k / s = 1 000 кандидатов, больше, если фильтр не связан с запросом"
+    - "Post-filtering не работает: при s = 1% в top 100 остаётся около 1 совпадения; для k = 10 нужно ≈ k / s = 1 000 кандидатов, если фильтр не зависит от запроса, и больше, если разрешённые документы лежат далеко от него"
     - "Pre-filtering: выбрать ~1% обычным индексом, потом точный поиск по подмножеству; корректно и дёшево для строгих фильтров"
-    - "Фильтр во время обхода графа: со строгими фильтрами HNSW ломается (≈ 2M·s = 0.64 прошедших соседа на узел при M = 32), острова или в 1/s раз больше посещённых узлов"
+    - "Фильтр во время обхода графа: со строгими фильтрами HNSW ломается (≈ 2M·s = 0.64 прошедших соседа на узел при M = 32, если разрешённые узлы разбросаны случайно), острова или в 1/s раз больше посещённых узлов"
     - "Движки переключаются по строгости (планировщик Qdrant: строгий фильтр → индекс payload + полный пересчёт; pgvector: точный поиск для условий с малой долей строк) или строят графы с учётом фильтров (доп. рёбра Qdrant, ACORN, Filtered-DiskANN)"
     - "Здесь: разделить по командам (отдельный индекс / частичный индекс / ключ партиции) — точная изоляция; фильтр прав применять во время запроса, а не только после"
 vs-filtered.answer:
   en: |
     **Main point:** a 1% filter is selective enough to break naive approaches. Here I would partition by team, or let the engine pre-filter and search the team's subset exactly. Post-filtering is wrong for permissions.
 
-    **Why post-filtering fails.** Run ANN, then drop documents the user may not see. With 1% passing, the top 100 contains about one allowed document. To fill $k$ = 10 you need roughly $k / s = 10 / 0.01 = 1{,}000$ candidates, and far more if the team's documents are not near the query. You get short or empty result lists.
+    **Why post-filtering fails.** Run ANN, then drop documents the user may not see. With 1% passing, the top 100 contains about one allowed document. To fill $k$ = 10 you need roughly $k / s = 10 / 0.01 = 1{,}000$ candidates if the filter is independent of the query, and far more if the team's documents are not near the query. You get short or empty result lists.
 
-    **Why filtering inside HNSW struggles.** If the search may step only on allowed nodes, each node has about $2M \cdot s$ allowed neighbours on layer 0: with $M$ = 32, $64 \times 0.01 = 0.64$. The allowed nodes form disconnected islands and the search cannot reach most of them. If it walks through all nodes and collects only allowed ones, it visits about $1/s$ = 100× more nodes. Recall or latency collapses.
+    **Why filtering inside HNSW struggles.** If the search may step only on allowed nodes, each node has about $2M \cdot s$ allowed neighbours on layer 0 (if allowed documents are spread at random over the graph): with $M$ = 32, $64 \times 0.01 = 0.64$. The allowed nodes form disconnected islands and the search cannot reach most of them. If it walks through all nodes and collects only allowed ones, it visits about $1/s$ = 100× more nodes. Recall or latency collapses.
 
     **What works:**
     - **Pre-filter + exact search on the subset.** 1% of 10M documents is 100k vectors: exact search over them is cheap (about $10^5 \times 768 \approx 7.7 \times 10^7$ multiply-adds). Qdrant's planner does this for strict filters (payload index, then a complete rescore); pgvector notes exact indexes work well for low-percentage conditions.
@@ -380,9 +380,9 @@ vs-filtered.answer:
   ru: |
     **Главное:** фильтр на 1% достаточно строгий, чтобы сломать наивные подходы. Здесь я бы разделил данные по командам или дал движку сделать pre-filter и точно искать по подмножеству команды. Post-filtering для прав доступа не годится.
 
-    **Почему post-filtering не работает.** Запускаем ANN, потом выкидываем документы, которые пользователю нельзя видеть. Если проходит 1%, в top 100 окажется около одного разрешённого документа. Чтобы набрать $k$ = 10, нужно примерно $k / s = 10 / 0.01 = 1\,000$ кандидатов, и гораздо больше, если документы команды не рядом с запросом. Получаются короткие или пустые списки результатов.
+    **Почему post-filtering не работает.** Запускаем ANN, потом выкидываем документы, которые пользователю нельзя видеть. Если проходит 1%, в top 100 окажется около одного разрешённого документа. Чтобы набрать $k$ = 10, нужно примерно $k / s = 10 / 0.01 = 1\,000$ кандидатов, если фильтр не зависит от запроса, и гораздо больше, если документы команды не рядом с запросом. Получаются короткие или пустые списки результатов.
 
-    **Почему фильтр внутри HNSW буксует.** Если поиску можно наступать только на разрешённые узлы, у каждого узла на слое 0 около $2M \cdot s$ разрешённых соседей: при $M$ = 32 это $64 \times 0.01 = 0.64$. Разрешённые узлы распадаются на несвязанные острова, и поиск до большинства не доходит. Если он идёт через все узлы и собирает только разрешённые, ему приходится посетить примерно в $1/s$ = 100 раз больше узлов. Рушится recall или задержка.
+    **Почему фильтр внутри HNSW буксует.** Если поиску можно наступать только на разрешённые узлы, у каждого узла на слое 0 около $2M \cdot s$ разрешённых соседей (если разрешённые документы разбросаны по графу случайно): при $M$ = 32 это $64 \times 0.01 = 0.64$. Разрешённые узлы распадаются на несвязанные острова, и поиск до большинства не доходит. Если он идёт через все узлы и собирает только разрешённые, ему приходится посетить примерно в $1/s$ = 100 раз больше узлов. Рушится recall или задержка.
 
     **Что работает:**
     - **Pre-filter + точный поиск по подмножеству.** 1% от 10 млн документов — это 100 тыс. векторов: точный поиск по ним дешёвый (около $10^5 \times 768 \approx 7.7 \times 10^7$ умножений-сложений). Планировщик Qdrant так и делает для строгих фильтров (индекс payload, потом полный пересчёт); pgvector отмечает, что точные индексы хороши для условий с малой долей строк.
@@ -788,14 +788,14 @@ vs-choose-stack.key_points:
   en:
     - "Decide by factors, not brand: filtering and tenancy, update rate, need for hybrid/BM25, scale, ops burden and existing stack"
     - "5M × 768 fp32 ≈ 15.4 GB (+ HNSW links): fits pgvector or almost anything"
-    - "pgvector: vectors next to data, SQL filters and joins, transactions; HNSW/IVFFlat; iterative scans on by default for HNSW in 1.0; partial indexes / partitions per tenant; dims ≤ 2,000 (vector)"
+    - "pgvector: vectors next to data, SQL filters and joins, transactions; HNSW/IVFFlat; iterative scans on by default for HNSW in 1.0; partial indexes / partitions per tenant; HNSW/IVFFlat index up to 2,000 dims for vector (4,000 for halfvec)"
     - "FAISS/hnswlib: fastest and flexible, but persistence, updates, filters, serving are on you"
     - "Vector DB (Milvus/Qdrant/Weaviate): filter-aware indexes, quantization, sharding, hybrid; another system to operate. Search engine (Elasticsearch/OpenSearch): BM25 + kNN together, filters during kNN"
     - "Sensible default here: pgvector first, measure recall/latency with real filters; move when a measured limit appears (scale, filter selectivity, QPS, hybrid needs)"
   ru:
     - "Решайте по факторам, а не по бренду: фильтрация и мультитенантность, частота обновлений, нужен ли гибрид/BM25, масштаб, нагрузка на эксплуатацию и текущий стек"
     - "5 млн × 768 fp32 ≈ 15.4 GB (+ связи HNSW): влезает в pgvector и почти куда угодно"
-    - "pgvector: векторы рядом с данными, фильтры и join в SQL, транзакции; HNSW/IVFFlat; в 1.0 итеративное сканирование для HNSW включено по умолчанию; частичные индексы / партиции на клиента; размерность ≤ 2 000 (vector)"
+    - "pgvector: векторы рядом с данными, фильтры и join в SQL, транзакции; HNSW/IVFFlat; в 1.0 итеративное сканирование для HNSW включено по умолчанию; частичные индексы / партиции на клиента; индекс HNSW/IVFFlat — до 2 000 измерений для vector (4 000 для halfvec)"
     - "FAISS/hnswlib: самые быстрые и гибкие, но хранение, обновления, фильтры, сервинг — на вас"
     - "Векторная база (Milvus/Qdrant/Weaviate): индексы с учётом фильтров, квантизация, шардирование, гибрид; ещё одна система в эксплуатации. Поисковый движок (Elasticsearch/OpenSearch): BM25 и kNN вместе, фильтры во время kNN"
     - "Разумный выбор здесь: начать с pgvector, измерить recall/задержку с реальными фильтрами; переходить, когда появится измеренный предел (масштаб, строгость фильтров, QPS, нужда в гибриде)"
@@ -808,7 +808,7 @@ vs-choose-stack.answer:
     **The deciding factors:**
     1. **Permissions per customer.** In Postgres the filter is a `WHERE` clause on data you already have, with row-level security if needed; partial indexes or partitions per large customer give isolation. pgvector 1.0 runs iterative index scans by default for HNSW, so a filter that removes many rows keeps scanning instead of returning too few.
     2. **Updates:** documents change in transactions with their metadata; no sync job between two systems.
-    3. **Hybrid search:** Postgres full-text search is weaker than BM25 in a search engine. If exact terms (codes, names) matter a lot, Elasticsearch/OpenSearch gives BM25 and kNN in one place, with filters applied during kNN.
+    3. **Hybrid search:** Postgres full-text ranking (`ts_rank`) is not BM25: it uses no corpus-wide statistics such as IDF. If exact terms (codes, names) matter a lot, Elasticsearch/OpenSearch gives BM25 and kNN in one place, with filters applied during kNN.
     4. **Ops:** the team already runs Postgres; a new distributed database is another on-call system.
 
     **The others, fairly:**
@@ -824,7 +824,7 @@ vs-choose-stack.answer:
     **Решающие факторы:**
     1. **Права по клиентам.** В Postgres фильтр — это `WHERE` по данным, которые у вас уже есть, при необходимости с row-level security; частичные индексы или партиции для крупных клиентов дают изоляцию. pgvector 1.0 по умолчанию делает итеративное сканирование индекса для HNSW, поэтому фильтр, убирающий много строк, продолжает сканирование, а не возвращает слишком мало.
     2. **Обновления:** документы меняются в транзакциях вместе с метаданными; не нужна синхронизация двух систем.
-    3. **Гибридный поиск:** полнотекстовый поиск Postgres слабее BM25 в поисковом движке. Если точные термины (коды, названия) очень важны, Elasticsearch/OpenSearch даёт BM25 и kNN в одном месте с фильтрами во время kNN.
+    3. **Гибридный поиск:** ранжирование полнотекстового поиска Postgres (`ts_rank`) — не BM25: оно не использует статистику по всему корпусу, например IDF. Если точные термины (коды, названия) очень важны, Elasticsearch/OpenSearch даёт BM25 и kNN в одном месте с фильтрами во время kNN.
     4. **Эксплуатация:** команда уже держит Postgres; новая распределённая база — ещё одна система на дежурствах.
 
     **Остальные, честно:**
