@@ -8,7 +8,17 @@ This is the required process for every new topic (concept page, system-design ca
 - Set the topic's **level** (Mid, Senior or Lead). A topic does not have to start at Mid: hard topics that matter only for Senior or Lead roles are written in full and clearly marked with their level. Such a page may skip the basics and link to the pages that cover them; its questions start at its level.
   - Concept pages have no page-level `level` field yet (only Senior/Lead depth-gated blocks and per-question levels). Before the first Senior- or Lead-only page, add one to the concept schema in `src/content.config.ts` and show it as a badge on the page and in the menu; until then, state the level in the page's opening text.
 - Ask the owner only when a choice is really theirs (for example, which topics come next).
-- **Quality over speed (owner's rule, 2026-12-30).** The owner prepares for real interviews with these pages. Never give writers or fact-checkers tight time limits, and never publish a topic whose fact-check relied on memory instead of sources. If time runs out, keep the work merged locally and publish after a proper fact-check.
+- **Quality over speed (owner's rule, 2026-12-30).** The owner prepares for real interviews with these pages. Never give writers or fact-checkers tight time limits, and never publish a topic whose fact-check relied on memory instead of sources. If time runs out, keep the work on the pushed topic branch and publish after a proper fact-check.
+
+## Branches: one per topic, pushed after every stage (owner's rule, 2026-12-30)
+A session can stop at any moment (usage limits, the other machine taking over), so no intermediate work may live only on one machine.
+- Every topic gets its own branch `concept/<slug>`. **All** of the topic's work goes there: the writer's commits, the lead's review fixes, and the merged fact-check fixes.
+- **Commit and push the topic branch after every stage:** `git push -u origin concept/<slug>`. The stages are the writer done, the review fixes, each fact-check pass merged, and the docs updated. Fact-check passes work on their own branches `review/<slug>-<pass>` (for example `review/vector-search-text`), cut from the topic branch. Push them too once they commit.
+- Only pushes to `main` publish the site (`.github/workflows/deploy.yml`), so pushing these branches is safe.
+- `main` gets the topic **once, at publish time** (step 4), as a `--no-ff` merge of the finished topic branch. Do not merge unfinished topics into `main`, even locally.
+- Mark the topic "writing" in the queue table (below) and push that docs change to `main` when the writer starts, so the other machine knows it is taken.
+- **Resuming after a cut-off:** run `git fetch origin` and look at `git branch -r` for `concept/*` and `review/*` branches. Their last commits show which stage was reached. Continue on that branch.
+- After the topic is published, the merged branches may be deleted (`git push origin --delete concept/<slug>`).
 
 ## 2. Write (one agent per topic, in parallel)
 - One git worktree and branch per topic:
@@ -19,17 +29,19 @@ This is the required process for every new topic (concept page, system-design ca
   (`.worktrees/` is gitignored; `node_modules` is excluded in `.git/info/exclude`.)
 - Start an Opus agent with `docs/agent-briefs/concept.md` plus the task block from step 1 and its own preview port.
 - The writing agent follows `docs/STYLE.md` (plain language, both languages), adds visualisations with tested `logic.ts`, a numpy drill and 12–16 questions, checks screenshots, commits on its branch, and reports the facts it is unsure about.
+- When the writer reports back, the lead pushes the branch (`git push -u origin concept/<slug>`) before reviewing.
 
-## 3. Review and merge (lead)
+## 3. Review (lead, on the topic branch)
 - Check the agent's "unsure" list and the key numbers yourself. Look at 2–3 screenshots.
 - Run the drill under Pyodide as well as with `scripts/check_drill.py`.
-- Merge with `git merge --no-ff concept/<slug>`. Registry conflicts (`VIZ` in `src/content.config.ts`, the VIZ REGISTRY in `src/components/ConceptBody.astro`) are additive: keep both sides.
-- Run `npm test`, `npm run i18n`, `npx astro check` and `npm run build`. Remove the worktree. **Do not push yet:** every push to `main` publishes the public site, so new topics are pushed only after step 4.
+- Bring the topic branch up to date with `git merge origin/main` (inside the topic worktree). Registry conflicts (`VIZ` in `src/content.config.ts`, the VIZ REGISTRY in `src/components/ConceptBody.astro`) and the `crash.astro` `ORDER` list are additive: keep both sides.
+- Make review fixes on the topic branch. Run `npm test`, `npm run i18n`, `npx astro check` and the build. Commit and push the topic branch.
 
-## 4. Independent fact-check (required)
-- A **separate** agent that did not write the content checks every new topic. Start it after the topics are merged, in its own worktree on `review/factcheck-<date>`, with `docs/agent-briefs/factcheck.md` and the list of slugs.
+## 4. Independent fact-check (required), then publish
+- A **separate** agent that did not write the content checks every new topic. It works in its own worktree on a branch `review/<slug>-<pass>` cut from the pushed topic branch, with `docs/agent-briefs/factcheck.md`. Two passes on disjoint files can run in parallel: page text + crash entry, and questions + viz + drill.
 - It verifies facts against primary sources (papers, official docs), recomputes all numbers, runs the chart maths, checks the drills, and checks that the Russian matches the English. It fixes errors in both languages and reports a table of issues with sources.
-- The lead reviews the table, merges, runs all checks and pushes (this publishes the site). Then tell the owner what was wrong and what was confirmed.
+- The lead reviews the table and merges each pass into the topic branch with `--no-ff`, then pushes the topic branch.
+- **Publish:** `git pull` on `main`, then `git merge --no-ff concept/<slug>`. Run all checks, add the batch-history row and the queue and TOPIC_MAP updates, and push `main` (this publishes the site). Watch the deploy and check the pages return HTTP 200. Then tell the owner what was wrong and what was confirmed.
 
 ## 5. Tell the owner
 - Give links to the new pages, a short summary, and the fact-check result (errors found and fixed, claims left as "roughly").
@@ -72,7 +84,7 @@ This is the required process for every new topic (concept page, system-design ca
 | 6 | distributed-training | llm/70 | senior | dist- | parallelism-numpy | done (fact-checked and published 2026-12-30) |
 | 7 | agents | llm/90 | senior | agent- | agent-loop-numpy | done (fact-checked and published 2026-12-30) |
 | 8 | moe | llm/55 | senior | moe- | moe-router-numpy | done (fact-checked and published 2026-12-30) |
-| 9 | vector-search | llm/80 | mid | vs- | ann-numpy | queued |
+| 9 | vector-search | llm/80 | mid | vs- | ann-numpy | writing (started 2026-12-30 on the Mac session) |
 | 10 | cnn-architectures | cv/15 | mid | cnn- | (optional) | queued |
 | 11 | segmentation | cv/35 | mid | seg- | (optional) | queued |
 
