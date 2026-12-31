@@ -99,7 +99,7 @@ A session can stop at any moment (usage limits, the other machine taking over), 
 | 14 | model-serving | core/60 | senior | srv- | serving-numpy | writing (**Linux**, branch concept/model-serving) |
 | 15 | regularization (TOPIC_MAP: "Regularisation in deep learning") | core/22 | mid | reg- | regularization-numpy | done (fact-checked and published 2026-12-31) |
 | 16 | rag (TOPIC_MAP: "RAG") | llm/82 | mid | rag- | rag-retrieval-numpy | done (fact-checked and published 2026-12-31) |
-| 17 | distillation (TOPIC_MAP: "Distillation and small models") | llm/52 | senior | kd- (`dist-` is taken by distributed-training) | distill-numpy | writing (**Mac**, 2026-12-31) |
+| 17 | distillation (TOPIC_MAP: "Distillation and small models") | llm/52 | senior | kd- (`dist-` is taken by distributed-training) | distill-numpy | in fact-check (**Mac**, 2026-12-31; branch `concept/distillation`) |
 | 18 | multimodal-llms (TOPIC_MAP: "Multimodal LLMs") | llm/57 (suggested) | senior | mm- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
 | 19 | video-generation (TOPIC_MAP: "Video generation") | gen/25 (suggested) | senior | vgen- (suggested) | (Mac picks) | taken: **Mac** (2026-12-31) |
 

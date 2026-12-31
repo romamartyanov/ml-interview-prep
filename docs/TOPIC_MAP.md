@@ -67,7 +67,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Distributed training | Data, tensor and pipeline parallelism, FSDP/ZeRO | Senior | Published |
 | Fine-tuning and alignment | SFT, PEFT, RLHF, DPO, GRPO | Senior | Published |
 | Reasoning models | Chain of thought, RL with verifiable rewards, test-time compute, distilling reasoning | Senior | Published (`reasoning-models`, 2026-12-31) |
-| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, `distillation`, writing since 2026-12-31) |
+| Distillation and small models | Logit vs sequence distillation, pruning, when a small tuned model beats a big prompted one | Senior | Taken (Mac, `distillation`, in fact-check since 2026-12-31) |
 | Model merging and continual learning | Weight averaging, task arithmetic, catastrophic forgetting, continued pretraining on new domains | Senior | New idea |
 | Quantization | Number formats, GPTQ/AWQ, fp8, what breaks | Senior | Published |
 | Inference optimization | Batching, paged attention, serving engines, latency vs throughput | Senior | Published |
