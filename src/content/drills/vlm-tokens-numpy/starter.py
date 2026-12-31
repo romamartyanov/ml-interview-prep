@@ -20,6 +20,7 @@ def count_tokens(h, w, strategy, size=336, p=14, grid=(2, 2), global_view=True,
     # "resize":  the image is resized to size × size → (size // p) ** 2
     # "anyres":  grid = (rows, cols) tiles of size × size, plus one global view of size × size
     #            if global_view and there is more than one tile; each pass gives (size // p) ** 2
+    #            (the simple count: no padding removal or newline tokens as in Hugging Face's LLaVA-NeXT)
     # "dynamic": smart_resize with factor = 2 * p, then (H / p) * (W / p) patches merged 2 × 2
     # raise ValueError for an unknown strategy
     raise NotImplementedError
