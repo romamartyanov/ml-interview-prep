@@ -69,6 +69,9 @@ export const VIZ = [
   "AgentReliability",
   "RouterPlayground",
   "MoeCalculator",
+  "AnnExplorer",
+  "AnnRecallLab",
+  "VectorMemoryCalc",
   "CnnBlockLab",
   "ResidualFlow",
 ] as const;
