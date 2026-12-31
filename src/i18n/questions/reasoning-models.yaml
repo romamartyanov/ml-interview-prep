@@ -782,3 +782,584 @@ rsn-majority-vote.follow_ups:
     - "Зачем брать нечётное N при голосовании двух вариантов и важно ли это, когда разных ответов много?"
     - "Как взвешивать голоса, например по уверенности модели или оценке reward model?"
     - "Как найти на eval-наборе вопросы, где голосование делает хуже?"
+
+rsn-eval-gap.q:
+  en: "A model card reports about 55% pass@1 on AIME 2024 for an open 7B reasoning model. Your internal harness gives 33%. Before you blame the model card, what do you check, and how should a reasoning model be evaluated?"
+  ru: "В карточке открытой reasoning-модели на 7B указано около 55% pass@1 на AIME 2024. Ваш внутренний харнесс даёт 33%. Прежде чем винить карточку модели, что вы проверите и как вообще нужно оценивать reasoning-модель?"
+rsn-eval-gap.key_points:
+  en:
+    - "Decoding: greedy decoding makes long-output reasoning models repeat (the R1 paper says so); use the card's settings (R1: temperature 0.6, top-p 0.95)"
+    - "Max tokens: R1 evaluated with up to 32,768 generated tokens; a 4k–8k limit cuts off hard problems before the answer; check the share of finish_reason = length"
+    - "Prompt and template: the right chat template, no system prompt for R1, the answer directive ('put your final answer within \\boxed{}'), the response starting with <think>"
+    - "Answer extraction: parse the final answer, not the first number in the thinking; count extraction failures"
+    - "Noise: 30 problems, one problem = 3.3 points; one sample per problem has a standard error of about 9 points at p ≈ 0.5; 16 samples bring the sampling part to about 2.3"
+    - "Report pass@1 averaged over k samples (R1: k = 4–64), say which metric (pass@1 vs majority vote over 64 samples), which year (AIME 2024 vs 2025), and watch contamination of old benchmarks"
+  ru:
+    - "Декодирование: greedy заставляет reasoning-модели с длинным выводом повторяться (так сказано в статье R1); используйте настройки из карточки (R1: temperature 0.6, top-p 0.95)"
+    - "Max tokens: R1 оценивали с генерацией до 32 768 токенов; лимит 4k–8k обрезает трудные задачи до ответа; проверьте долю finish_reason = length"
+    - "Промпт и шаблон: правильный chat template, для R1 без системного промпта, указание про ответ («put your final answer within \\boxed{}»), ответ начинается с <think>"
+    - "Извлечение ответа: разбирать финальный ответ, а не первое число в размышлении; считать неудачные извлечения"
+    - "Шум: 30 задач, одна задача = 3,3 пункта; один сэмпл на задачу даёт стандартную ошибку около 9 пунктов при p ≈ 0,5; 16 сэмплов снижают часть от сэмплирования примерно до 2,3"
+    - "Указывайте pass@1, усреднённый по k сэмплам (R1: k = 4–64), какую метрику (pass@1 или голосование по 64 сэмплам), какой год (AIME 2024 или 2025), и помните про contamination старых бенчмарков"
+rsn-eval-gap.answer:
+  en: |
+    **Main point:** a 22-point gap on a 30-problem benchmark is usually the harness, not the model. Reasoning models are very sensitive to decoding settings, output length, the prompt and how you extract the answer. Match the card's setup first, then measure noise properly.
+
+    **Ranked checks:**
+
+    1. **Max tokens.** Reasoning traces on AIME problems are often 10k+ tokens. The R1 paper evaluated with a 32,768-token generation limit. With a 4,096 or 8,192 limit, hard problems are cut off before the answer and scored wrong. *Check:* the share of responses with `finish_reason = length`. This alone can explain most of the gap.
+
+    2. **Decoding.** The R1 paper says greedy decoding makes long-output reasoning models repeat more and gives unstable results. It used temperature 0.6 and top-p 0.95. Qwen3's card also warns against greedy decoding. *Check:* use the card's sampling settings exactly.
+
+    3. **Prompt and template.**
+       - Use the model's own chat template.
+       - R1's card says: no system prompt, put all instructions in the user turn, and for maths add "Please reason step by step, and put your final answer within `\boxed{}`".
+       - The card also recommends forcing the response to start with `<think>\n`, because the model sometimes skips thinking.
+
+    4. **Answer extraction.** A parser that takes the first number, or the last number in the whole text including the thinking, fails often. *Check:* log extraction failures and read 20 graded-wrong outputs. Many "wrong" answers are right but formatted differently.
+
+    5. **Which number is being compared.**
+       - pass@1 averaged over $k$ samples, or majority vote over 64 samples? R1-Zero's AIME 2024 score was 71.0% pass@1 but 86.7% by majority vote.
+       - AIME 2024 or AIME 2025? Different problems, different difficulty.
+       - The card's harness may also count answers that its own parser accepts.
+
+    **Noise.** AIME has 30 problems, so one problem is $100 / 30 ≈ 3.3$ points. With one sample per problem and a per-problem pass rate near 0.5, the standard error from sampling alone is
+    $$\sqrt{\frac{0.25}{30 \times k}}.$$
+    In words: the variance of one yes/no result, averaged over 30 problems and $k$ samples each.
+    - $k = 1$: $\sqrt{0.25 / 30} ≈ 0.091$, about ±9 points.
+    - $k = 16$: $≈ 0.023$, about ±2.3 points.
+    - $k = 64$: $≈ 0.011$.
+
+    So a single run can easily be 10 points off. This is why the R1 paper reports pass@1 as the mean over $k$ samples ($k$ from 4 to 64, depending on the test set size).
+
+    **How to evaluate a reasoning model properly:**
+    - Use the recommended sampling settings and a long enough max length. Report both.
+    - Report pass@1 averaged over $k$ samples, with a confidence interval.
+    - Report the token count too: accuracy at what thinking cost.
+    - Use several benchmarks of different kinds: AIME and MATH-500 for maths, GPQA Diamond for science questions, LiveCodeBench for code.
+    - Prefer benchmarks made after the model's training cutoff. LiveCodeBench lets you pick problems by date. Old AIME sets may be in the training data (contamination).
+    - Keep a frozen harness and re-run the model card's own numbers with it before comparing models.
+  ru: |
+    **Главное:** разница в 22 пункта на бенчмарке из 30 задач обычно говорит о харнессе, а не о модели. Reasoning-модели очень чувствительны к настройкам декодирования, длине вывода, промпту и способу извлечения ответа. Сначала повторите постановку из карточки, потом правильно измерьте шум.
+
+    **Проверки по вероятности:**
+
+    1. **Max tokens.** Рассуждения на задачах AIME часто длиннее 10k токенов. В статье R1 оценивали с лимитом генерации 32 768 токенов. С лимитом 4 096 или 8 192 трудные задачи обрезаются до ответа и считаются неверными. *Проверка:* доля ответов с `finish_reason = length`. Одно это может объяснить большую часть разницы.
+
+    2. **Декодирование.** В статье R1 сказано, что greedy заставляет reasoning-модели с длинным выводом больше повторяться и даёт нестабильные результаты. Там использовали temperature 0.6 и top-p 0.95. Карточка Qwen3 тоже предупреждает против greedy. *Проверка:* используйте ровно настройки сэмплирования из карточки.
+
+    3. **Промпт и шаблон.**
+       - Используйте собственный chat template модели.
+       - Карточка R1 говорит: без системного промпта, все инструкции в реплике пользователя, а для математики добавить «Please reason step by step, and put your final answer within `\boxed{}`».
+       - Ещё карточка советует заставлять ответ начинаться с `<think>\n`, потому что модель иногда пропускает размышление.
+
+    4. **Извлечение ответа.** Парсер, который берёт первое число или последнее число во всём тексте вместе с размышлением, часто ошибается. *Проверка:* логируйте неудачные извлечения и прочитайте 20 ответов, засчитанных как неверные. Многие «неверные» ответы верны, просто иначе оформлены.
+
+    5. **Какое число сравнивается.**
+       - pass@1, усреднённый по $k$ сэмплам, или голосование по 64 сэмплам? У R1-Zero на AIME 2024 было 71,0% pass@1, но 86,7% при голосовании.
+       - AIME 2024 или AIME 2025? Разные задачи, разная сложность.
+       - Харнесс авторов карточки может засчитывать ответы, которые принимает их собственный парсер.
+
+    **Шум.** В AIME 30 задач, значит одна задача — это $100 / 30 ≈ 3{,}3$ пункта. При одном сэмпле на задачу и доле успеха на задаче около 0,5 стандартная ошибка только от сэмплирования равна
+    $$\sqrt{\frac{0{,}25}{30 \times k}}.$$
+    Словами: дисперсия одного результата «да/нет», усреднённая по 30 задачам и $k$ сэмплам на каждую.
+    - $k = 1$: $\sqrt{0{,}25 / 30} ≈ 0{,}091$, около ±9 пунктов.
+    - $k = 16$: $≈ 0{,}023$, около ±2,3 пункта.
+    - $k = 64$: $≈ 0{,}011$.
+
+    Так что один прогон легко ошибается на 10 пунктов. Поэтому статья R1 даёт pass@1 как среднее по $k$ сэмплам ($k$ от 4 до 64 в зависимости от размера тестового набора).
+
+    **Как правильно оценивать reasoning-модель:**
+    - Используйте рекомендованные настройки сэмплирования и достаточный max length. Указывайте и то, и другое.
+    - Указывайте pass@1, усреднённый по $k$ сэмплам, с доверительным интервалом.
+    - Указывайте и число токенов: какая точность при какой цене размышления.
+    - Берите несколько бенчмарков разного типа: AIME и MATH-500 для математики, GPQA Diamond для научных вопросов, LiveCodeBench для кода.
+    - Предпочитайте бенчмарки, сделанные после даты среза обучения модели. LiveCodeBench позволяет выбирать задачи по дате. Старые наборы AIME могут быть в обучающих данных (contamination).
+    - Держите замороженный харнесс и сначала воспроизведите им числа из карточки, а уже потом сравнивайте модели.
+rsn-eval-gap.follow_ups:
+  en:
+    - "After fixing max tokens and sampling you get 51% ± 2.5. Is that a match with 55%?"
+    - "How would you compare two reasoning models fairly when one uses twice as many thinking tokens?"
+    - "Your product's prompts look nothing like AIME. How would you build a reasoning eval for them?"
+  ru:
+    - "После исправления max tokens и сэмплирования у вас 51% ± 2,5. Это совпадает с 55%?"
+    - "Как честно сравнить две reasoning-модели, если одна тратит вдвое больше токенов на размышление?"
+    - "Промпты вашего продукта совсем не похожи на AIME. Как построить для них eval рассуждений?"
+
+# ---------------- Lead ----------------
+rsn-adopt.q:
+  en: "Your product team wants to switch a customer-facing assistant to a reasoning model because 'it scores higher on benchmarks'. You own the decision. How do you decide whether, where and how to use it?"
+  ru: "Продуктовая команда хочет перевести клиентского ассистента на reasoning-модель, потому что «у неё выше баллы на бенчмарках». Решение за вами. Как вы решите, нужно ли, где и как её использовать?"
+rsn-adopt.key_points:
+  en:
+    - "Start from a task audit: split traffic into segments (lookup, extraction, multi-step policy questions, maths or code, planning) with real volumes; reasoning helps the multi-step ones"
+    - "For each segment, measure accuracy against thinking budget (no thinking, small, medium, large) on your own eval set, not public benchmarks"
+    - "Decide by cost per resolved task including the cost of errors: e.g. \\$0.065 vs \\$0.005 per request, 90% vs 70% correct, \\$2 per wrong answer → \\$0.265 vs \\$0.605; break-even at \\$0.30 per error"
+    - "Latency SLA: hidden thinking means a long blank wait; check p50 and p95 against the SLA; stream a progress signal or summary"
+    - "Routing: send easy segments to a non-thinking model or mode, hard ones to thinking; or a cascade that escalates on low confidence or a failed check; hybrid models (Qwen3, several APIs) expose a thinking switch or budget"
+    - "Roll out with an online A/B test (resolution rate, escalations, CSAT, latency, cost), caps on thinking tokens, and dashboards of thinking tokens per segment"
+  ru:
+    - "Начать с аудита задач: разбить трафик на сегменты (поиск фактов, извлечение данных, многошаговые вопросы по правилам, математика или код, планирование) с реальными объёмами; рассуждения помогают многошаговым"
+    - "Для каждого сегмента измерить точность в зависимости от бюджета на размышление (без размышления, малый, средний, большой) на своём eval-наборе, а не на публичных бенчмарках"
+    - "Решать по стоимости решённой задачи с учётом цены ошибок: например, \\$0,065 против \\$0,005 за запрос, 90% против 70% верных, \\$2 за неверный ответ → \\$0,265 против \\$0,605; точка безубыточности — \\$0,30 за ошибку"
+    - "SLA по задержке: скрытое размышление — это долгое пустое ожидание; сверить p50 и p95 с SLA; показывать прогресс или краткое изложение"
+    - "Маршрутизация: простые сегменты — модели или режиму без размышления, сложные — с размышлением; или каскад, который эскалирует при низкой уверенности или проваленной проверке; гибридные модели (Qwen3, ряд API) дают переключатель или бюджет размышления"
+    - "Выкатка через онлайн A/B-тест (доля решённых, эскалации, CSAT, задержка, стоимость), лимиты на токены размышления и дашборды токенов размышления по сегментам"
+rsn-adopt.answer:
+  en: |
+    **Main point:** "higher on benchmarks" is not a reason. Reasoning models win on multi-step problems and only add cost and latency on simple ones. So decide per segment of traffic, by cost per resolved task within the latency limit, and route between thinking and non-thinking.
+
+    **1. Task audit.** Take a few thousand real conversations and label them by type and volume. For example:
+    - 50% simple lookups ("where is my order?");
+    - 25% extraction or form filling;
+    - 20% multi-step policy questions (refund rules with exceptions);
+    - 5% calculations or troubleshooting.
+
+    Reasoning will mostly help the last two. If they are 25% of traffic, switching everything means paying 13× for the other 75% with no gain.
+
+    **2. Accuracy against thinking budget, per segment.** Build an eval set per segment from your own data (not AIME). Run the candidate at several budgets: no thinking, about 1k, 4k and 16k thinking tokens, plus the current model. Plot accuracy against tokens spent. Typical shape: simple segments are flat from the start; multi-step segments rise and then level off. The knee of that curve is your budget.
+
+    **3. Cost per resolved task, not per request.** Use the made-up numbers from the cost question: \$0.065 per reasoning request versus \$0.005. Say accuracy is 90% versus 70% on the hard segment, and each wrong answer costs \$2 (a human agent picks it up):
+    - reasoning: $0.065 + 0.10 \times 2 =$ \$0.265 per task;
+    - normal: $0.005 + 0.30 \times 2 =$ \$0.605 per task.
+
+    Reasoning wins on that segment. The break-even is where $0.065 + 0.1x = 0.005 + 0.3x$, so $x =$ \$0.30 per error. If a mistake costs less than that, stay with the normal model.
+
+    **4. Latency SLA.** At 6,300 tokens and 50 tokens/s, a request takes about 2 minutes. Check p50 and p95 per segment against the SLA. For chat, show progress or a thinking summary, or cap the budget. For async work (email replies, back-office), latency matters less, so reasoning fits better.
+
+    **5. Routing design:**
+    - **Router.** A small classifier, or rules on intent, sends each request to thinking or non-thinking. Hybrid models such as Qwen3 have both modes in one model, and several APIs expose a thinking budget or effort level.
+    - **Cascade.** Answer with the fast model first. Escalate to reasoning when confidence is low, a check fails (a policy validator, a schema, a calculation) or the user rephrases.
+    - Measure router mistakes. A hard question sent to the fast model costs an error. An easy one sent to reasoning costs money.
+
+    **6. Rollout and guardrails.**
+    - Online A/B test: resolution rate, escalation rate, CSAT, p95 latency, cost per conversation.
+    - Caps: max thinking tokens per segment, a total max tokens limit, alerts on the thinking-token distribution.
+    - Re-run the budget curves for every new model version.
+
+    **What would change my mind:** if the eval shows the reasoning model gains even on simple segments (for example fewer policy mistakes), or the vendor price drops enough. Then route more traffic to it.
+  ru: |
+    **Главное:** «выше на бенчмарках» — не причина. Reasoning-модели выигрывают на многошаговых задачах, а на простых только добавляют стоимость и задержку. Поэтому решайте по сегментам трафика, по стоимости решённой задачи в рамках лимита задержки, и маршрутизируйте между режимами с размышлением и без.
+
+    **1. Аудит задач.** Возьмите несколько тысяч реальных диалогов и разметьте их по типу и объёму. Например:
+    - 50% простых запросов («где мой заказ?»);
+    - 25% извлечения данных или заполнения форм;
+    - 20% многошаговых вопросов по правилам (правила возврата с исключениями);
+    - 5% расчётов или поиска неисправностей.
+
+    Рассуждения в основном помогут последним двум. Если это 25% трафика, перевод всего трафика значит платить в 13 раз больше за остальные 75% без выигрыша.
+
+    **2. Точность в зависимости от бюджета размышления, по сегментам.** Соберите eval-набор для каждого сегмента из своих данных (не AIME). Прогоните кандидата при нескольких бюджетах: без размышления, около 1k, 4k и 16k токенов размышления, плюс текущую модель. Постройте точность в зависимости от потраченных токенов. Типичная форма: простые сегменты плоские с самого начала; многошаговые растут и потом выходят на плато. Излом кривой — ваш бюджет.
+
+    **3. Стоимость решённой задачи, а не запроса.** Возьмём условные числа из вопроса про стоимость: \$0,065 за запрос reasoning против \$0,005. Пусть на сложном сегменте точность 90% против 70%, а каждый неверный ответ стоит \$2 (его подхватывает человек):
+    - reasoning: $0{,}065 + 0{,}10 \times 2 =$ \$0,265 за задачу;
+    - обычная: $0{,}005 + 0{,}30 \times 2 =$ \$0,605 за задачу.
+
+    На этом сегменте reasoning выигрывает. Точка безубыточности там, где $0{,}065 + 0{,}1x = 0{,}005 + 0{,}3x$, то есть $x =$ \$0,30 за ошибку. Если ошибка стоит меньше, оставайтесь на обычной модели.
+
+    **4. SLA по задержке.** При 6 300 токенах и 50 токенах/с запрос идёт около 2 минут. Сверьте p50 и p95 по сегментам с SLA. Для чата показывайте прогресс или краткое изложение размышления либо ограничьте бюджет. Для асинхронной работы (ответы на почту, бэк-офис) задержка важна меньше, и reasoning подходит лучше.
+
+    **5. Дизайн маршрутизации:**
+    - **Роутер.** Маленький классификатор или правила по намерению (intent) отправляют каждый запрос в режим с размышлением или без. Гибридные модели вроде Qwen3 держат оба режима в одной модели, а ряд API даёт бюджет размышления или уровень усилия (effort).
+    - **Каскад.** Сначала отвечает быстрая модель. Эскалация к reasoning, когда уверенность низкая, не прошла проверка (валидатор правил, схема, расчёт) или пользователь переформулирует вопрос.
+    - Измеряйте ошибки роутера. Сложный вопрос, отправленный быстрой модели, стоит ошибки. Простой, отправленный reasoning, стоит денег.
+
+    **6. Выкатка и ограничители.**
+    - Онлайн A/B-тест: доля решённых, доля эскалаций, CSAT, задержка p95, стоимость диалога.
+    - Лимиты: максимум токенов размышления по сегментам, общий лимит max tokens, алерты на распределение токенов размышления.
+    - Перестраивайте кривые бюджета для каждой новой версии модели.
+
+    **Что изменило бы моё решение:** если eval покажет, что reasoning-модель выигрывает даже на простых сегментах (например, меньше ошибок по правилам), или цена поставщика заметно упадёт. Тогда больше трафика можно отправлять к ней.
+rsn-adopt.follow_ups:
+  en:
+    - "How would you train or tune the router, and what labels would you use?"
+    - "The vendor's 'effort' setting is a black box. How do you pick a level?"
+    - "Six months later the reasoning share of traffic has crept from 25% to 60%. What do you investigate?"
+  ru:
+    - "Как обучить или настроить роутер и какую разметку для него использовать?"
+    - "Настройка effort у поставщика — чёрный ящик. Как выбрать уровень?"
+    - "Через полгода доля трафика через reasoning выросла с 25% до 60%. Что вы будете расследовать?"
+
+rsn-build-buy.q:
+  en: "Your company needs strong reasoning for an internal domain task (for example, checking engineering calculations). Options: a vendor API reasoning model, a self-hosted open distilled model, distilling your own small model, or running your own RLVR. How do you choose?"
+  ru: "Компании нужны сильные рассуждения для внутренней доменной задачи (например, проверки инженерных расчётов). Варианты: reasoning-модель поставщика через API, открытая дистиллированная модель на своих серверах, дистилляция своей маленькой модели или собственный RLVR. Как выбрать?"
+rsn-build-buy.key_points:
+  en:
+    - "API reasoning model: best quality, fastest start; pay per token including hidden thinking; raw chain often hidden; data governance, rate limits and model changes outside your control"
+    - "Open distilled model (e.g. DeepSeek-R1 distills, Qwen3): data stays in-house, you control versions and can fine-tune; you must serve long outputs (KV cache, throughput); check each model's licence (R1 weights are MIT; distills inherit the base model's licence)"
+    - "Own distillation: SFT a small model on long traces from a strong teacher; R1 showed distillation beats direct RL on small models; vendor terms often forbid training on their outputs, and closed APIs hide raw chains anyway"
+    - "Own RLVR: only if your task has a reliable automatic checker and no available model is good enough; needs RL infrastructure, a verifier, compute and a team with RL experience"
+    - "Rough volume math (made-up prices): 1M requests × 6,300 output tokens = 6.3B tokens a month = \\$63k at 10 \\$/M; self-hosting a 7B at an assumed 1,500 tokens/s per GPU ≈ 1,170 GPU-hours ≈ \\$2.9k at \\$2.5/GPU-hour, before redundancy and engineers"
+    - "Staged path: start with the API to prove value and collect data and an eval set; move volume to an open or distilled model when the eval shows parity; RLVR last, for the checkable gap"
+  ru:
+    - "API reasoning-модель: лучшее качество, самый быстрый старт; оплата за токены, включая скрытое размышление; сырая цепочка часто скрыта; управление данными, лимиты запросов и смена модели вне вашего контроля"
+    - "Открытая дистиллированная модель (например, дистилляты DeepSeek-R1, Qwen3): данные остаются у вас, вы управляете версиями и можете дообучать; нужно сервить длинный вывод (KV cache, пропускная способность); проверить лицензию каждой модели (веса R1 под MIT; дистилляты наследуют лицензию базовой модели)"
+    - "Своя дистилляция: SFT маленькой модели на длинных рассуждениях сильного учителя; R1 показала, что на маленьких моделях дистилляция лучше прямого RL; условия поставщиков часто запрещают обучаться на их выходах, а закрытые API и так скрывают сырые цепочки"
+    - "Свой RLVR: только если у задачи есть надёжная автоматическая проверка и ни одна доступная модель не справляется; нужны инфраструктура RL, verifier, вычисления и команда с опытом RL"
+    - "Грубый расчёт по объёму (условные цены): 1M запросов × 6 300 выходных токенов = 6,3B токенов в месяц = \\$63k по 10 \\$/M; свой сервинг 7B при условных 1 500 токенов/с на GPU ≈ 1 170 GPU-часов ≈ \\$2,9k по \\$2,5 за GPU-час, без резерва и зарплат инженеров"
+    - "Поэтапный путь: начать с API, чтобы доказать ценность и собрать данные и eval-набор; переносить объём на открытую или дистиллированную модель, когда eval покажет паритет; RLVR — последним, для проверяемого разрыва"
+rsn-build-buy.answer:
+  en: |
+    **Main point:** buy first, build later, and only build the parts where you have an edge. An API gets you quality on day one. An open or distilled model cuts cost and keeps data in-house once you know what "good enough" means. Your own RLVR is the most expensive option. It only makes sense when you have a reliable checker and a gap nobody else fills.
+
+    **The options:**
+
+    | Option | Gains | Costs and risks |
+    |---|---|---|
+    | API reasoning model | best quality now, no infra | price per token including hidden thinking; raw chain often hidden; data leaves your network; vendor changes the model |
+    | Open distilled model, self-hosted | data stays in; fixed versions; can fine-tune | serving long outputs; usually below frontier quality; licence checks |
+    | Own distillation | small, cheap model tuned to your domain | needs a teacher whose outputs you may legally use; data curation |
+    | Own RLVR | can go beyond any teacher on your checkable task | verifier, RL infra, compute, rare skills; slow |
+
+    **Facts that shape the choice:**
+    - **Distillation beats RL for small models.** In the R1 paper, SFT of Qwen-32B on about 800k R1 samples gave 72.6 on AIME 2024. Large-scale RL on the same base gave 47.0.
+    - **Small curated data goes far.** s1 fine-tuned a 32B model on only 1,000 reasoning traces and added "budget forcing" (appending "Wait" to make it think longer). It got strong maths results. So a few thousand good domain traces may be enough to start.
+    - **Licences and terms.** DeepSeek-R1's weights are MIT-licensed; the Qwen- and Llama-based distills also carry their base model's licence. Many vendor terms forbid using outputs to train competing models. Closed APIs also hide the raw chain, so you can't distil it anyway. Legal review comes before data collection.
+
+    **Rough volume math** (all prices and speeds are assumptions, check them):
+    - 1M requests a month × 6,300 output tokens = 6.3B output tokens.
+    - API at 10 \$ per 1M output tokens: $6.3 \times 10^9 \times 10 / 10^6 =$ \$63,000 a month.
+    - Self-hosted 7B distill at an assumed 1,500 output tokens/s per GPU: $6.3 \times 10^9 / 1{,}500 ≈ 4.2$M GPU-seconds ≈ 1,170 GPU-hours. At \$2.5 per GPU-hour that is about \$2,900.
+    - Add headroom for peaks and redundancy (say 3×, so about \$9k) and one or two engineers to run it. The engineers can cost more than the GPUs. Self-hosting pays off at high volume, or when data rules require it.
+
+    **When own RLVR is worth it:**
+    - The task has an **automatic checker you trust**: for engineering calculations, recompute the result; for code, run tests.
+    - Distillation from the best permitted teacher has **plateaued** below what you need.
+    - You have the **team and compute**: RL infra, a fast rollout engine, verifier engineering. Expect months, not weeks.
+
+    **Recommended path:**
+    1. **API first.** Build the domain eval set and collect real queries. Learn the accuracy-versus-thinking-budget curve.
+    2. **Open model second.** Try the best open reasoning model with an allowed licence. Fine-tune or distil it on curated traces. Switch volume once it matches on your eval.
+    3. **RLVR last,** on top of the distilled model, aimed at the checkable cases it still fails.
+
+    **Stop rule:** if the open model stays more than a few points below the API on the cases that matter, keep the API for those and route only the easy ones in-house.
+  ru: |
+    **Главное:** сначала купить, потом строить, и строить только там, где у вас есть преимущество. API даёт качество с первого дня. Открытая или дистиллированная модель снижает стоимость и держит данные внутри, когда вы уже знаете, что значит «достаточно хорошо». Свой RLVR — самый дорогой вариант. Он имеет смысл, только если есть надёжная проверка и разрыв, который никто другой не закрывает.
+
+    **Варианты:**
+
+    | Вариант | Что даёт | Цена и риски |
+    |---|---|---|
+    | API reasoning-модель | лучшее качество сейчас, без инфраструктуры | оплата за токены, включая скрытое размышление; сырая цепочка часто скрыта; данные уходят из вашей сети; поставщик меняет модель |
+    | Открытая дистиллированная модель на своих серверах | данные внутри; фиксированные версии; можно дообучать | сервинг длинного вывода; обычно ниже фронтира по качеству; проверка лицензий |
+    | Своя дистилляция | маленькая дешёвая модель под ваш домен | нужен учитель, чьи выходы можно законно использовать; курирование данных |
+    | Свой RLVR | может превзойти любого учителя на вашей проверяемой задаче | verifier, инфраструктура RL, вычисления, редкие навыки; долго |
+
+    **Факты, которые определяют выбор:**
+    - **На маленьких моделях дистилляция лучше RL.** В статье R1 SFT модели Qwen-32B примерно на 800k примерах R1 дал 72,6 на AIME 2024. RL в большом масштабе на той же базе дал 47,0.
+    - **Немного хороших данных дают много.** s1 дообучили модель на 32B всего на 1 000 рассуждений и добавили «budget forcing» (дописывание «Wait», чтобы она думала дольше). Результаты по математике получились сильными. Так что для старта может хватить нескольких тысяч хороших доменных рассуждений.
+    - **Лицензии и условия.** Веса DeepSeek-R1 под лицензией MIT; дистилляты на базе Qwen и Llama несут ещё и лицензию своей базовой модели. Условия многих поставщиков запрещают использовать выходы для обучения конкурирующих моделей. Закрытые API к тому же скрывают сырую цепочку, так что дистиллировать её всё равно не выйдет. Юридическая проверка идёт до сбора данных.
+
+    **Грубый расчёт по объёму** (все цены и скорости — допущения, проверьте их):
+    - 1M запросов в месяц × 6 300 выходных токенов = 6,3B выходных токенов.
+    - API по 10 \$ за 1M выходных токенов: $6{,}3 \times 10^9 \times 10 / 10^6 =$ \$63 000 в месяц.
+    - Свой дистиллят 7B при условных 1 500 выходных токенов/с на GPU: $6{,}3 \times 10^9 / 1\,500 ≈ 4{,}2$M GPU-секунд ≈ 1 170 GPU-часов. По \$2,5 за GPU-час это около \$2 900.
+    - Добавьте запас на пики и резервирование (скажем, 3×, то есть около \$9k) и одного-двух инженеров на эксплуатацию. Инженеры могут стоить дороже GPU. Свой сервинг окупается при большом объёме или когда этого требуют правила работы с данными.
+
+    **Когда свой RLVR того стоит:**
+    - У задачи есть **автоматическая проверка, которой вы доверяете**: для инженерных расчётов — пересчитать результат; для кода — запустить тесты.
+    - Дистилляция от лучшего разрешённого учителя **вышла на плато** ниже нужного уровня.
+    - Есть **команда и вычисления**: инфраструктура RL, быстрый движок генерации, разработка verifier. Рассчитывайте на месяцы, а не недели.
+
+    **Рекомендуемый путь:**
+    1. **Сначала API.** Соберите доменный eval-набор и реальные запросы. Узнайте кривую «точность против бюджета размышления».
+    2. **Потом открытая модель.** Попробуйте лучшую открытую reasoning-модель с подходящей лицензией. Дообучите или дистиллируйте её на отобранных рассуждениях. Переносите объём, когда она сравняется на вашем eval.
+    3. **RLVR последним,** поверх дистиллированной модели, нацеленный на проверяемые случаи, которые она ещё проваливает.
+
+    **Правило остановки:** если открытая модель остаётся на несколько пунктов ниже API на важных случаях, оставьте API для них, а внутрь переносите только простые.
+rsn-build-buy.follow_ups:
+  en:
+    - "Legal says you may not train on the vendor's outputs. How do you get reasoning traces for distillation?"
+    - "How would you build the verifier for 'checking engineering calculations', and what can't it check?"
+    - "The API vendor deprecates the model you depend on in three months. What should already be in place?"
+  ru:
+    - "Юристы говорят, что обучаться на выходах поставщика нельзя. Где взять рассуждения для дистилляции?"
+    - "Как построить verifier для «проверки инженерных расчётов» и что он не сможет проверить?"
+    - "Поставщик API снимает модель, от которой вы зависите, через три месяца. Что уже должно быть готово?"
+
+rsn-rl-compute.q:
+  en: "Plan the compute for a GRPO run on a 7B model: 512 prompts per step, G = 16 samples each, about 4,000 generated tokens per sample, 1,000 steps, 64 H100s. Where does the time go, how long does it take, and what does it cost? State your assumptions."
+  ru: "Спланируйте вычисления для запуска GRPO на модели 7B: 512 промптов на шаг, G = 16 сэмплов на каждый, около 4 000 сгенерированных токенов на сэмпл, 1 000 шагов, 64 H100. Куда уходит время, сколько это займёт и сколько стоит? Назовите свои допущения."
+rsn-rl-compute.key_points:
+  en:
+    - "Tokens per step: 512 × 16 × 4,000 = 32.8M generated tokens"
+    - "Generation at an assumed 2,500 tokens/s per GPU (large-batch decoding of a 7B; measure it): 32.8M / (64 × 2,500) ≈ 205 s per step"
+    - "Training: ≈ 6 × 7B × 36.9M tokens (responses + 500-token prompts) ≈ 1.5 × 10¹⁸ FLOPs; a reference-model forward adds ≈ 2 × 7B × 36.9M ≈ 0.5 × 10¹⁸; at 40% of 989 TFLOP/s on 64 GPUs ≈ 82 s"
+    - "Step ≈ 205 + 82 ≈ 290 s; generation is about 70% of the time even with these optimistic numbers; long-tail samples make it worse"
+    - "1,000 steps ≈ 80 hours ≈ 5,100 GPU-hours ≈ \\$12.7k at an assumed \\$2.5 per GPU-hour, before failed runs, ablations and evals (often several times more)"
+    - "Levers: a fast rollout engine (vLLM, SGLang), asynchronous or partial rollouts to hide stragglers, length caps, difficulty filtering (dynamic sampling with 40% dead groups needs ≈ 1.67× the generation), fewer steps with better data"
+  ru:
+    - "Токенов на шаг: 512 × 16 × 4 000 = 32,8M сгенерированных токенов"
+    - "Генерация при условных 2 500 токенов/с на GPU (декодирование 7B большими batch; измерьте): 32,8M / (64 × 2 500) ≈ 205 с на шаг"
+    - "Обучение: ≈ 6 × 7B × 36,9M токенов (ответы + промпты по 500 токенов) ≈ 1,5 × 10¹⁸ FLOPs; прямой проход reference-модели добавляет ≈ 2 × 7B × 36,9M ≈ 0,5 × 10¹⁸; при 40% от 989 TFLOP/s на 64 GPU ≈ 82 с"
+    - "Шаг ≈ 205 + 82 ≈ 290 с; генерация — около 70% времени даже при этих оптимистичных числах; длинный хвост сэмплов делает хуже"
+    - "1 000 шагов ≈ 80 часов ≈ 5 100 GPU-часов ≈ \\$12,7k при условных \\$2,5 за GPU-час, без неудачных запусков, абляций и eval (часто это в несколько раз больше)"
+    - "Рычаги: быстрый движок генерации (vLLM, SGLang), асинхронные или частичные генерации, чтобы спрятать отстающих, лимиты длины, отбор по сложности (dynamic sampling при 40% мёртвых групп требует ≈ 1,67× генерации), меньше шагов на лучших данных"
+rsn-rl-compute.answer:
+  en: |
+    **Main point:** in RLVR most of the time goes to generating samples, not to the gradient update. So plan around decode throughput, and treat every number below as an assumption to measure in a one-hour pilot.
+
+    **Assumptions** (state them in the interview):
+    - Policy: 7B dense, bf16, 64 H100s.
+    - Rollout engine decodes about **2,500 tokens/s per GPU** for a 7B at large batch. This is a guess; it depends on the engine, batch size and length.
+    - Prompts: about 500 tokens.
+    - Training runs at **40% MFU** of the H100's dense bf16 peak (about 989 TFLOP/s).
+    - GPU price: **\$2.5 per GPU-hour** (made up).
+
+    **1. Tokens per step.** $512 \times 16 \times 4{,}000 = 32{,}768{,}000 ≈ 32.8$M generated tokens.
+
+    **2. Generation time.** $32.8\text{M} / (64 \times 2{,}500) = 32.8\text{M} / 160{,}000 ≈ 205$ s per step.
+
+    **3. Training time.** Training costs about 6 FLOPs per parameter per token (forward + backward). The tokens include the prompts: $512 \times 16 \times (4{,}000 + 500) ≈ 36.9$M.
+    - Policy update: $6 \times 7 \times 10^9 \times 36.9 \times 10^6 ≈ 1.55 \times 10^{18}$ FLOPs.
+    - Reference model forward for the KL term (2 FLOPs per parameter per token): $≈ 0.52 \times 10^{18}$. Drop it if you drop the KL, as many recipes do.
+    - Cluster speed: $64 \times 989 \times 10^{12} \times 0.4 ≈ 2.5 \times 10^{16}$ FLOP/s.
+    - Time: $(1.55 + 0.52) \times 10^{18} / 2.5 \times 10^{16} ≈ 82$ s.
+
+    **4. One step:** $205 + 82 ≈ 290$ s, about 4.8 minutes. Generation is about 70% of it.
+
+    **5. The run:** $1{,}000 \times 290$ s ≈ 80 hours ≈ 3.3 days. $80 \times 64 ≈ 5{,}100$ GPU-hours, about \$12,700.
+
+    **Sanity checks:**
+    - **KV cache fits?** One step has $512 \times 16 = 8{,}192$ sequences, 128 per GPU. A typical 7B with 28 layers and 4 KV heads of size 128 needs $28 \times 4 \times 128 \times 2 \times 2 = 56$ KiB per token. At 4,000 tokens: $128 \times 4{,}000 \times 56$ KiB ≈ 27 GiB per GPU, next to about 15 GB of weights. It fits on 80 GB, but long samples (16k+) do not all fit at once.
+    - **Stragglers.** The step waits for the longest sample. If a few run to 16k tokens while the mean is 4k, many GPUs sit idle at the end. Real generation time can easily be 1.5–2× the average-based estimate.
+    - **Dead groups.** If 40% of groups have no reward variance and you use dynamic sampling, you must generate $1 / 0.6 ≈ 1.67\times$ as much to fill the batch.
+
+    **What the real budget looks like.** The final run is a fraction of the total. Add ablations on smaller models, failed runs, evals every N steps (with long generations themselves) and debugging. A factor of 3–5× over the clean estimate is a reasonable plan.
+
+    **Levers to cut cost:**
+    - Faster generation: a tuned engine (vLLM, SGLang), FP8 rollouts if quality holds, prefix caching (16 samples share one prompt).
+    - Hide stragglers: asynchronous RL (generation and training overlap, using slightly stale weights) or partial rollouts that continue long samples in the next step.
+    - Fewer wasted tokens: difficulty filtering, a sensible max length, an overlong penalty.
+    - Split the hardware: separate GPU pools for generation and for training, sized to their share of the time.
+  ru: |
+    **Главное:** в RLVR большая часть времени уходит на генерацию сэмплов, а не на обновление градиентом. Поэтому планируйте от пропускной способности декодирования и считайте каждое число ниже допущением, которое надо измерить за час пилотного запуска.
+
+    **Допущения** (на интервью их надо проговорить):
+    - Политика: плотная 7B, bf16, 64 H100.
+    - Движок генерации выдаёт около **2 500 токенов/с на GPU** для 7B при большом batch. Это оценка; зависит от движка, размера batch и длины.
+    - Промпты: около 500 токенов.
+    - Обучение идёт при **40% MFU** от пиковой плотной bf16-производительности H100 (около 989 TFLOP/s).
+    - Цена GPU: **\$2,5 за GPU-час** (условно).
+
+    **1. Токенов на шаг.** $512 \times 16 \times 4\,000 = 32\,768\,000 ≈ 32{,}8$M сгенерированных токенов.
+
+    **2. Время генерации.** $32{,}8\text{M} / (64 \times 2\,500) = 32{,}8\text{M} / 160\,000 ≈ 205$ с на шаг.
+
+    **3. Время обучения.** Обучение стоит около 6 FLOPs на параметр на токен (прямой + обратный проход). Токены включают промпты: $512 \times 16 \times (4\,000 + 500) ≈ 36{,}9$M.
+    - Обновление политики: $6 \times 7 \times 10^9 \times 36{,}9 \times 10^6 ≈ 1{,}55 \times 10^{18}$ FLOPs.
+    - Прямой проход reference-модели для KL (2 FLOPs на параметр на токен): $≈ 0{,}52 \times 10^{18}$. Его можно убрать вместе с KL, как делают многие рецепты.
+    - Скорость кластера: $64 \times 989 \times 10^{12} \times 0{,}4 ≈ 2{,}5 \times 10^{16}$ FLOP/s.
+    - Время: $(1{,}55 + 0{,}52) \times 10^{18} / 2{,}5 \times 10^{16} ≈ 82$ с.
+
+    **4. Один шаг:** $205 + 82 ≈ 290$ с, около 4,8 минуты. Генерация — около 70% из этого.
+
+    **5. Весь запуск:** $1\,000 \times 290$ с ≈ 80 часов ≈ 3,3 дня. $80 \times 64 ≈ 5\,100$ GPU-часов, около \$12 700.
+
+    **Проверки здравым смыслом:**
+    - **Влезает ли KV cache?** На шаге $512 \times 16 = 8\,192$ последовательности, по 128 на GPU. Типичной 7B с 28 слоями и 4 головами KV размера 128 нужно $28 \times 4 \times 128 \times 2 \times 2 = 56$ KiB на токен. При 4 000 токенов: $128 \times 4\,000 \times 56$ KiB ≈ 27 GiB на GPU рядом с примерно 15 GB весов. На 80 GB влезает, но длинные сэмплы (16k+) все сразу не поместятся.
+    - **Отстающие.** Шаг ждёт самый длинный сэмпл. Если несколько сэмплов доходят до 16k токенов при средней длине 4k, многие GPU в конце простаивают. Реальное время генерации легко бывает в 1,5–2 раза больше оценки по среднему.
+    - **Мёртвые группы.** Если у 40% групп нет разброса наград и вы используете dynamic sampling, генерировать нужно в $1 / 0{,}6 ≈ 1{,}67$ раза больше, чтобы заполнить batch.
+
+    **Как выглядит реальный бюджет.** Финальный запуск — лишь часть общего. Добавьте абляции на меньших моделях, неудачные запуски, eval каждые N шагов (тоже с длинными генерациями) и отладку. Множитель 3–5× к чистой оценке — разумный план.
+
+    **Рычаги, чтобы снизить стоимость:**
+    - Быстрее генерация: настроенный движок (vLLM, SGLang), генерация в FP8, если качество держится, prefix caching (16 сэмплов делят один промпт).
+    - Спрятать отстающих: асинхронный RL (генерация и обучение идут одновременно, на чуть устаревших весах) или частичные генерации, которые продолжают длинные сэмплы на следующем шаге.
+    - Меньше потерянных токенов: отбор по сложности, разумный max length, штраф за избыточную длину.
+    - Разделить железо: отдельные пулы GPU для генерации и обучения, по их доле во времени.
+rsn-rl-compute.follow_ups:
+  en:
+    - "Mean length grows from 4,000 to 12,000 tokens during training. How does your plan change?"
+    - "Would you use G = 8 with 1,024 prompts or G = 16 with 512? What changes besides cost?"
+    - "Asynchronous RL trains on samples from older weights. What can go wrong, and how do you bound it?"
+  ru:
+    - "Средняя длина растёт по ходу обучения с 4 000 до 12 000 токенов. Как меняется ваш план?"
+    - "Взяли бы вы G = 8 с 1 024 промптами или G = 16 с 512? Что меняется, кроме стоимости?"
+    - "Асинхронный RL обучается на сэмплах от старых весов. Что может пойти не так и как это ограничить?"
+
+rsn-prod-slow.q:
+  en: "Two weeks after you moved an assistant to a self-hosted open reasoning model, p95 latency is 3× what the pilot showed, cost per conversation is 2× the forecast, and some responses think in circles until they hit max tokens. Walk me through the investigation and the fixes."
+  ru: "Через две недели после перевода ассистента на открытую reasoning-модель на своих серверах задержка p95 в 3 раза выше, чем в пилоте, стоимость диалога вдвое выше прогноза, а некоторые ответы ходят по кругу в размышлении, пока не упрутся в max tokens. Расскажите, как будете расследовать и что исправите."
+rsn-prod-slow.key_points:
+  en:
+    - "First look at the distribution of thinking tokens per request, by segment and by turn; the pilot traffic was probably easier or shorter than real traffic"
+    - "Loops: greedy or low temperature makes reasoning models repeat; use the model card's sampling (R1 and Qwen3 thinking mode: temperature 0.6, top-p 0.95); Qwen3 suggests presence_penalty for repetition"
+    - "Multi-turn: if previous turns' thinking is kept in the history, context and cost grow every turn; R1-style APIs and the Qwen3 card drop it and keep only final answers"
+    - "Serving: long outputs grow the KV cache, fewer requests fit per batch, queueing raises p95; check cache usage, preemptions, batch size and queue time"
+    - "Fixes: thinking budget per segment, max tokens with a graceful ending, loop detection that stops thinking and forces an answer, routing easy queries to non-thinking mode, prefix caching for shared system prompts"
+    - "Guardrails: alerts on thinking tokens p95, finish_reason = length share and cost per conversation; settings in the release checklist"
+  ru:
+    - "Сначала смотреть распределение токенов размышления на запрос по сегментам и номеру реплики; трафик пилота, скорее всего, был проще или короче реального"
+    - "Петли: greedy или низкая температура заставляют reasoning-модели повторяться; используйте сэмплирование из карточки модели (R1 и режим размышления Qwen3: temperature 0.6, top-p 0.95); для повторов Qwen3 советует presence_penalty"
+    - "Многоходовые диалоги: если размышление прошлых реплик остаётся в истории, контекст и стоимость растут с каждой репликой; API в стиле R1 и карточка Qwen3 его убирают и оставляют только финальные ответы"
+    - "Сервинг: длинный вывод раздувает KV cache, в batch помещается меньше запросов, очередь поднимает p95; проверьте заполнение кэша, вытеснения (preemption), размер batch и время в очереди"
+    - "Исправления: бюджет размышления по сегментам, max tokens с аккуратным завершением, детектор петель, который останавливает размышление и заставляет ответить, маршрутизация простых запросов в режим без размышления, prefix caching для общих системных промптов"
+    - "Ограничители: алерты на p95 токенов размышления, долю finish_reason = length и стоимость диалога; настройки — в чеклисте релиза"
+rsn-prod-slow.answer:
+  en: |
+    **Main point:** with a reasoning model, cost and latency are driven by how many thinking tokens each request uses, and that number has a long tail. So start from the token distribution, not from the GPUs. The usual culprits: real traffic is harder than the pilot, wrong sampling settings cause loops, old thinking piles up in the history, and long outputs choke the server.
+
+    **1. Measure the thinking-token distribution.** Log thinking and answer tokens per request. Split by segment, by turn number and by `finish_reason`.
+    - If the median is fine but p95 and p99 are huge, a small share of requests drives most of the cost. Cost follows the mean, and the mean is pulled up by the tail.
+    - Compare with the pilot: was the pilot traffic simpler, shorter or single-turn?
+
+    **2. Loops.** Look at responses that ended with `finish_reason = length`. Check repeated n-grams in the thinking.
+    - **Sampling settings.** Reasoning models loop under greedy or very low temperature. The R1 card recommends temperature 0.5–0.7 (0.6), and the Qwen3 card says not to use greedy decoding in thinking mode (0.6, top-p 0.95). A platform default of temperature 0 is a classic cause.
+    - **Repetition control.** Qwen3 suggests a presence penalty between 0 and 2 against endless repetition. Too high a penalty can hurt quality, so test it.
+    - **Prompt issues.** A contradictory system prompt, or a question with no clear answer, can keep the model re-checking forever.
+
+    **3. Multi-turn history.** If each turn's thinking is sent back in the history, a 10-turn chat carries 10 chains of thousands of tokens. Prefill cost and the KV cache grow every turn. The Qwen3 card says the history should hold only the final answers, not the thinking, and DeepSeek's API also does not feed previous chains back. Check what your app sends.
+
+    **4. Serving.** Long generations hold their KV cache for the whole request. As caches fill up:
+    - fewer requests fit in a batch, so throughput per GPU drops;
+    - the server preempts or queues requests, so p95 jumps.
+
+    Check KV cache usage, preemption counts, running batch size and queue time. The pilot ran at low load, so it never hit these limits.
+
+    **Fixes, short-term:**
+    - Use the card's sampling settings; add a moderate presence penalty if loops remain.
+    - **Max tokens with a graceful ending.** When thinking reaches its budget, end the thinking block and force the final answer. This is the opposite of s1's "budget forcing", which appends "Wait" to make the model think longer; you can also stop it early. It's better than cutting the response off mid-thought.
+    - **Loop detector:** if the last few hundred thinking tokens repeat, stop the thinking and ask for the answer.
+    - Strip old thinking from the history.
+
+    **Fixes, structural:**
+    - **Thinking budget per segment**, set from accuracy-versus-budget curves.
+    - **Routing:** send simple requests to non-thinking mode (Qwen3 has a switch) or a smaller model.
+    - **Capacity:** size the fleet for the real token distribution, set admission limits on very long requests, use prefix caching for shared system prompts.
+
+    **Guardrails so it doesn't happen again:**
+    - Dashboards and alerts: thinking tokens p50/p95, share of `finish_reason = length`, cost per conversation, queue time.
+    - Put sampling settings, budgets and history handling in the release checklist, and replay a sample of real traffic before each change.
+  ru: |
+    **Главное:** у reasoning-модели стоимость и задержку определяет число токенов размышления на запрос, а у этого числа длинный хвост. Поэтому начинайте с распределения токенов, а не с GPU. Обычные виновники: реальный трафик сложнее пилотного, неверные настройки сэмплирования вызывают петли, старое размышление копится в истории, а длинный вывод душит сервер.
+
+    **1. Измерьте распределение токенов размышления.** Логируйте токены размышления и ответа на каждый запрос. Разбейте по сегментам, номеру реплики и `finish_reason`.
+    - Если медиана в норме, а p95 и p99 огромные, большую часть стоимости даёт малая доля запросов. Стоимость идёт по среднему, а среднее тянет вверх хвост.
+    - Сравните с пилотом: был ли трафик пилота проще, короче или в одну реплику?
+
+    **2. Петли.** Посмотрите на ответы с `finish_reason = length`. Проверьте повторяющиеся n-граммы в размышлении.
+    - **Настройки сэмплирования.** Reasoning-модели зацикливаются при greedy или очень низкой температуре. Карточка R1 советует temperature 0.5–0.7 (0.6), а карточка Qwen3 запрещает greedy в режиме размышления (0.6, top-p 0.95). Платформенный default с температурой 0 — классическая причина.
+    - **Контроль повторов.** Qwen3 советует presence penalty от 0 до 2 против бесконечных повторов. Слишком большой штраф может навредить качеству, так что проверьте его.
+    - **Проблемы промпта.** Противоречивый системный промпт или вопрос без ясного ответа может заставить модель бесконечно перепроверять.
+
+    **3. История многоходового диалога.** Если размышление каждой реплики отправляется обратно в истории, диалог из 10 реплик несёт 10 цепочек по тысячи токенов. Стоимость prefill и KV cache растут с каждой репликой. Карточка Qwen3 говорит, что в истории должны быть только финальные ответы, без размышления, и API DeepSeek тоже не подаёт прошлые цепочки обратно. Проверьте, что отправляет ваше приложение.
+
+    **4. Сервинг.** Длинные генерации держат свой KV cache весь запрос. Когда кэш заполняется:
+    - в batch помещается меньше запросов, и пропускная способность GPU падает;
+    - сервер вытесняет запросы или ставит их в очередь, и p95 прыгает.
+
+    Проверьте заполнение KV cache, число вытеснений (preemption), текущий размер batch и время в очереди. Пилот шёл при низкой нагрузке и до этих пределов не доходил.
+
+    **Исправления, быстрые:**
+    - Возьмите настройки сэмплирования из карточки; если петли остались, добавьте умеренный presence penalty.
+    - **Max tokens с аккуратным завершением.** Когда размышление дошло до бюджета, закройте блок размышления и заставьте модель дать финальный ответ. Это обратная сторона «budget forcing» из s1, который дописывает «Wait», чтобы модель думала дольше; так же можно и остановить её раньше. Это лучше, чем обрезать ответ посреди мысли.
+    - **Детектор петель:** если последние несколько сотен токенов размышления повторяются, остановите размышление и попросите ответ.
+    - Уберите старое размышление из истории.
+
+    **Исправления, структурные:**
+    - **Бюджет размышления по сегментам**, по кривым «точность против бюджета».
+    - **Маршрутизация:** простые запросы — в режим без размышления (у Qwen3 есть переключатель) или к меньшей модели.
+    - **Мощности:** рассчитайте парк под реальное распределение токенов, ограничьте приём очень длинных запросов, используйте prefix caching для общих системных промптов.
+
+    **Ограничители, чтобы это не повторилось:**
+    - Дашборды и алерты: p50/p95 токенов размышления, доля `finish_reason = length`, стоимость диалога, время в очереди.
+    - Внесите настройки сэмплирования, бюджеты и обработку истории в чеклист релиза и прогоняйте выборку реального трафика перед каждым изменением.
+rsn-prod-slow.follow_ups:
+  en:
+    - "Forcing an answer when the budget runs out lowers accuracy on hard questions. How do you choose the budget per segment?"
+    - "How would you detect a thinking loop cheaply while streaming?"
+    - "Should users see the thinking, a summary, or nothing? What does each choice cost?"
+  ru:
+    - "Принудительный ответ по исчерпании бюджета снижает точность на трудных вопросах. Как выбрать бюджет для сегмента?"
+    - "Как дёшево обнаружить петлю в размышлении прямо во время стриминга?"
+    - "Должны ли пользователи видеть размышление, краткое изложение или ничего? Чего стоит каждый вариант?"
+
+rsn-cot-monitoring.q:
+  en: "Your company deploys a reasoning model as an agent that can change customer accounts. Security and compliance ask: can we audit its reasoning, and should we use the chain of thought as a safety control? Design your approach."
+  ru: "Компания разворачивает reasoning-модель как агента, который может менять клиентские аккаунты. Безопасность и комплаенс спрашивают: можно ли проверять её рассуждения и стоит ли использовать цепочку рассуждений как средство контроля безопасности? Спроектируйте подход."
+rsn-cot-monitoring.key_points:
+  en:
+    - "The chain of thought is useful evidence but not a faithful record: Turpin et al. 2023 showed CoT explanations can leave out what really drove the answer; Anthropic's 2025 study found reasoning models often did not mention hints they used"
+    - "So the primary controls act on actions, not on thoughts: least-privilege tools, validation of each action, human approval above a risk threshold, full logs of tool calls"
+    - "CoT monitoring as an extra layer: a cheaper model reads the chain and flags intent to bypass rules, deceive or hack the task; OpenAI reported that this catches reward hacking in coding agents"
+    - "Do not train against the monitor: optimising the policy so the monitor stays quiet can teach it to hide intent instead of dropping the behaviour (obfuscation)"
+    - "Access: open models expose raw chains; closed APIs often return only summaries, which limits auditing; factor that into the vendor choice"
+    - "Governance: chains contain user data, so set retention, access control and redaction; measure monitor recall with red-team cases; never show the raw chain to users as 'the reason'"
+  ru:
+    - "Цепочка рассуждений — полезная улика, но не достоверная запись: Turpin et al. 2023 показали, что объяснения в CoT могут умалчивать о том, что на самом деле определило ответ; исследование Anthropic 2025 года нашло, что reasoning-модели часто не упоминали подсказки, которыми пользовались"
+    - "Поэтому главные средства контроля действуют на действия, а не на мысли: инструменты с минимальными правами, проверка каждого действия, одобрение человеком выше порога риска, полные логи вызовов инструментов"
+    - "Мониторинг CoT как дополнительный слой: более дешёвая модель читает цепочку и отмечает намерение обойти правила, обмануть или взломать задачу; OpenAI сообщала, что так ловится reward hacking у агентов для кода"
+    - "Не обучайте против монитора: если оптимизировать политику так, чтобы монитор молчал, она может научиться прятать намерение, а не бросать само поведение (обфускация)"
+    - "Доступ: открытые модели показывают сырые цепочки; закрытые API часто отдают только краткое изложение, и это ограничивает аудит; учитывайте это при выборе поставщика"
+    - "Управление: в цепочках есть данные пользователей, поэтому нужны сроки хранения, контроль доступа и маскирование; полноту (recall) монитора мерить на red-team случаях; никогда не показывать сырую цепочку пользователю как «причину»"
+rsn-cot-monitoring.answer:
+  en: |
+    **Main point:** yes, log and monitor the reasoning, because it often shows intent you can't see in the actions. But don't make it the safety control. The chain is not a guaranteed true account of why the model acted. So the hard controls go on the actions, and CoT monitoring is an extra detection layer that you must never train against.
+
+    **Why the chain can't be the control.**
+    - Turpin et al. (2023) added biasing features to prompts, such as always making the correct option "(A)" in the few-shot examples. Models followed the bias, and their CoT explanations did not mention it.
+    - Anthropic (2025, "Reasoning models don't always say what they think") gave reasoning models hints and checked whether the chains admitted using them. Often they did not, and outcome-based RL improved this only up to a point.
+    - So a clean-looking chain is not proof of a clean decision. A suspicious chain, though, is a strong signal.
+
+    **Layer 1: controls on actions (the real safety net):**
+    - **Least privilege.** The agent's tools can only do what the task needs. Read and write are separate. Amounts and scopes have limits.
+    - **Validate every action** in code: policy rules, limits, account ownership, before the call executes.
+    - **Human approval** above a risk threshold (refunds over a limit, closing accounts).
+    - **Full audit log** of tool calls, inputs and results, kept separately from the model.
+
+    **Layer 2: CoT monitoring (detection):**
+    - A cheaper model reads each chain (or a sample, plus all high-risk actions) and flags signs of trouble: planning to bypass a check, misleading the user, "hacking" the task.
+    - OpenAI reported (Baker et al. 2025) that a weaker model reading the chains of a frontier reasoning model caught reward hacking in coding tasks much better than watching actions alone.
+    - Flags go to review and incident analysis. They can also block an action in real time when the risk is high.
+    - **Measure the monitor.** Seed red-team cases (prompt injections, tempting shortcuts) and track recall and false positives.
+
+    **Rule: never train against the monitor.** If the monitor's flags become a penalty in RL or in fine-tuning data filters, the model gets optimised to keep the monitor quiet. The same OpenAI work found that strong pressure on the chain led to hidden reward hacking: the behaviour continued, but the chain stopped showing it. Keep the monitor as a measuring tool. Fix problems in the environment, the reward or the tools instead.
+
+    **Access and vendor choice.** Open models such as R1 expose the full chain. Closed APIs such as o1 hide the raw chain and return a summary. If auditing the reasoning is a requirement, that is a vendor criterion. Otherwise you rely on summaries plus action logs.
+
+    **Governance:**
+    - Chains contain customer data and copied documents. Apply retention limits, access control and redaction, like any other sensitive log.
+    - Do not show the raw chain to customers as "the reason for the decision". It may be unfaithful, messy or contain internal details. If an explanation is required, generate one from the actual action log and policy rules.
+    - Review the setup when the model changes: a new model may verbalise less, so re-measure monitor recall.
+
+    **How you know it works:** red-team success rate against the action controls (should be near zero for critical actions), monitor recall on seeded cases, and incident reviews showing whether problems were caught by layer 1, layer 2 or by customers.
+  ru: |
+    **Главное:** да, логируйте и мониторьте рассуждения: они часто показывают намерение, которого не видно в действиях. Но не делайте их средством контроля безопасности. Цепочка не гарантирует правдивого рассказа о том, почему модель так поступила. Поэтому жёсткие средства контроля ставятся на действия, а мониторинг CoT — дополнительный слой обнаружения, против которого никогда нельзя обучать.
+
+    **Почему цепочка не может быть средством контроля.**
+    - Turpin et al. (2023) добавляли в промпты смещающие признаки, например всегда ставили верный вариант под «(A)» в few-shot примерах. Модели следовали смещению, а их объяснения в CoT о нём не упоминали.
+    - Anthropic (2025, «Reasoning models don't always say what they think») давала reasoning-моделям подсказки и проверяла, признают ли цепочки, что ими пользовались. Часто не признавали, и RL по результату улучшал это лишь до какого-то предела.
+    - Так что чистая на вид цепочка — не доказательство чистого решения. А вот подозрительная цепочка — сильный сигнал.
+
+    **Слой 1: контроль действий (настоящая страховка):**
+    - **Минимальные права.** Инструменты агента умеют только то, что нужно для задачи. Чтение и запись разделены. Суммы и области действия ограничены.
+    - **Проверка каждого действия** кодом: правила, лимиты, принадлежность аккаунта — до выполнения вызова.
+    - **Одобрение человеком** выше порога риска (возвраты больше лимита, закрытие аккаунтов).
+    - **Полный журнал аудита** вызовов инструментов, входов и результатов, хранится отдельно от модели.
+
+    **Слой 2: мониторинг CoT (обнаружение):**
+    - Более дешёвая модель читает каждую цепочку (или выборку плюс все действия высокого риска) и отмечает признаки проблем: план обойти проверку, введение пользователя в заблуждение, «взлом» задачи.
+    - OpenAI сообщала (Baker et al. 2025), что более слабая модель, читая цепочки фронтирной reasoning-модели, ловила reward hacking в задачах на код намного лучше, чем при наблюдении только за действиями.
+    - Отметки идут на разбор и в анализ инцидентов. При высоком риске они могут и блокировать действие в реальном времени.
+    - **Измеряйте монитор.** Подкладывайте red-team случаи (prompt injection, соблазнительные короткие пути) и следите за полнотой (recall) и ложными срабатываниями.
+
+    **Правило: никогда не обучайте против монитора.** Если отметки монитора становятся штрафом в RL или фильтром данных для fine-tuning, модель оптимизируется так, чтобы монитор молчал. Та же работа OpenAI нашла, что сильное давление на цепочку привело к скрытому reward hacking: поведение продолжилось, но цепочка перестала его показывать. Держите монитор как измерительный инструмент. Исправляйте проблемы в среде, награде или инструментах.
+
+    **Доступ и выбор поставщика.** Открытые модели вроде R1 показывают цепочку полностью. Закрытые API вроде o1 скрывают сырую цепочку и отдают краткое изложение. Если аудит рассуждений — требование, это критерий выбора поставщика. Иначе вы опираетесь на краткие изложения и журналы действий.
+
+    **Управление:**
+    - В цепочках есть данные клиентов и скопированные документы. Применяйте сроки хранения, контроль доступа и маскирование, как к любому чувствительному логу.
+    - Не показывайте клиентам сырую цепочку как «причину решения». Она может быть недостоверной, сумбурной или содержать внутренние детали. Если объяснение требуется, генерируйте его из реального журнала действий и правил.
+    - Пересматривайте схему при смене модели: новая модель может меньше проговаривать, поэтому заново измерьте полноту монитора.
+
+    **Как понять, что это работает:** доля успешных red-team атак против контроля действий (для критичных действий должна быть около нуля), полнота монитора на подложенных случаях и разборы инцидентов: что поймал слой 1, что слой 2, а что — клиенты.
+rsn-cot-monitoring.follow_ups:
+  en:
+    - "The monitor flags 3% of chains, and reviewers find most flags harmless. What do you change?"
+    - "A vendor offers only thinking summaries. Is that enough for your compliance needs? What would you ask for?"
+    - "Someone proposes filtering flagged chains out of the next fine-tuning set. Why is that risky?"
+  ru:
+    - "Монитор отмечает 3% цепочек, и проверяющие находят большинство отметок безобидными. Что вы поменяете?"
+    - "Поставщик даёт только краткие изложения размышления. Достаточно ли этого для комплаенса? Что бы вы попросили?"
+    - "Кто-то предлагает убирать отмеченные цепочки из следующего набора для fine-tuning. Чем это рискованно?"
