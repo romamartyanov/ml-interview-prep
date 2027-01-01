@@ -61,7 +61,7 @@ The model internals are well covered. The gaps are on the product side: evaluati
 | Vector search | Embeddings, IVF, HNSW, PQ, recall vs latency | Mid | Published |
 | RAG | Chunking, hybrid search, reranking, query rewriting, when RAG beats fine-tuning | Mid | Published |
 | Positions and long context | RoPE, ALiBi, context extension (PI, YaRN), sliding window, lost-in-the-middle | Senior | Part of a page |
-| Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Taken (Mac, 2026-12-31) |
+| Efficient attention and new architectures | FlashAttention, MQA/GQA/MLA, linear attention, state-space models (Mamba), hybrids | Senior | Published (`efficient-attention`, 2027-01-01; also RWKV, xLSTM, Hyena) |
 | Mixture of experts | Routing, load balancing, total vs active parameters | Senior | Published |
 | Looped and recurrent-depth transformers | Reusing one block many times: Universal Transformers, ALBERT layer sharing, recurrent-depth models that loop more at inference to think longer (Huginn), looped transformers for latent reasoning (Saunshi et al. 2025), Mixture-of-Recursions; depth vs compute vs latency trade-offs; links efficient-attention and reasoning-models | Senior | New idea (owner asked for it as a future topic, 2026-12-31) |
 | Pretraining data | Web crawl filtering, deduplication, data mixtures, synthetic data, contamination | Senior | New idea |
