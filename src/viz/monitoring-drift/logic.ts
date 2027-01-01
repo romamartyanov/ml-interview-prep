@@ -147,7 +147,11 @@ export function ksStat(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return d;
 }
 
-/** Asymptotic two-sided KS p-value: Kolmogorov survival function at D·√(nm/(n+m)) (scipy's method="asymp"). */
+/**
+ * Asymptotic two-sided KS p-value: Kolmogorov limit survival function at D·√(nm/(n+m)), i.e. scipy.stats.kstwobign.sf.
+ * (scipy's ks_2samp(method="asymp") is slightly different: kstwo.sf(D, round(nm/(n+m))); on this lab's streams the
+ * p-values differ by < 0.01 and no alert day changes.)
+ */
 export function ksPValue(d: number, n: number, m: number): number {
   const t = d * Math.sqrt((n * m) / (n + m));
   if (t < 0.2) return 1;
@@ -408,7 +412,7 @@ export function srm(nA: number, nB: number, expected = 0.5): { chi2: number; p: 
   return { chi2, p: erfc(Math.sqrt(chi2 / 2)), ratio: nA / N };
 }
 
-/** Default seed of the A/A simulation (its fixed-horizon rate at 14 looks, 4,000 tests, is 0.048). */
+/** Default seed of the A/A simulation (its fixed-horizon rate at 14 looks, 4,000 tests, is 0.048; at 25 looks 0.0483). */
 export const AA_SEED = 1;
 export const AA_SIMS = 4000;
 export interface AACfg { looks: number; sims: number; alpha: number; seed?: number }

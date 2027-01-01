@@ -93,6 +93,25 @@ describe("drift stream", () => {
     expect(w1.psiFalse).toBeGreaterThan(8);
     expect(w1.ksFalse).toBeGreaterThan(40);
     expect(eventStart("seasonal")).toBeNull();
+    // the caption's claim: with W = 1 PSI fires on weekends only, KS also on plain weekdays (the reference holds weekends)
+    const isWe = (d: number) => (d - 1) % 7 >= 5;
+    expect(w1.days.filter((d, i) => w1.psiAlert[i]).every(isWe)).toBe(true);
+    expect(w1.days.filter((d, i) => w1.ksAlert[i] && !isWe(d)).length).toBeGreaterThan(30);
+  });
+
+  it("tour numbers quoted in the captions (default settings W = 7, 10 bins, PSI 0.1, delay 7)", () => {
+    const w1 = runMonitor("seasonal", { ...DEF, window: 1 });
+    expect([w1.psiFalse, w1.ksFalse, w1.days.length]).toEqual([16, 55, 56]);
+    const cov = runMonitor("covariate", DEF);
+    expect([cov.ksDetect, cov.psiDetect, cov.accDetect]).toEqual([47, 60, null]);
+    expect(cov.refAcc.toFixed(2)).toBe("0.84");
+    expect(cov.acc[cov.acc.length - 1].toFixed(2)).toBe("0.90");
+    const bug = runMonitor("bug", DEF);
+    expect([bug.ksDetect, bug.psiDetect, bug.accLowDay, bug.accDetect]).toEqual([57, 59, 59, 66]);
+    const con = runMonitor("concept", DEF);
+    expect(Math.max(...con.psi).toFixed(3)).toBe("0.002");
+    expect([con.ksDetect, con.psiDetect, con.accLowDay, con.accDetect]).toEqual([null, null, 55, 62]);
+    expect(Math.min(...con.acc).toFixed(2)).toBe("0.66");
   });
 
   it("gradual covariate drift: KS alerts before PSI, accuracy does not fall", () => {
@@ -188,5 +207,20 @@ describe("A/B planning", () => {
     expect(Math.abs(r.peek[13] - 0.22)).toBeLessThan(0.03);
     const one = simulateAA({ looks: 1, sims, alpha: 0.05, seed: 1 });
     expect(one.peek[0]).toBe(one.fixed);
+  });
+
+  it("A/B tour numbers: 122,121 per arm in 7 days; CUPED ρ = 0.7 → 62,282 in 4 days; MDE 2.5% → 25 looks, ≈ 27% vs 4.8%", () => {
+    const n = Math.ceil(nProportions(0.05, 0.0025, 0.05, 0.8));
+    expect([n, daysNeeded(n, 20000)]).toEqual([122121, 7]);
+    const nc = Math.ceil(nProportions(0.05, 0.0025, 0.05, 0.8) * cupedFactor(0.7));
+    expect([nc, daysNeeded(nc, 20000)]).toEqual([62282, 4]);
+    const d2 = daysNeeded(Math.ceil(nProportions(0.05, 0.00125, 0.05, 0.8)), 20000);
+    expect(d2).toBe(25);
+    const aa = simulateAA({ looks: d2, sims: 4000, alpha: 0.05 });
+    const [lo, hi] = binomialBand(0.05, 4000, 3);
+    expect(aa.fixed).toBeGreaterThan(lo);
+    expect(aa.fixed).toBeLessThan(hi);
+    // Brownian value for 25 looks ≈ 0.266 (400k numpy simulations); 4,000 tests have SE ≈ 0.007
+    expect(Math.abs(aa.peek[24] - 0.266)).toBeLessThan(0.021);
   });
 });
