@@ -1832,7 +1832,7 @@ efficient-attention.answer:
     **Фиксированное состояние вместо кэша:** линейное attention ($\phi(q)^\top \sum \phi(k) v^\top$, состояние $d \times d$), с затуханием (RetNet, GLA, RWKV), с delta rule (DeltaNet, Gated DeltaNet, RWKV-7), mLSTM из xLSTM и SSM (селективный scan в Mamba; Mamba-2 — маскированное attention без softmax). Hyena: длинные свёртки через FFT, $O(n \log n)$. **Senior/Lead:** они слабее в точном вспоминании и копировании (Zoology: 82% разрыва — associative recall), поэтому в продакшене **гибриды** с 1 слоем attention из 4–13 (Jamba, Nemotron-H, Qwen3-Next, Kimi Linear); память планируют на пользователя, затем проверяют recall на целевой длине.
 efficient-attention.faster:
   en: |
-    - **Make sure the fused kernel runs:** `F.scaled_dot_product_attention` picks FlashAttention, memory-efficient or math; force it with `sdpa_kernel(SDPBackend.FLASH_ATTENTION)` to see why it falls back (dtype FP32, an explicit mask, an unsupported head size).
+    - **Make sure the fused kernel runs:** `F.scaled_dot_product_attention` picks FlashAttention, memory-efficient, cuDNN or math, and falls back silently; force it with `sdpa_kernel(SDPBackend.FLASH_ATTENTION)` to see why it falls back (dtype FP32, an explicit mask, an unsupported head size).
     - **Pass `is_causal=True`, not a dense mask:** causal tiles above the diagonal are skipped (FA-2: 1.7–1.8× over non-causal); a materialised mask loses that.
     - **Pack variable-length batches** (varlen kernels) instead of padding to the longest sequence.
     - **Cut the cache before buying GPUs:** an FP8 KV cache halves it; a GQA or MLA model stores 4× to tens of times less than MHA.
@@ -1840,7 +1840,7 @@ efficient-attention.faster:
     - **Pick the model for the context you need:** sliding-window/global mixes or a hybrid keep memory per user flat at long context; check engine support first.
     - **Sparse attention:** only block-sparse patterns are fast; measure end-to-end time, not the sparsity ratio.
   ru: |
-    - **Убедиться, что работает слитое ядро:** `F.scaled_dot_product_attention` выбирает FlashAttention, memory-efficient или math; принудите его через `sdpa_kernel(SDPBackend.FLASH_ATTENTION)`, чтобы увидеть причину отката (dtype FP32, явная маска, неподдерживаемый размер головы).
+    - **Убедиться, что работает слитое ядро:** `F.scaled_dot_product_attention` выбирает FlashAttention, memory-efficient, cuDNN или math и откатывается молча; принудите его через `sdpa_kernel(SDPBackend.FLASH_ATTENTION)`, чтобы увидеть причину отката (dtype FP32, явная маска, неподдерживаемый размер головы).
     - **Передавать `is_causal=True`, а не плотную маску:** тайлы над диагональю пропускаются (FA-2: 1,7–1,8× против некаузального); материализованная маска это теряет.
     - **Упаковывать батчи разной длины** (varlen-ядра) вместо паддинга до самой длинной последовательности.
     - **Уменьшить кэш до покупки GPU:** KV cache в FP8 вдвое меньше; модель с GQA или MLA хранит в 4 и в десятки раз меньше, чем MHA.
@@ -1856,7 +1856,7 @@ efficient-attention.numbers:
     - **One H100 80 GB, 8B model, 128k:** ≈ 57 GiB for the cache → 3 GQA users (7 with FP8); Nemotron-H-8B shape (4 attention + 24 Mamba-2 layers) ≈ 2.05 GiB per user → 27 users, 32 with FP8 KV.
     - **Mamba-2 state (Nemotron-H-8B layer):** 128 × 64 × 128 = 1,048,576 numbers + 30,720 conv ≈ 2 MiB per layer, at any length.
     - **Prefill share of attention (8B GQA):** 6% at 4k, 35% at 32k, 68% at 128k, 95% at 1M.
-    - **Sparse:** NSA 16 blocks of 64 + 512 window; MoBA blocks of 4,096, top-12 (95.31% sparse at 1M, up to 6.5× prefill); DSA top-2,048 tokens.
+    - **Sparse:** NSA 16 blocks of 64 + 512 window; MoBA blocks of 4,096, top-12 (95.31% sparse at 1M, up to 6.5× for the attention layers in prefill); DSA top-2,048 tokens.
     - **Hybrid ratios:** Jamba 1:7, Nemotron-H 4 of 52 layers, MiniMax-01 1:7, Qwen3-Next 1:3, Kimi Linear 1:3 (up to 75% less KV, 6× decode at 1M).
   ru: |
     - **IO, N = 8 192, d = 128, блоки по 128:** наивно ≈ 273M элементов чтения и записи, тайлинг как в FA-2 ≈ 136M (2,0×), каузально ≈ 70M (3,9×, 2 080 тайлов).
@@ -1866,7 +1866,7 @@ efficient-attention.numbers:
     - **Один H100 80 GB, модель 8B, 128k:** ≈ 57 GiB под кэш → 3 пользователя с GQA (7 с FP8); форма Nemotron-H-8B (4 слоя attention + 24 Mamba-2) ≈ 2,05 GiB на пользователя → 27 пользователей, 32 с KV в FP8.
     - **Состояние Mamba-2 (слой Nemotron-H-8B):** 128 × 64 × 128 = 1 048 576 чисел + 30 720 свёрточного ≈ 2 MiB на слой при любой длине.
     - **Доля attention в prefill (8B, GQA):** 6% при 4k, 35% при 32k, 68% при 128k, 95% при 1M.
-    - **Разреженное:** NSA — 16 блоков по 64 + окно 512; MoBA — блоки по 4 096, top-12 (95,31% разреженности при 1M, до 6,5× на prefill); DSA — top-2 048 токенов.
+    - **Разреженное:** NSA — 16 блоков по 64 + окно 512; MoBA — блоки по 4 096, top-12 (95,31% разреженности при 1M, до 6,5× для слоёв attention на prefill); DSA — top-2 048 токенов.
     - **Пропорции гибридов:** Jamba 1:7, Nemotron-H — 4 из 52 слоёв, MiniMax-01 1:7, Qwen3-Next 1:3, Kimi Linear 1:3 (до 75% меньше KV, 6× на декодировании при 1M).
 efficient-attention.q:
   en:
