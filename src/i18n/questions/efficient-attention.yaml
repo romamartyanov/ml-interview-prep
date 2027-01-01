@@ -1,0 +1,983 @@
+# Question texts for the "efficient attention and new architectures" page.
+# Structure (id, level, type): src/content/questions/efficient-attention.yaml.
+# Keys: <id>.q, <id>.key_points (list), <id>.answer (markdown), <id>.follow_ups (list, optional).
+# Paper and model numbers come from the papers, reports, model cards and config.json files cited on the page.
+# Hardware numbers (H100 ≈ 1,000 TFLOP/s BF16, 3.35 TB/s HBM, 80 GB) are rough and labelled so.
+
+# ---------------- Mid ----------------
+ea-flash-what.q:
+  en: "What is FlashAttention, and why is it faster if it does not reduce the FLOPs?"
+  ru: "Что такое FlashAttention и почему он быстрее, если FLOPs не уменьшаются?"
+ea-flash-what.key_points:
+  en:
+    - "Exact attention computed in tiles: blocks of Q, K and V are loaded into on-chip SRAM, one score tile at a time"
+    - "The n × n score and probability matrices are never written to HBM; extra memory drops from O(n²) to O(n)"
+    - "An online softmax (running max m and sum ℓ, with rescaling) makes the tiled result exactly equal to normal softmax"
+    - "Time on GPUs goes to memory traffic, not FLOPs: plain attention writes and reads the n × n matrices several times"
+    - "The backward pass recomputes the scores from Q and K instead of storing them: more FLOPs, less traffic, faster overall"
+    - "It does not shrink the KV cache and does not help memory-bound decode much"
+  ru:
+    - "Точный attention, посчитанный плитками: блоки Q, K и V загружаются в SRAM на чипе, по одной плитке scores"
+    - "Матрицы scores и вероятностей n × n никогда не пишутся в HBM; дополнительная память падает с O(n²) до O(n)"
+    - "Online softmax (бегущий максимум m и сумма ℓ с пересчётом) делает результат по плиткам ровно равным обычному softmax"
+    - "Время на GPU уходит на обмен с памятью, а не на FLOPs: обычный attention несколько раз пишет и читает матрицы n × n"
+    - "Обратный проход пересчитывает scores из Q и K, а не хранит их: FLOPs больше, трафика меньше, в целом быстрее"
+    - "Он не уменьшает KV cache и мало помогает decode, который упирается в память"
+ea-flash-what.answer:
+  en: |
+    **Main point:** FlashAttention computes exactly the same attention, but it never stores the $n \times n$ matrix in GPU main memory. It is faster because attention is limited by memory traffic, not by arithmetic.
+
+    **What plain attention does.** It computes $S = QK^\top/\sqrt{d}$, writes $S$ to HBM, reads it for the softmax, writes $P$, and reads $P$ again to multiply by $V$. For a long sequence these $n \times n$ round trips take more time than the matrix multiplies.
+
+    **What FlashAttention does instead:**
+    1. Split $Q$ into row blocks and $K$, $V$ into blocks that fit in SRAM (the small fast memory on each SM).
+    2. For one Q block, stream the K/V blocks past it. For each tile compute the scores, update a running max $m$, a running sum $\ell$ and an un-normalised output.
+    3. When the max rises, multiply the old sums by $e^{m_\text{old} - m_\text{new}}$. At the end divide by $\ell$. The result equals normal softmax attention.
+    4. Write only the output and one logsumexp number per row.
+
+    **Evidence.** In the FlashAttention paper, GPT-2 medium attention (forward plus backward, sequence 1,024, A100) did 75.2 GFLOPs instead of 66.6, but HBM reads and writes fell from 40.3 GB to 4.4 GB, and time fell from 41.7 ms to 7.3 ms.
+
+    **Why more FLOPs.** The backward pass needs $P$. FlashAttention recomputes it tile by tile from $Q$ and $K$ instead of storing it. Recomputing is cheaper than reading an $n \times n$ matrix from HBM.
+
+    **What it does not fix:** the $n^2$ FLOPs of prefill, the size of the KV cache, and the memory-bound cost of reading the cache at decode.
+  ru: |
+    **Главное:** FlashAttention считает ровно тот же attention, но никогда не хранит матрицу $n \times n$ в основной памяти GPU. Он быстрее, потому что attention упирается в обмен с памятью, а не в арифметику.
+
+    **Что делает обычный attention.** Считает $S = QK^\top/\sqrt{d}$, пишет $S$ в HBM, читает её для softmax, пишет $P$ и снова читает $P$, чтобы умножить на $V$. На длинной последовательности эти поездки матриц $n \times n$ занимают больше времени, чем матричные умножения.
+
+    **Что делает FlashAttention:**
+    1. Делит $Q$ на блоки строк, а $K$ и $V$ — на блоки, которые помещаются в SRAM (маленькую быструю память на каждом SM).
+    2. Для одного блока Q прогоняет мимо него блоки K/V. Для каждой плитки считает scores и обновляет бегущий максимум $m$, бегущую сумму $\ell$ и ненормированный выход.
+    3. Когда максимум растёт, умножает старые суммы на $e^{m_\text{old} - m_\text{new}}$. В конце делит на $\ell$. Результат равен обычному softmax attention.
+    4. Пишет только выход и одно число logsumexp на строку.
+
+    **Факты.** В статье FlashAttention attention в GPT-2 medium (прямой плюс обратный проход, длина 1 024, A100) сделал 75,2 GFLOPs вместо 66,6, но чтение и запись HBM упали с 40,3 GB до 4,4 GB, а время — с 41,7 ms до 7,3 ms.
+
+    **Почему FLOPs больше.** Обратному проходу нужна $P$. FlashAttention пересчитывает её плитка за плиткой из $Q$ и $K$, а не хранит. Пересчитать дешевле, чем читать матрицу $n \times n$ из HBM.
+
+    **Чего он не исправляет:** $n^2$ FLOPs в prefill, размер KV cache и цену чтения кэша при decode, которая упирается в память.
+ea-flash-what.follow_ups:
+  en:
+    - "Why is FlashAttention exact and not an approximation?"
+    - "Why does it help prefill and training much more than decode?"
+    - "What does the backward pass store, and what does it recompute?"
+  ru:
+    - "Почему FlashAttention точный, а не приближённый?"
+    - "Почему он помогает prefill и обучению гораздо больше, чем decode?"
+    - "Что обратный проход хранит, а что пересчитывает?"
+
+ea-online-softmax.q:
+  en: "Explain the online softmax. Why does processing keys in blocks still give the exact softmax?"
+  ru: "Объясните online softmax. Почему обработка keys блоками всё равно даёт точный softmax?"
+ea-online-softmax.key_points:
+  en:
+    - "Stable softmax subtracts the row max, but the max is known only after all keys"
+    - "Keep a running max m, a running sum ℓ and an un-normalised output õ per query row"
+    - "New block: m_new = max(m, block max); ℓ ← e^(m − m_new)·ℓ + Σ e^(s − m_new); õ ← e^(m − m_new)·õ + Σ e^(s − m_new)·v"
+    - "The factor e^(m − m_new) turns each old term e^(s − m) into e^(s − m_new), as if the final max had been known from the start"
+    - "At the end o = õ / ℓ; save L = m + log ℓ for the backward pass"
+    - "No overflow: every exponent is ≤ 0; floating-point differences come only from the order of additions"
+  ru:
+    - "Устойчивый softmax вычитает максимум строки, но максимум известен только после всех keys"
+    - "Для каждой строки query держим бегущий максимум m, бегущую сумму ℓ и ненормированный выход õ"
+    - "Новый блок: m_new = max(m, max блока); ℓ ← e^(m − m_new)·ℓ + Σ e^(s − m_new); õ ← e^(m − m_new)·õ + Σ e^(s − m_new)·v"
+    - "Множитель e^(m − m_new) превращает каждое старое слагаемое e^(s − m) в e^(s − m_new), как если бы итоговый максимум был известен с начала"
+    - "В конце o = õ / ℓ; для обратного прохода сохраняется L = m + log ℓ"
+    - "Переполнения нет: все показатели ≤ 0; отличия в числах с плавающей точкой — только от порядка сложений"
+ea-online-softmax.answer:
+  en: |
+    **Main point:** keep a running max and a running sum, and whenever the max increases, rescale what you have summed so far. After the last block every term is computed against the true max, so the result is exactly the softmax.
+
+    **The problem.** Softmax is computed stably as $e^{s_j - m} / \sum_k e^{s_k - m}$ with $m = \max s$. With keys in blocks, you do not know $m$ until the end.
+
+    **The update** for each new block of scores $s_j$ with values $v_j$:
+
+    $$
+    m_\text{new} = \max(m, \max_j s_j), \quad \ell \leftarrow e^{m - m_\text{new}}\ell + \sum_j e^{s_j - m_\text{new}}, \quad \tilde o \leftarrow e^{m - m_\text{new}}\tilde o + \sum_j e^{s_j - m_\text{new}} v_j
+    $$
+
+    **Why it is exact.** An old term was $e^{s - m}$. Times $e^{m - m_\text{new}}$ it becomes $e^{s - m_\text{new}}$. So after each step, $\ell$ and $\tilde o$ hold exactly what you would have with the current max from the start. At the end $o = \tilde o / \ell$.
+
+    **Worked example.** Blocks $[1, 3]$ then $[2, 5]$:
+    - After block 1: $m = 3$, $\ell = e^{-2} + 1 = 1.1353$.
+    - Block 2: $m$ rises to 5. $\ell = 1.1353 \cdot e^{-2} + e^{-3} + e^{0} = 0.1536 + 1.0498 = 1.2034$.
+    - Direct: $e^{-4} + e^{-2} + e^{-3} + 1 = 1.2034$. Same.
+
+    **Details interviewers check:**
+    - On the first block $m = -\infty$, so the factor is $e^{-\infty} = 0$ and the empty sums stay zero.
+    - All exponents are $\le 0$, so nothing overflows even for logits around 1,000.
+    - In float64 the tiled and naive results differ by about $10^{-16}$, only because the additions happen in a different order. GPU kernels keep $m$, $\ell$ and the accumulator in FP32.
+  ru: |
+    **Главное:** держим бегущий максимум и бегущую сумму, и каждый раз, когда максимум растёт, пересчитываем уже накопленное. После последнего блока все слагаемые посчитаны от настоящего максимума, поэтому результат — ровно softmax.
+
+    **Проблема.** Softmax устойчиво считают как $e^{s_j - m} / \sum_k e^{s_k - m}$ с $m = \max s$. Если keys идут блоками, $m$ известен только в конце.
+
+    **Обновление** для каждого нового блока scores $s_j$ со values $v_j$:
+
+    $$
+    m_\text{new} = \max(m, \max_j s_j), \quad \ell \leftarrow e^{m - m_\text{new}}\ell + \sum_j e^{s_j - m_\text{new}}, \quad \tilde o \leftarrow e^{m - m_\text{new}}\tilde o + \sum_j e^{s_j - m_\text{new}} v_j
+    $$
+
+    **Почему это точно.** Старое слагаемое было $e^{s - m}$. После умножения на $e^{m - m_\text{new}}$ оно становится $e^{s - m_\text{new}}$. Значит, после каждого шага в $\ell$ и $\tilde o$ лежит ровно то, что было бы с текущим максимумом с самого начала. В конце $o = \tilde o / \ell$.
+
+    **Пример.** Блоки $[1, 3]$, затем $[2, 5]$:
+    - После блока 1: $m = 3$, $\ell = e^{-2} + 1 = 1{,}1353$.
+    - Блок 2: $m$ растёт до 5. $\ell = 1{,}1353 \cdot e^{-2} + e^{-3} + e^{0} = 0{,}1536 + 1{,}0498 = 1{,}2034$.
+    - Напрямую: $e^{-4} + e^{-2} + e^{-3} + 1 = 1{,}2034$. То же самое.
+
+    **Детали, которые проверяют:**
+    - На первом блоке $m = -\infty$, множитель равен $e^{-\infty} = 0$, и пустые суммы остаются нулями.
+    - Все показатели $\le 0$, поэтому ничего не переполняется даже при logits около 1 000.
+    - В float64 результаты по плиткам и наивный отличаются примерно на $10^{-16}$ — только из-за другого порядка сложений. GPU kernels держат $m$, $\ell$ и аккумулятор в FP32.
+ea-online-softmax.follow_ups:
+  en:
+    - "Why does FlashAttention-2 divide by ℓ only at the end?"
+    - "What single number per row does the backward pass need, and why is it enough?"
+    - "What happens to a row whose keys are all masked?"
+  ru:
+    - "Почему FlashAttention-2 делит на ℓ только в конце?"
+    - "Какое одно число на строку нужно обратному проходу и почему его достаточно?"
+    - "Что происходит со строкой, у которой все keys замаскированы?"
+
+ea-two-problems.q:
+  en: "Long context makes attention expensive. What are the two different costs, and which techniques address each?"
+  ru: "Длинный контекст делает attention дорогим. Какие это две разные цены и какие техники помогают от каждой?"
+ea-two-problems.key_points:
+  en:
+    - "Cost 1, training and prefill: n² scores per head (compute) and, naively, n × n matrices in memory"
+    - "Cost 2, decode: the KV cache grows with context; every new token reads all of it, so decode is memory-bandwidth-bound and the cache limits concurrency"
+    - "FlashAttention fixes the memory traffic of cost 1, not its FLOPs, and does nothing for cost 2"
+    - "GQA, MQA, MLA and FP8 caches shrink cost 2; they do not change the n² FLOPs"
+    - "Sliding window and sparse attention cut both (fewer pairs, smaller or cheaper cache), with recall risk"
+    - "Linear attention, SSMs and hybrids replace the growing cache with a fixed state and make prefill linear, at the price of weaker exact recall"
+  ru:
+    - "Цена 1, обучение и prefill: n² scores на голову (вычисления) и, в наивной реализации, матрицы n × n в памяти"
+    - "Цена 2, decode: KV cache растёт с контекстом; каждый новый токен читает его целиком, поэтому decode упирается в пропускную способность памяти, а кэш ограничивает число пользователей"
+    - "FlashAttention исправляет обмен с памятью в цене 1, но не её FLOPs, и ничего не делает с ценой 2"
+    - "GQA, MQA, MLA и кэш в FP8 уменьшают цену 2; FLOPs n² они не меняют"
+    - "Sliding window и разреженный attention режут обе (меньше пар, меньше или дешевле кэш), с риском для recall"
+    - "Линейный attention, SSM и гибриды заменяют растущий кэш фиксированным состоянием и делают prefill линейным ценой более слабого точного recall"
+ea-two-problems.answer:
+  en: |
+    **Main point:** prefill and training pay for the $n \times n$ score matrix; decode pays for the KV cache. Different techniques target different costs, so first ask which one hurts.
+
+    **Cost 1: the score matrix (training, prefill).** Each of $n$ tokens is compared with all earlier tokens: about $n^2/2$ pairs per head. FLOPs grow with $n^2$. A simple implementation also writes the $n \times n$ matrices to HBM, which makes it slow and memory-hungry.
+
+    **Cost 2: the KV cache (decode).** Every past token's K and V are kept. For an 8B GQA model that is 128 KiB per token, 16 GiB at 128k. Each new token reads the whole cache, so generation speed is set by memory bandwidth, and the cache size sets how many users fit on a GPU.
+
+    <div class="table-wrap">
+
+    | Technique | Cost 1 (prefill FLOPs and traffic) | Cost 2 (cache) | Exact? |
+    |---|---|---|---|
+    | FlashAttention | removes the traffic, FLOPs stay | no change | yes |
+    | GQA / MQA / MLA | no change to the $n^2$ | smaller | trained in |
+    | FP8 KV cache | no | 2× smaller | small loss |
+    | Sliding window / sparse | fewer pairs | capped or cheaper reads | trained in or approximate |
+    | Linear attention, SSM | linear in $n$ | fixed-size state | different model |
+    | Hybrid | mostly linear | mostly fixed | different model |
+
+    </div>
+
+    **How to use this in an answer.** If time to first token on long prompts is the problem, look at cost 1 (FlashAttention first, then sparse or hybrid). If the number of users or tokens per second is the problem, look at cost 2 (GQA/MLA models, FP8 cache, paging, then hybrids).
+  ru: |
+    **Главное:** prefill и обучение платят за матрицу scores $n \times n$; decode платит за KV cache. Разные техники бьют по разным ценам, поэтому сначала спросите, какая из них болит.
+
+    **Цена 1: матрица scores (обучение, prefill).** Каждый из $n$ токенов сравнивается со всеми предыдущими: около $n^2/2$ пар на голову. FLOPs растут как $n^2$. Простая реализация ещё и пишет матрицы $n \times n$ в HBM, и это медленно и прожорливо по памяти.
+
+    **Цена 2: KV cache (decode).** Хранятся K и V всех прошлых токенов. Для модели 8B с GQA это 128 KiB на токен, 16 GiB на 128k. Каждый новый токен читает весь кэш, поэтому скорость генерации задаёт пропускная способность памяти, а размер кэша — сколько пользователей влезет на GPU.
+
+    <div class="table-wrap">
+
+    | Техника | Цена 1 (FLOPs и трафик prefill) | Цена 2 (кэш) | Точно? |
+    |---|---|---|---|
+    | FlashAttention | убирает трафик, FLOPs те же | без изменений | да |
+    | GQA / MQA / MLA | $n^2$ не меняется | меньше | заложено в обучении |
+    | KV cache в FP8 | нет | в 2× меньше | небольшая потеря |
+    | Sliding window / разреженный | меньше пар | ограничен или дешевле читать | заложено в обучении или приближение |
+    | Линейный attention, SSM | линейно по $n$ | состояние фиксированного размера | другая модель |
+    | Гибрид | в основном линейно | в основном фиксирован | другая модель |
+
+    </div>
+
+    **Как использовать это в ответе.** Если проблема — время до первого токена на длинных промптах, смотрите на цену 1 (сначала FlashAttention, потом разреженный attention или гибрид). Если проблема — число пользователей или токенов в секунду, смотрите на цену 2 (модели с GQA/MLA, кэш в FP8, paging, потом гибриды).
+ea-two-problems.follow_ups:
+  en:
+    - "At 128k context, roughly what share of prefill FLOPs is attention for an 8B model?"
+    - "Why does FlashAttention barely help decode?"
+    - "Which of these can you apply to an already trained open-weight model?"
+  ru:
+    - "Какая примерно доля FLOPs prefill приходится на attention у модели 8B при контексте 128k?"
+    - "Почему FlashAttention почти не помогает decode?"
+    - "Что из этого можно применить к уже обученной модели с открытыми весами?"
+
+ea-sliding-window.q:
+  en: "A model uses sliding-window attention with W = 4,096. Can it use information from 50,000 tokens back? What happens if you cut the cache of a full-attention model to a window?"
+  ru: "Модель использует sliding-window attention с W = 4 096. Может ли она использовать информацию 50 000 токенов назад? Что будет, если обрезать кэш модели с полным attention до окна?"
+ea-sliding-window.key_points:
+  en:
+    - "Per layer, a token sees only the last W tokens, so cost and cache are capped at W"
+    - "Across layers information hops: after k layers it can travel about k × W positions (Mistral 7B: 32 × 4,096 ≈ 131K)"
+    - "So 50,000 tokens back is reachable in principle, but only indirectly and with loss; exact recall is weaker"
+    - "Mixing local and global layers (Gemma 3: 5 local with window 1,024 per global) keeps direct long-range access"
+    - "Cutting the cache of a full-attention model breaks once the first tokens are dropped: models park attention on them (attention sinks)"
+    - "StreamingLLM keeps about 4 first tokens plus the recent window; stable for very long streams, but dropped tokens are gone"
+  ru:
+    - "В одном слое токен видит только последние W токенов, поэтому цена и кэш ограничены W"
+    - "Между слоями информация прыгает: за k слоёв она проходит примерно k × W позиций (Mistral 7B: 32 × 4 096 ≈ 131K)"
+    - "Значит, 50 000 токенов назад в принципе достижимы, но только косвенно и с потерями; точный recall слабее"
+    - "Смесь локальных и глобальных слоёв (Gemma 3: 5 локальных с окном 1 024 на один глобальный) сохраняет прямой дальний доступ"
+    - "Обрезка кэша модели с полным attention ломает её, как только уходят первые токены: модели сбрасывают на них attention (attention sinks)"
+    - "StreamingLLM оставляет около 4 первых токенов плюс окно последних; это стабильно на очень длинных потоках, но выпавшие токены пропадают"
+ea-sliding-window.answer:
+  en: |
+    **Main point:** yes, but only indirectly. Each layer looks back $W$ tokens, so information can hop about $W$ positions per layer. Cutting the cache of a model that was trained with full attention is a different situation, and it breaks without attention sinks.
+
+    **The receptive field.** In layer 1, token $t$ sees tokens $t - W$ to $t$. Each of those already mixed in tokens up to $W$ further back in the layer below. After $k$ layers the reach is about $k \times W$. For Mistral 7B: 32 layers × 4,096 ≈ 131K tokens of theoretical reach. 50,000 tokens back is inside that range.
+
+    **The catch.** The far token reaches you through a chain of hidden states, each squeezing many tokens into one vector. Exact recall of a specific far fact (a number, a name) gets weaker with each hop. That is why many models mix local layers with a few global ones: Gemma 3 has 5 local layers (window 1,024) per global layer. In the report's 2B ablation at 32k context, the KV cache adds about 60% on top of the model's memory with global layers only, and under 15% with 3 local layers (window 1,024) per global one; 5:1 is sparser still.
+
+    **Cutting a full-attention model's cache.** Here the model never learned to work with a window. StreamingLLM showed that quality collapses as soon as the first tokens leave the cache. Softmax weights sum to 1, and models learn to put spare attention on the first tokens (**attention sinks**). Keeping about 4 first tokens plus the recent window restored stable generation over up to 4 million tokens. But the paper is clear that this does not extend the context: tokens that fell out are gone.
+  ru: |
+    **Главное:** да, но только косвенно. Каждый слой смотрит на $W$ токенов назад, так что за слой информация может прыгнуть примерно на $W$ позиций. Обрезать кэш модели, обученной с полным attention, — другая ситуация, и без attention sinks это ломается.
+
+    **Рецептивное поле.** В слое 1 токен $t$ видит токены от $t - W$ до $t$. Каждый из них уже подмешал токены ещё на $W$ назад в слое ниже. За $k$ слоёв досягаемость примерно $k \times W$. Для Mistral 7B: 32 слоя × 4 096 ≈ 131K токенов теоретической досягаемости. 50 000 токенов назад попадают в этот диапазон.
+
+    **Подвох.** Далёкий токен доходит через цепочку скрытых состояний, и каждое сжимает много токенов в один вектор. Точный recall конкретного далёкого факта (числа, имени) слабеет с каждым прыжком. Поэтому многие модели смешивают локальные слои с несколькими глобальными: у Gemma 3 на один глобальный слой приходится 5 локальных (окно 1 024). В абляции отчёта на модели 2B при контексте 32k KV cache добавляет к памяти модели около 60%, если все слои глобальные, и меньше 15% при 3 локальных слоях (окно 1 024) на один глобальный; 5:1 ещё экономнее.
+
+    **Обрезка кэша модели с полным attention.** Здесь модель никогда не училась работать с окном. StreamingLLM показала, что качество рушится, как только первые токены уходят из кэша. Веса softmax дают в сумме 1, и модели учатся класть лишний attention на первые токены (**attention sinks**). Если оставить около 4 первых токенов плюс окно последних, генерация снова стабильна на последовательностях до 4 миллионов токенов. Но статья прямо пишет, что контекст от этого не удлиняется: выпавшие токены пропали.
+ea-sliding-window.follow_ups:
+  en:
+    - "Why do attention sinks appear at all?"
+    - "How would you test whether a sliding-window model really uses far context?"
+    - "What does a sliding window do to the KV cache at 1M tokens?"
+  ru:
+    - "Почему вообще появляются attention sinks?"
+    - "Как проверить, использует ли модель со скользящим окном далёкий контекст на самом деле?"
+    - "Что скользящее окно делает с KV cache на 1M токенов?"
+
+ea-linear-attn.q:
+  en: "What is linear attention? Write its recurrent form and explain why it is cheaper and why it tends to be weaker."
+  ru: "Что такое линейный attention? Запишите его рекуррентную форму и объясните, почему он дешевле и почему обычно слабее."
+ea-linear-attn.key_points:
+  en:
+    - "Replace exp(q·k) by a feature-map product φ(q)ᵀφ(k), e.g. φ = elu + 1, and regroup: φ(Q)(φ(K)ᵀV)"
+    - "Cost O(n d²) instead of O(n² d); no n × n matrix"
+    - "Causal form is an RNN: S_t = S_(t−1) + φ(k_t) v_tᵀ, z_t = z_(t−1) + φ(k_t), o_t = φ(q_t)ᵀS_t / φ(q_t)ᵀz_t"
+    - "Decode keeps a fixed d_k × d_v state per head: constant memory and time per token"
+    - "Weaker: fixed-size memory, keys interfere once tokens outnumber dimensions, no sharp softmax selection, no forgetting"
+    - "Fixes: decay and data-dependent gates (RetNet, GLA, Mamba-2, RWKV-6), the delta rule (DeltaNet, Gated DeltaNet), and hybrids with some attention"
+  ru:
+    - "Заменяем exp(q·k) произведением признаковых отображений φ(q)ᵀφ(k), например φ = elu + 1, и перегруппировываем: φ(Q)(φ(K)ᵀV)"
+    - "Цена O(n d²) вместо O(n² d); матрицы n × n нет"
+    - "Causal форма — это RNN: S_t = S_(t−1) + φ(k_t) v_tᵀ, z_t = z_(t−1) + φ(k_t), o_t = φ(q_t)ᵀS_t / φ(q_t)ᵀz_t"
+    - "При decode хранится фиксированное состояние d_k × d_v на голову: постоянная память и время на токен"
+    - "Слабее: память фиксированного размера, keys накладываются, когда токенов больше, чем размерностей, нет резкого выбора как у softmax, нет забывания"
+    - "Решения: затухание и гейты по данным (RetNet, GLA, Mamba-2, RWKV-6), delta rule (DeltaNet, Gated DeltaNet) и гибриды с долей attention"
+ea-linear-attn.answer:
+  en: |
+    **Main point:** linear attention swaps the softmax similarity for a product of feature maps. Then the matrix product can be regrouped so that keys and values are summed into a small fixed-size state, which turns attention into an RNN.
+
+    **The trick (Katharopoulos et al., 2020).** Use $\text{sim}(q, k) = \phi(q)^\top\phi(k)$ with $\phi(x) = \text{elu}(x) + 1$ (always positive). Then $\big(\phi(Q)\phi(K)^\top\big)V = \phi(Q)\big(\phi(K)^\top V\big)$. The right side never forms the $n \times n$ matrix: cost $O(n d^2)$ instead of $O(n^2 d)$.
+
+    **Causal recurrent form:**
+
+    $$
+    S_t = S_{t-1} + \phi(k_t)v_t^\top, \quad z_t = z_{t-1} + \phi(k_t), \quad o_t = \frac{\phi(q_t)^\top S_t}{\phi(q_t)^\top z_t}
+    $$
+
+    In words: each token writes $k\,v^\top$ into a $d_k \times d_v$ state and reads it with its query; $z$ is the normaliser. At decode, memory per head and layer is fixed, whatever the context length.
+
+    **Why it tends to be weaker:**
+    - The state is a fixed-size memory. With more tokens than dimensions, keys cannot all be orthogonal, so reading one key also returns parts of other values.
+    - $\phi(q)^\top\phi(k)$ is much flatter than $e^{q \cdot k}$, so the model cannot focus sharply on one exact token.
+    - The plain sum never forgets.
+
+    **What later models change.** They keep the state but change the update: decay (RetNet), data-dependent gates (GLA, Mamba-2, RWKV-6, mLSTM), or the delta rule that overwrites the value stored under a key (DeltaNet, Gated DeltaNet, RWKV-7). Production models still keep a few softmax-attention layers (hybrids) for exact recall.
+  ru: |
+    **Главное:** линейный attention заменяет softmax-похожесть произведением признаковых отображений. Тогда матричное произведение можно перегруппировать так, что keys и values суммируются в маленькое состояние фиксированного размера, и attention превращается в RNN.
+
+    **Трюк (Katharopoulos и др., 2020).** Берём $\text{sim}(q, k) = \phi(q)^\top\phi(k)$ с $\phi(x) = \text{elu}(x) + 1$ (всегда положительно). Тогда $\big(\phi(Q)\phi(K)^\top\big)V = \phi(Q)\big(\phi(K)^\top V\big)$. Правая часть не строит матрицу $n \times n$: цена $O(n d^2)$ вместо $O(n^2 d)$.
+
+    **Causal рекуррентная форма:**
+
+    $$
+    S_t = S_{t-1} + \phi(k_t)v_t^\top, \quad z_t = z_{t-1} + \phi(k_t), \quad o_t = \frac{\phi(q_t)^\top S_t}{\phi(q_t)^\top z_t}
+    $$
+
+    Словами: каждый токен записывает $k\,v^\top$ в состояние $d_k \times d_v$ и читает его своим query; $z$ — нормировщик. При decode память на голову и слой фиксирована, какой бы ни была длина контекста.
+
+    **Почему обычно слабее:**
+    - Состояние — память фиксированного размера. Когда токенов больше, чем размерностей, keys не могут быть все ортогональны, и чтение по одному key возвращает ещё и куски других values.
+    - $\phi(q)^\top\phi(k)$ гораздо площе, чем $e^{q \cdot k}$, поэтому модель не может резко сфокусироваться на одном точном токене.
+    - Простая сумма ничего не забывает.
+
+    **Что меняют более поздние модели.** Они оставляют состояние, но меняют обновление: затухание (RetNet), гейты по данным (GLA, Mamba-2, RWKV-6, mLSTM) или delta rule, который перезаписывает значение под key (DeltaNet, Gated DeltaNet, RWKV-7). Продакшен-модели всё равно оставляют несколько слоёв softmax attention (гибриды) ради точного recall.
+ea-linear-attn.follow_ups:
+  en:
+    - "Show that the parallel and the recurrent forms give the same outputs."
+    - "How is a model trained in parallel if it is an RNN at decode?"
+    - "Why does φ have to be positive?"
+  ru:
+    - "Покажите, что параллельная и рекуррентная формы дают одинаковые выходы."
+    - "Как обучать модель параллельно, если при decode она RNN?"
+    - "Почему φ должна быть положительной?"
+
+ea-sdpa-backend.q:
+  en: "You switched a decoder to F.scaled_dot_product_attention with is_causal=True. Prefill is fine, but token-by-token generation with a KV cache gives garbage, and on another GPU it is suddenly slow. What do you check?"
+  ru: "Вы перевели decoder на F.scaled_dot_product_attention с is_causal=True. Prefill в порядке, но генерация по одному токену с KV cache выдаёт мусор, а на другой GPU всё вдруг стало медленным. Что проверяете?"
+ea-sdpa-backend.key_points:
+  en:
+    - "is_causal=True builds an upper-left aligned mask: with 1 query and n cached keys the query sees only key 0"
+    - "Fix: is_causal=False for a single new query (it may see the whole cache), or an explicit mask for chunks; never both attn_mask and is_causal"
+    - "Boolean attn_mask means True = may attend; an inverted mask is a classic bug"
+    - "Slowness: a fused backend could not take the inputs (dtype, head dim, mask, GPU) and SDPA silently fell back; the reasons are printed only when you restrict the backends and none fits"
+    - "Force a backend with torch.nn.attention.sdpa_kernel(SDPBackend.FLASH_ATTENTION) to surface the reason; compare against SDPBackend.MATH for correctness"
+    - "dropout_p is applied whenever > 0, also in eval; set it to 0 for inference"
+  ru:
+    - "is_causal=True строит маску, выровненную по левому верхнему углу: при 1 query и n кэшированных keys query видит только key 0"
+    - "Исправление: is_causal=False для одного нового query (ему можно видеть весь кэш) или явная маска для кусков; никогда attn_mask и is_causal вместе"
+    - "Булева attn_mask значит True = можно смотреть; перевёрнутая маска — классический баг"
+    - "Медленно: слитый backend не смог взять входы (dtype, размер головы, маска, GPU), и SDPA молча откатился; причины печатаются, только если ограничить backends и ни один не подходит"
+    - "Зафиксируйте backend через torch.nn.attention.sdpa_kernel(SDPBackend.FLASH_ATTENTION), чтобы увидеть причину; для проверки правильности сравните с SDPBackend.MATH"
+    - "dropout_p применяется всегда, когда > 0, и в eval тоже; для inference ставьте 0"
+ea-sdpa-backend.answer:
+  en: |
+    **Main point:** the garbage is almost certainly the causal mask's alignment, and the slowness is a silent fallback to a slower backend. Both are visible if you check the mask and force the backend.
+
+    **1. The mask during decode.** PyTorch's docs say `is_causal=True` uses an **upper-left** causal mask. With equal query and key lengths that is the normal triangle. During decode you have 1 query and $n$ cached keys. An upper-left mask lets that query see only key 0, so the model ignores its whole context. Fixes:
+    - for one new token, `is_causal=False`: it may attend to every cached key;
+    - for chunked prefill (several new queries against a cache), pass an explicit boolean mask;
+    - do not pass `attn_mask` and `is_causal=True` together; PyTorch raises an error.
+
+    **2. Mask meaning.** A boolean `attn_mask` means **True = may attend**. Code ported from libraries where True means "masked" silently inverts the mask.
+
+    **3. Speed: which backend ran?** SDPA picks among `FLASH_ATTENTION`, `EFFICIENT_ATTENTION`, `CUDNN_ATTENTION` and `MATH`. If a fused one cannot take your inputs (dtype, head dimension, an arbitrary mask, an older GPU), SDPA quietly falls back to a slower one; with the default settings nothing is printed. Force a backend: if it cannot run, PyTorch warns "Flash attention kernel not used because: …" with the reasons and raises "No available kernel":
+
+    ```python
+    from torch.nn.attention import sdpa_kernel, SDPBackend
+    with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    ```
+
+    **4. Check correctness against the reference.** Run the same inputs under `sdpa_kernel(SDPBackend.MATH)` in FP32 and compare. Also check `dropout_p`: SDPA applies dropout whenever it is above 0, in eval mode too.
+  ru: |
+    **Главное:** мусор почти наверняка из-за выравнивания causal маски, а медленность — тихий откат на более медленный backend. И то и другое видно, если проверить маску и зафиксировать backend.
+
+    **1. Маска при decode.** Документация PyTorch говорит, что `is_causal=True` использует causal маску, **выровненную по левому верхнему углу**. При равных длинах queries и keys это обычный треугольник. При decode у вас 1 query и $n$ кэшированных keys. Такая маска даёт этому query видеть только key 0, и модель игнорирует весь контекст. Исправления:
+    - для одного нового токена `is_causal=False`: ему можно смотреть на все кэшированные keys;
+    - для chunked prefill (несколько новых queries против кэша) передавайте явную булеву маску;
+    - не передавайте `attn_mask` и `is_causal=True` вместе — PyTorch выдаст ошибку.
+
+    **2. Смысл маски.** Булева `attn_mask` значит **True = можно смотреть**. Код, перенесённый из библиотек, где True значит «замаскировано», тихо переворачивает маску.
+
+    **3. Скорость: какой backend работал?** SDPA выбирает между `FLASH_ATTENTION`, `EFFICIENT_ATTENTION`, `CUDNN_ATTENTION` и `MATH`. Если слитый backend не может взять ваши входы (dtype, размер головы, произвольная маска, старая GPU), SDPA тихо откатывается на более медленный; с настройками по умолчанию ничего не печатается. Зафиксируйте backend: если он не может работать, PyTorch пишет предупреждение «Flash attention kernel not used because: …» с причинами и выдаёт ошибку «No available kernel»:
+
+    ```python
+    from torch.nn.attention import sdpa_kernel, SDPBackend
+    with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    ```
+
+    **4. Проверьте правильность по эталону.** Прогоните те же входы под `sdpa_kernel(SDPBackend.MATH)` в FP32 и сравните. И проверьте `dropout_p`: SDPA применяет dropout всегда, когда он больше 0, в режиме eval тоже.
+ea-sdpa-backend.follow_ups:
+  en:
+    - "How would you build the correct mask for chunked prefill of 512 new tokens against a cache of 10,000?"
+    - "What does enable_gqa change, and what does the documentation say about it?"
+    - "How would you write a unit test that catches the mask-alignment bug?"
+  ru:
+    - "Как построить правильную маску для chunked prefill 512 новых токенов против кэша из 10 000?"
+    - "Что меняет enable_gqa и что о нём пишет документация?"
+    - "Как написать unit-тест, который ловит баг с выравниванием маски?"
+
+# ---------------- Senior ----------------
+ea-io-complexity.q:
+  en: "Estimate the HBM traffic of one attention head's forward pass at N = 8,192, d = 128, for plain attention and for FlashAttention-2 with 128 × 128 tiles. How does this relate to the paper's Θ(N²d²/M)?"
+  ru: "Оцените обмен с HBM для прямого прохода одной головы attention при N = 8 192, d = 128 — для обычного attention и для FlashAttention-2 с плитками 128 × 128. Как это связано с Θ(N²d²/M) из статьи?"
+ea-io-complexity.key_points:
+  en:
+    - "State the counting model: elements read and written, one head, forward only"
+    - "Plain: read Q, K, V (3Nd), write and read S, write and read P (4N²), write O (Nd): about 4N² + 4Nd ≈ 272.6M elements"
+    - "FA-2: read Q once (Nd), read one K and one V block per tile (2·128·128 × 4,096 tiles), write O and logsumexp: about 136.3M elements, 2× less"
+    - "K and V are re-read once per Q block: 2N²d / B_r. With B_r ∝ M/d that is Θ(N²d²/M), against Θ(N²) for the matrix"
+    - "The saving is about 2B_r/d here; it grows with SRAM size and shrinks with head dimension (d = 64: about 4×; causal skipping: about 3.9× at d = 128)"
+    - "Real unfused attention touches S and P more often (mask, softmax, dropout), so measured savings are larger: 40.3 GB vs 4.4 GB in the paper's GPT-2 medium test"
+  ru:
+    - "Назвать модель подсчёта: прочитанные и записанные элементы, одна голова, только прямой проход"
+    - "Обычный: прочитать Q, K, V (3Nd), записать и прочитать S, записать и прочитать P (4N²), записать O (Nd): около 4N² + 4Nd ≈ 272,6M элементов"
+    - "FA-2: Q читается один раз (Nd), на каждую плитку — один блок K и один блок V (2·128·128 × 4 096 плиток), в конце O и logsumexp: около 136,3M элементов, в 2× меньше"
+    - "K и V перечитываются один раз на блок Q: 2N²d / B_r. При B_r ∝ M/d это Θ(N²d²/M) против Θ(N²) для матрицы"
+    - "Выигрыш здесь около 2B_r/d; он растёт с размером SRAM и падает с размерностью головы (d = 64: около 4×; с пропуском causal плиток: около 3,9× при d = 128)"
+    - "Настоящий не слитый attention трогает S и P чаще (маска, softmax, dropout), поэтому измеренный выигрыш больше: 40,3 GB против 4,4 GB в тесте статьи на GPT-2 medium"
+ea-io-complexity.answer:
+  en: |
+    **Main point:** in a simple counting model plain attention moves about $4N^2$ elements, and FlashAttention-2 moves about $2N^2 d / B_r$. With $B_r = d = 128$ that is a 2× saving. The paper's $\Theta(N^2 d^2/M)$ is the same expression with the block size tied to the SRAM size $M$.
+
+    **Counting model:** elements read plus written, one head, forward pass.
+
+    **Plain attention:**
+    - read $Q$, $K$, $V$: $3Nd$;
+    - write $S$, read it for the softmax, write $P$, read it for $PV$: $4N^2$;
+    - write $O$: $Nd$.
+    - Total: $4N^2 + 4Nd = 4 \times 67{,}108{,}864 + 4 \times 1{,}048{,}576 \approx$ **272.6M elements** (about 545 MB in BF16).
+
+    **FlashAttention-2, $B_r = B_c = 128$:**
+    - $8{,}192 / 128 = 64$ Q blocks × 64 K/V blocks = 4,096 tiles;
+    - read each Q block once: $Nd = 1{,}048{,}576$;
+    - per tile read one K and one V block: $2 \times 128 \times 128 = 32{,}768$; × 4,096 tiles = 134,217,728;
+    - write $O$ and one logsumexp per row: $Nd + N = 1{,}056{,}768$.
+    - Total ≈ **136.3M elements**, 2.0× less.
+
+    **The general form.** $K$ and $V$ ($2Nd$ elements) are read once for each of the $N/B_r$ Q blocks: $2N^2 d / B_r$. Compared with $4N^2$, the saving is $2B_r/d$. The FA-1 paper sizes the blocks to SRAM ($B_c = \lceil M/4d \rceil$), keeps K/V in the outer loop and counts $N/B_c$ passes over Q and O; in the FA-2 order the re-read operands swap, and with $B_r = \Theta(M/d)$ the count is the same $\Theta(N^2 d^2/M)$. So the saving grows with SRAM size and shrinks with head dimension: at $d = 64$ the same count gives about 4×. With a causal mask, FA-2 skips 2,016 of 4,096 tiles and the saving at $d = 128$ becomes about 3.9×.
+
+    **Why measured savings are bigger.** An unfused implementation reads and writes the $n \times n$ matrices more often than this model (separate kernels for scaling, masking, softmax, dropout), and backward adds more. The paper measured 40.3 GB vs 4.4 GB of HBM traffic for GPT-2 medium attention, forward plus backward.
+  ru: |
+    **Главное:** в простой модели подсчёта обычный attention гоняет около $4N^2$ элементов, а FlashAttention-2 — около $2N^2 d / B_r$. При $B_r = d = 128$ это выигрыш в 2×. $\Theta(N^2 d^2/M)$ из статьи — то же выражение, где размер блока привязан к размеру SRAM $M$.
+
+    **Модель подсчёта:** прочитанные плюс записанные элементы, одна голова, прямой проход.
+
+    **Обычный attention:**
+    - прочитать $Q$, $K$, $V$: $3Nd$;
+    - записать $S$, прочитать для softmax, записать $P$, прочитать для $PV$: $4N^2$;
+    - записать $O$: $Nd$.
+    - Итого: $4N^2 + 4Nd = 4 \times 67\,108\,864 + 4 \times 1\,048\,576 \approx$ **272,6M элементов** (около 545 MB в BF16).
+
+    **FlashAttention-2, $B_r = B_c = 128$:**
+    - $8\,192 / 128 = 64$ блока Q × 64 блока K/V = 4 096 плиток;
+    - каждый блок Q читается один раз: $Nd = 1\,048\,576$;
+    - на каждую плитку читаются один блок K и один блок V: $2 \times 128 \times 128 = 32\,768$; × 4 096 плиток = 134 217 728;
+    - записываются $O$ и один logsumexp на строку: $Nd + N = 1\,056\,768$.
+    - Итого ≈ **136,3M элементов**, в 2,0× меньше.
+
+    **Общая форма.** $K$ и $V$ ($2Nd$ элементов) читаются по разу на каждый из $N/B_r$ блоков Q: $2N^2 d / B_r$. По сравнению с $4N^2$ выигрыш равен $2B_r/d$. Статья FA-1 подбирает блоки под SRAM ($B_c = \lceil M/4d \rceil$), держит K/V во внешнем цикле и считает $N/B_c$ проходов по Q и O; в порядке FA-2 перечитываемые операнды меняются местами, и при $B_r = \Theta(M/d)$ получается то же $\Theta(N^2 d^2/M)$. Значит, выигрыш растёт с размером SRAM и падает с размерностью головы: при $d = 64$ тот же подсчёт даёт около 4×. С causal маской FA-2 пропускает 2 016 из 4 096 плиток, и выигрыш при $d = 128$ становится около 3,9×.
+
+    **Почему измеренный выигрыш больше.** Не слитая реализация читает и пишет матрицы $n \times n$ чаще, чем в этой модели (отдельные kernels на масштаб, маску, softmax, dropout), а обратный проход добавляет ещё. Статья измерила 40,3 GB против 4,4 GB обмена с HBM для attention в GPT-2 medium, прямой плюс обратный проход.
+ea-io-complexity.follow_ups:
+  en:
+    - "Why does a larger head dimension make the saving smaller?"
+    - "What does the paper's lower bound say, and for which range of SRAM sizes?"
+    - "In the FA-1 loop order, what extra traffic appears?"
+  ru:
+    - "Почему бо́льшая размерность головы уменьшает выигрыш?"
+    - "Что говорит нижняя граница из статьи и для какого диапазона размеров SRAM?"
+    - "Какой дополнительный трафик появляется при порядке циклов FA-1?"
+
+ea-fa2-fa3.q:
+  en: "What did FlashAttention-2 and FlashAttention-3 change over the original, and when would you care which one you run?"
+  ru: "Что изменили FlashAttention-2 и FlashAttention-3 по сравнению с оригиналом и когда важно, какая версия у вас работает?"
+ea-fa2-fa3.key_points:
+  en:
+    - "FA-2: fewer non-matmul FLOPs (divide by ℓ once, store only logsumexp), because on an A100 non-matmul FP32 is about 16× slower than tensor-core matmul"
+    - "FA-2: Q-block loop outside, one thread block per Q block, so long sequences with small batch fill the GPU"
+    - "FA-2: split Q across warps instead of K/V ('split-K'), so no shared-memory exchange between warps; about 2×, up to 73% of A100 peak forward"
+    - "FA-3 targets Hopper: FA-2 reached only about 35% of H100 peak"
+    - "FA-3: warp specialisation (TMA producer warps, WGMMA consumer warps), ping-pong overlap of softmax exp with matmuls, FP8 with block scaling and incoherent processing"
+    - "FA-3 numbers come with settings: FP16 forward 1.5–2.0× over FA-2, up to 740 TFLOP/s (75%) at head dim 256 without a causal mask; FP8 close to 1.2 PFLOP/s"
+  ru:
+    - "FA-2: меньше не-matmul FLOPs (деление на ℓ один раз, хранится только logsumexp), потому что на A100 не-matmul FP32 примерно в 16× медленнее matmul на tensor cores"
+    - "FA-2: цикл по блокам Q снаружи, по thread block на блок Q, поэтому длинные последовательности с маленьким batch загружают GPU"
+    - "FA-2: между warps делится Q, а не K/V («split-K»), поэтому warps не обмениваются через shared memory; около 2×, до 73% пика A100 в прямом проходе"
+    - "FA-3 нацелен на Hopper: FA-2 выжимал только около 35% пика H100"
+    - "FA-3: warp specialisation (warps-производители с TMA, warps-потребители с WGMMA), ping-pong перекрытие exp в softmax с matmul, FP8 с блочными масштабами и incoherent processing"
+    - "Числа FA-3 идут с настройками: прямой проход FP16 в 1,5–2,0× быстрее FA-2, до 740 TFLOP/s (75%) при размерности головы 256 без causal маски; FP8 около 1,2 PFLOP/s"
+ea-fa2-fa3.answer:
+  en: |
+    **Main point:** all versions compute the same exact attention. FA-2 reorganised the work to keep tensor cores busy on Ampere; FA-3 used Hopper's asynchronous hardware to overlap loads, softmax and matmuls, and added FP8.
+
+    **FlashAttention-2 (2023):**
+    1. **Less non-matmul work.** An A100 does 312 TFLOP/s of FP16/BF16 matmul but 19.5 TFLOP/s of other FP32 maths, so each non-matmul FLOP costs about 16 matmul FLOPs. FA-2 keeps the output un-normalised and divides by $\ell$ once, and stores only the logsumexp for backward.
+    2. **Parallel over the sequence.** FA-1 used one thread block per (batch, head). FA-2 puts the Q-block loop outside and gives each Q block a thread block, so one long sequence fills all 108 SMs.
+    3. **Split Q, not K/V, across warps.** In FA-1 each warp had partial results for the same rows, so warps synchronised through shared memory. In FA-2 each warp owns its rows.
+    - Result in the paper: about 2× over FA-1, forward up to 73% of A100 peak, 225 TFLOP/s per A100 in GPT training.
+
+    **FlashAttention-3 (2024), for H100:** FA-2 reached only about 35% of H100 peak.
+    1. **Warp specialisation:** producer warps load with TMA, consumer warps run WGMMA matmuls, asynchronously.
+    2. **Hide the softmax.** An H100 SXM5 does 989 TFLOP/s of FP16 matmul but 3.9 TFLOP/s of `exp`. Ping-pong scheduling lets one warpgroup do softmax while another does matmuls.
+    3. **FP8** with a scale per block and incoherent processing (a random orthogonal transform of Q and K that spreads outliers). 2.6× lower error than a per-tensor FP8 baseline in the paper's outlier test.
+    - Numbers with settings: FP16 forward 1.5–2.0× faster than FA-2, up to 740 TFLOP/s (75% of peak) at head dimension 256, no causal mask; FP8 forward close to 1.2 PFLOP/s.
+
+    **When it matters:**
+    - On H100s, running FA-2 leaves much of the GPU idle in long-sequence training and prefill.
+    - FP8 attention is a quality decision: test it on your model, especially with outlier-heavy activations.
+    - Feature support differs by version and package (head dimensions, masks, varlen, backward in FP8). Check before you rely on it.
+    - For decode, the version matters less: reading the KV cache dominates, and split-KV kernels matter more.
+  ru: |
+    **Главное:** все версии считают один и тот же точный attention. FA-2 переорганизовал работу, чтобы загрузить tensor cores на Ampere; FA-3 использовал асинхронное железо Hopper, чтобы перекрыть загрузки, softmax и matmul, и добавил FP8.
+
+    **FlashAttention-2 (2023):**
+    1. **Меньше не-matmul работы.** A100 делает 312 TFLOP/s matmul в FP16/BF16, но только 19,5 TFLOP/s прочей математики в FP32, так что каждый не-matmul FLOP стоит около 16 matmul FLOPs. FA-2 держит выход ненормированным, делит на $\ell$ один раз и хранит для backward только logsumexp.
+    2. **Параллелизм по последовательности.** FA-1 давал по thread block на (batch, голову). FA-2 выносит цикл по блокам Q наружу и даёт каждому блоку Q свой thread block, так что одна длинная последовательность загружает все 108 SM.
+    3. **Между warps делится Q, а не K/V.** В FA-1 у каждого warp были частичные результаты для тех же строк, и warps синхронизировались через shared memory. В FA-2 каждый warp владеет своими строками.
+    - Результат в статье: около 2× к FA-1, прямой проход до 73% пика A100, 225 TFLOP/s на A100 при обучении GPT.
+
+    **FlashAttention-3 (2024), под H100:** FA-2 выжимал только около 35% пика H100.
+    1. **Warp specialisation:** warps-производители загружают через TMA, warps-потребители асинхронно запускают matmul WGMMA.
+    2. **Спрятать softmax.** H100 SXM5 делает 989 TFLOP/s matmul в FP16, но 3,9 TFLOP/s `exp`. Ping-pong scheduling даёт одной warpgroup считать softmax, пока другая делает matmul.
+    3. **FP8** с масштабом на блок и incoherent processing (случайное ортогональное преобразование Q и K, которое размазывает выбросы). Ошибка в 2,6× ниже, чем у FP8 с масштабом на тензор, в тесте статьи с выбросами.
+    - Числа с настройками: прямой проход FP16 в 1,5–2,0× быстрее FA-2, до 740 TFLOP/s (75% пика) при размерности головы 256 без causal маски; прямой проход FP8 около 1,2 PFLOP/s.
+
+    **Когда это важно:**
+    - На H100 с FA-2 бо́льшая часть GPU простаивает при обучении и prefill на длинных последовательностях.
+    - Attention в FP8 — решение про качество: проверяйте на своей модели, особенно если в активациях много выбросов.
+    - Поддержка функций отличается по версиям и пакетам (размеры голов, маски, varlen, backward в FP8). Проверьте, прежде чем полагаться.
+    - Для decode версия важна меньше: доминирует чтение KV cache, и важнее split-KV kernels.
+ea-fa2-fa3.follow_ups:
+  en:
+    - "Why is exp a bottleneck on H100 but not on older GPUs to the same degree?"
+    - "Why does multiplying Q and K by an orthogonal matrix not change the attention scores?"
+    - "What does split-KV (Flash-Decoding) do that FA-2's loop order does not?"
+  ru:
+    - "Почему exp — узкое место на H100, а на старых GPU не в такой степени?"
+    - "Почему умножение Q и K на ортогональную матрицу не меняет scores?"
+    - "Что делает split-KV (Flash-Decoding), чего не делает порядок циклов FA-2?"
+
+ea-mla-absorb.q:
+  en: "How does multi-head latent attention avoid decompressing the cache at decode, and why does it need a separate RoPE key?"
+  ru: "Как multi-head latent attention обходится без распаковки кэша при decode и зачем ей отдельный RoPE-key?"
+ea-mla-absorb.key_points:
+  en:
+    - "Cache one latent c_t = W_DKV h_t per token per layer (d_c = 512 in DeepSeek-V2/V3); per-head keys and values are W_UK c and W_UV c"
+    - "Score qᵀ W_UK c = (W_UKᵀ q)ᵀ c: map the one new query into latent space and dot it with the cached latents (W_UK absorbed into W_Q)"
+    - "Output: Σ p W_UV c = W_UV Σ p c: average latents, then apply W_UV once (absorbed into W_O)"
+    - "RoPE puts a position-dependent rotation between q and W_UK c, so W_UK can no longer be folded into a fixed matrix"
+    - "Decoupled RoPE: an extra small query per head and one shared RoPE key per token (d_R = 64); score = no-position part + RoPE part; cache d_c + d_R = 576"
+    - "Training and prefill decompress K and V and run normal attention (MHA mode, q·k width 192); decode uses the absorbed MQA mode"
+  ru:
+    - "В кэш кладётся один latent c_t = W_DKV h_t на токен на слой (d_c = 512 в DeepSeek-V2/V3); keys и values каждой головы — это W_UK c и W_UV c"
+    - "Score qᵀ W_UK c = (W_UKᵀ q)ᵀ c: переводим один новый query в латентное пространство и берём скалярные произведения с кэшированными latent (W_UK поглощается в W_Q)"
+    - "Выход: Σ p W_UV c = W_UV Σ p c: усредняем latent, затем один раз применяем W_UV (поглощается в W_O)"
+    - "RoPE ставит поворот, зависящий от позиции, между q и W_UK c, и W_UK больше нельзя свернуть в фиксированную матрицу"
+    - "Decoupled RoPE: дополнительный маленький query на голову и один общий RoPE-key на токен (d_R = 64); score = часть без позиции + RoPE-часть; кэш d_c + d_R = 576"
+    - "Обучение и prefill распаковывают K и V и гоняют обычный attention (режим MHA, ширина q·k 192); decode использует режим MQA с поглощением"
+ea-mla-absorb.answer:
+  en: |
+    **Main point:** the up-projection that would rebuild a key from the latent is moved onto the query side. At decode the new query is mapped into latent space once, and attention runs directly on the cached latents. RoPE breaks that move, so position goes into a small separate key.
+
+    **Setup (DeepSeek-V2).** Per token and layer: $c_t = W^{DKV}h_t$, with $d_c = 512$. For head $i$: $k_{t,i} = W^{UK}_i c_t$, $v_{t,i} = W^{UV}_i c_t$. Only $c_t$ is cached.
+
+    **Absorption.**
+    - Scores: $q_{t,i}^\top W^{UK}_i c_s = (W^{UK\top}_i q_{t,i})^\top c_s$. Compute $W^{UK\top}_i q_{t,i}$ once per new token, then dot it with every cached $c_s$.
+    - Outputs: $\sum_s p_s W^{UV}_i c_s = W^{UV}_i \sum_s p_s c_s$. Average the latents with the attention weights, then apply $W^{UV}_i$ once. The report says $W^{UV}$ can be absorbed into $W^O$.
+
+    **Why RoPE breaks it.** RoPE rotates by position: the score becomes $q_t^\top R_t^\top R_s W^{UK} c_s$, and $R_t^\top R_s$ depends on $t - s$. No single fixed matrix can be folded into the query weights.
+
+    **The fix: decoupled RoPE.** Score $= q^{C\top}_{t,i} k^C_{s,i} + q^{R\top}_{t,i} k^R_s$. The first part has no position and is absorbed. The second uses a small per-head RoPE query and **one** RoPE key per token shared by all heads, $d_R = 64$. The cache holds $c_s$ and $k^R_s$: $512 + 64 = 576$ numbers per token per layer.
+
+    **Training vs decode.** With many queries at once (training, prefill), absorbing is more expensive than decompressing. So those decompress K and V and run ordinary attention: per head a query-key width of 128 + 64 = 192 and a value width of 128. The DeepSeek-V3.2 report names the two forms MHA mode and MQA mode; decode uses MQA mode, where the latent acts like one shared KV head.
+  ru: |
+    **Главное:** up-projection, которая восстанавливала бы key из latent, переносится на сторону query. При decode новый query один раз переводится в латентное пространство, и attention идёт прямо по кэшированным latent. RoPE этот перенос ломает, поэтому позиция уходит в маленький отдельный key.
+
+    **Устройство (DeepSeek-V2).** На токен и слой: $c_t = W^{DKV}h_t$, $d_c = 512$. Для головы $i$: $k_{t,i} = W^{UK}_i c_t$, $v_{t,i} = W^{UV}_i c_t$. В кэше только $c_t$.
+
+    **Поглощение.**
+    - Scores: $q_{t,i}^\top W^{UK}_i c_s = (W^{UK\top}_i q_{t,i})^\top c_s$. Считаем $W^{UK\top}_i q_{t,i}$ один раз на новый токен, потом скалярные произведения со всеми кэшированными $c_s$.
+    - Выходы: $\sum_s p_s W^{UV}_i c_s = W^{UV}_i \sum_s p_s c_s$. Усредняем latent с весами attention и один раз применяем $W^{UV}_i$. Отчёт говорит, что $W^{UV}$ можно поглотить в $W^O$.
+
+    **Почему RoPE это ломает.** RoPE поворачивает по позиции: score становится $q_t^\top R_t^\top R_s W^{UK} c_s$, а $R_t^\top R_s$ зависит от $t - s$. Ни одну фиксированную матрицу нельзя свернуть в веса query.
+
+    **Решение: decoupled RoPE.** Score $= q^{C\top}_{t,i} k^C_{s,i} + q^{R\top}_{t,i} k^R_s$. Первая часть без позиции и поглощается. Вторая использует маленький RoPE-query на голову и **один** RoPE-key на токен, общий для всех голов, $d_R = 64$. В кэше лежат $c_s$ и $k^R_s$: $512 + 64 = 576$ чисел на токен на слой.
+
+    **Обучение и decode.** Когда queries много сразу (обучение, prefill), поглощение дороже распаковки. Поэтому там K и V распаковываются и идёт обычный attention: на голову ширина query-key 128 + 64 = 192 и ширина value 128. Отчёт DeepSeek-V3.2 называет эти формы MHA mode и MQA mode; decode использует MQA mode, где latent работает как одна общая голова KV.
+ea-mla-absorb.follow_ups:
+  en:
+    - "Why is absorption more expensive than decompression during prefill?"
+    - "What is the query compression d_c' = 1536 for, if it does not shrink the cache?"
+    - "How does MLA's cache compare with GQA, as the DeepSeek-V2 report puts it?"
+  ru:
+    - "Почему при prefill поглощение дороже распаковки?"
+    - "Зачем сжатие queries d_c' = 1536, если оно не уменьшает кэш?"
+    - "Как кэш MLA соотносится с GQA в формулировке отчёта DeepSeek-V2?"
+
+ea-mla-numbers.q:
+  en: "Compute DeepSeek-V3's KV cache per token and at 128k context, compare it with an 8B GQA model, and estimate the decode FLOPs per cached byte for MHA, GQA and MLA."
+  ru: "Посчитайте KV cache DeepSeek-V3 на токен и на контексте 128k, сравните с моделью 8B с GQA и оцените FLOPs на байт кэша при decode для MHA, GQA и MLA."
+ea-mla-numbers.key_points:
+  en:
+    - "DeepSeek-V3: 61 layers, d_c 512 + d_R 64 = 576 numbers per token per layer"
+    - "576 × 61 × 2 bytes = 70,272 bytes ≈ 68.6 KiB per token; × 131,072 ≈ 8.58 GiB per sequence"
+    - "8B GQA: 32 × 8 × 128 × 2 × 2 = 128 KiB per token, 16 GiB at 128k; the 671B model caches about half as much"
+    - "MHA with DeepSeek-V3's 128 heads of 128: 2 × 128 × 128 = 32,768 per layer, about 57× more than 576"
+    - "FLOPs per cached byte at decode: MHA ≈ 1, GQA with 4 query heads per KV head ≈ 4, MLA absorbed: 128 × 2 × (576 + 512) / 1,152 ≈ 242"
+    - "H100 balance ≈ 300 FLOPs per byte, so MLA decode attention is close to balanced; it does more FLOPs, not fewer"
+  ru:
+    - "DeepSeek-V3: 61 слой, d_c 512 + d_R 64 = 576 чисел на токен на слой"
+    - "576 × 61 × 2 байта = 70 272 байта ≈ 68,6 KiB на токен; × 131 072 ≈ 8,58 GiB на последовательность"
+    - "8B с GQA: 32 × 8 × 128 × 2 × 2 = 128 KiB на токен, 16 GiB на 128k; модель на 671B кэширует примерно вдвое меньше"
+    - "MHA со 128 головами по 128, как у DeepSeek-V3: 2 × 128 × 128 = 32 768 на слой, примерно в 57× больше, чем 576"
+    - "FLOPs на байт кэша при decode: MHA ≈ 1, GQA с 4 головами query на голову KV ≈ 4, MLA с поглощением: 128 × 2 × (576 + 512) / 1 152 ≈ 242"
+    - "Баланс H100 ≈ 300 FLOPs на байт, так что attention при decode в MLA близок к балансу; FLOPs больше, а не меньше"
+ea-mla-numbers.answer:
+  en: |
+    **Main point:** DeepSeek-V3 caches 576 numbers per token per layer, about 68.6 KiB per token in total, roughly half of an 8B GQA model. In exchange each cached byte is used by all 128 heads, so decode does about 242 FLOPs per byte read.
+
+    **Cache size** (BF16, 2 bytes):
+    - Per token: 61 layers × (512 + 64) × 2 bytes = **70,272 bytes ≈ 68.6 KiB**.
+    - At 128k: 70,272 × 131,072 = 9,210,691,584 bytes ≈ **8.58 GiB** per sequence.
+    - 8B GQA (32 layers, 8 KV heads, head 128): 32 × 8 × 128 × 2 × 2 = 128 KiB per token, 16 GiB at 128k.
+    - Same 128 heads with full MHA: 2 × 128 × 128 = 32,768 numbers per layer vs 576, about 57× more.
+
+    **FLOPs per cached byte at decode** (one new token, attention only):
+    - **MHA:** each head reads its own K and V (256 numbers, 512 bytes) and does $2 \times 256 = 512$ FLOPs with them: **1 FLOP per byte**.
+    - **GQA, 32 query heads on 8 KV heads:** each KV head's 512 bytes serve 4 query heads: **4 FLOPs per byte**.
+    - **MLA absorbed:** per cached token and layer, each of 128 heads does a dot product over 576 numbers and an add over 512: $128 \times 2 \times (576 + 512) = 278{,}528$ FLOPs on 1,152 bytes: **≈ 242 FLOPs per byte**.
+
+    **Why that matters.** An H100 does about 1,000 TFLOP/s and reads about 3.35 TB/s, so it needs about 300 FLOPs per byte to stop waiting on memory. MHA and GQA decode are far below that. MLA is close to balanced. It does more arithmetic per token than GQA, but the arithmetic is nearly free on a memory-bound step.
+  ru: |
+    **Главное:** DeepSeek-V3 кэширует 576 чисел на токен на слой, всего около 68,6 KiB на токен — примерно вдвое меньше, чем модель 8B с GQA. Взамен каждый кэшированный байт используют все 128 голов, и decode делает около 242 FLOPs на прочитанный байт.
+
+    **Размер кэша** (BF16, 2 байта):
+    - На токен: 61 слой × (512 + 64) × 2 байта = **70 272 байта ≈ 68,6 KiB**.
+    - На 128k: 70 272 × 131 072 = 9 210 691 584 байта ≈ **8,58 GiB** на последовательность.
+    - 8B с GQA (32 слоя, 8 голов KV, голова 128): 32 × 8 × 128 × 2 × 2 = 128 KiB на токен, 16 GiB на 128k.
+    - Те же 128 голов с полным MHA: 2 × 128 × 128 = 32 768 чисел на слой против 576, примерно в 57× больше.
+
+    **FLOPs на байт кэша при decode** (один новый токен, только attention):
+    - **MHA:** каждая голова читает свои K и V (256 чисел, 512 байт) и делает с ними $2 \times 256 = 512$ FLOPs: **1 FLOP на байт**.
+    - **GQA, 32 головы query на 8 голов KV:** 512 байт каждой головы KV обслуживают 4 головы query: **4 FLOPs на байт**.
+    - **MLA с поглощением:** на кэшированный токен и слой каждая из 128 голов делает скалярное произведение по 576 числам и сложение по 512: $128 \times 2 \times (576 + 512) = 278\,528$ FLOPs на 1 152 байта: **≈ 242 FLOPs на байт**.
+
+    **Почему это важно.** H100 делает около 1 000 TFLOP/s и читает около 3,35 TB/s, так что ей нужно около 300 FLOPs на байт, чтобы не ждать память. Decode в MHA и GQA сильно ниже этого. MLA близка к балансу. Арифметики на токен у неё больше, чем у GQA, но на шаге, который упирается в память, эта арифметика почти бесплатна.
+ea-mla-numbers.follow_ups:
+  en:
+    - "How many 128k sequences of DeepSeek-V3 fit in 100 GiB of cache memory?"
+    - "What would change with an FP8 latent cache?"
+    - "Why is it fair to call MLA 'GQA with 2.25 groups' in cache size but not in compute?"
+  ru:
+    - "Сколько последовательностей DeepSeek-V3 на 128k влезет в 100 GiB памяти под кэш?"
+    - "Что изменится с латентным кэшем в FP8?"
+    - "Почему MLA честно назвать «GQA с 2,25 группы» по размеру кэша, но не по вычислениям?"
+
+ea-rwkv-mamba.q:
+  en: "Linear attention, RWKV, Mamba-2, xLSTM's mLSTM and Hyena are all 'sub-quadratic'. What do they have in common, and what really differs?"
+  ru: "Линейный attention, RWKV, Mamba-2, mLSTM из xLSTM и Hyena — все «субквадратичные». Что у них общего и что на самом деле различается?"
+ea-rwkv-mamba.key_points:
+  en:
+    - "Common core of the first four: a fixed-size matrix state per head, written with a key and value each token and read with a query"
+    - "They differ in the update: plain sum (linear attention), decay (RetNet, RWKV-4/5), data-dependent decay or gates (RWKV-6, GLA, Mamba-2, mLSTM), delta rule (DeltaNet, Gated DeltaNet, RWKV-7)"
+    - "Mamba-2's SSD shows the duality: masked attention without softmax, with a decay mask; mLSTM is linear attention with exponential input and forget gates and a normaliser"
+    - "sLSTM is different: memory mixing makes it a true nonlinear RNN, not parallel over the sequence"
+    - "Hyena is different: long implicit convolutions plus gates, O(n log n) via FFT; the paper gives no fixed-size decode state"
+    - "All are weaker than attention at associative recall (Zoology, Repeat After Me), for the state models because the memory is compressed; this is why production models are hybrids"
+  ru:
+    - "Общее ядро первых четырёх: матричное состояние фиксированного размера на голову, в которое каждый токен пишет key и value и из которого читают query"
+    - "Различаются правилом обновления: простая сумма (линейный attention), затухание (RetNet, RWKV-4/5), затухание или гейты по данным (RWKV-6, GLA, Mamba-2, mLSTM), delta rule (DeltaNet, Gated DeltaNet, RWKV-7)"
+    - "SSD в Mamba-2 показывает двойственность: маскированный attention без softmax с маской затухания; mLSTM — линейный attention с экспоненциальными входным гейтом и гейтом забывания и нормировщиком"
+    - "sLSTM другая: memory mixing делает её настоящей нелинейной RNN, не параллельной по последовательности"
+    - "Hyena другая: длинные неявные свёртки плюс гейты, O(n log n) через FFT; статья не даёт состояния фиксированного размера для decode"
+    - "Все слабее attention в associative recall (Zoology, Repeat After Me), у моделей с состоянием — потому что память сжата; поэтому продакшен-модели — гибриды"
+ea-rwkv-mamba.answer:
+  en: |
+    **Main point:** linear attention, RWKV, Mamba-2 and mLSTM are one idea with different update rules: a matrix state that each token writes into and each query reads from. sLSTM and Hyena are genuinely different. All of them trade exact recall for constant or near-linear cost.
+
+    **The shared core.** Per head, a state $S$ of size $d_k \times d_v$. Each token writes $k\,v^\top$ into it, and the output is the state read with a query. Training uses a parallel or chunkwise form; decode uses the recurrence with constant memory.
+
+    **What differs is how the state is updated:**
+    - **Plain sum:** $S_t = S_{t-1} + \phi(k_t)v_t^\top$ (Katharopoulos et al.).
+    - **Fixed decay:** RetNet ($\gamma S_{t-1}$); RWKV-4's WKV with a learned per-channel decay; Eagle (RWKV-5) with a matrix state.
+    - **Data-dependent decay or gates:** GLA ($G_t \odot S_{t-1}$), Finch (RWKV-6, decay $w_t$ from the input), Mamba-2 (one scalar decay per head, from the input), mLSTM ($C_t = f_t C_{t-1} + i_t v_t k_t^\top$, with an exponential input gate and a normaliser).
+    - **Delta rule (overwrite):** DeltaNet, Gated DeltaNet, and RWKV-7's generalised delta rule with vector-valued decay and learning rate.
+
+    **Mamba-2 makes the link explicit.** Its SSD form is $Y = (L \circ CB^\top)X$: masked attention without softmax, where the mask multiplies in the decays. Swap names ($C$ = query, $B$ = key, $X$ = value) and it is linear attention with decay.
+
+    **The genuinely different ones:**
+    - **sLSTM** (the other xLSTM cell) mixes memory across cells through recurrent weights. That makes it a nonlinear RNN that cannot be trained in parallel over the sequence; the authors wrote a fused CUDA kernel instead.
+    - **Hyena** has no matrix state. It uses long implicit convolutions and input-dependent gates, computed with the FFT in $O(n \log n)$. Its paper is about training and prefill speed and gives no fixed-size state for generation.
+
+    **What they share in practice.** Weaker recall: the state models compress the past into a fixed memory, and Hyena's gated convolutions also fall short. Zoology found that 82% of the gap between gated-convolution models (including Hyena and RWKV) and attention came from associative recall. That is why the models that ship with these layers keep some softmax attention.
+  ru: |
+    **Главное:** линейный attention, RWKV, Mamba-2 и mLSTM — одна идея с разными правилами обновления: матричное состояние, в которое пишет каждый токен и из которого читает каждый query. sLSTM и Hyena действительно другие. Все они меняют точный recall на постоянную или почти линейную цену.
+
+    **Общее ядро.** На голову — состояние $S$ размера $d_k \times d_v$. Каждый токен записывает в него $k\,v^\top$, а выход — это чтение состояния через query. Обучение использует параллельную или chunkwise форму; decode — рекуррентность с постоянной памятью.
+
+    **Различается то, как обновляется состояние:**
+    - **Простая сумма:** $S_t = S_{t-1} + \phi(k_t)v_t^\top$ (Katharopoulos и др.).
+    - **Фиксированное затухание:** RetNet ($\gamma S_{t-1}$); WKV в RWKV-4 с обучаемым затуханием по каналам; Eagle (RWKV-5) с матричным состоянием.
+    - **Затухание или гейты по данным:** GLA ($G_t \odot S_{t-1}$), Finch (RWKV-6, затухание $w_t$ из входа), Mamba-2 (одно скалярное затухание на голову из входа), mLSTM ($C_t = f_t C_{t-1} + i_t v_t k_t^\top$ с экспоненциальным входным гейтом и нормировщиком).
+    - **Delta rule (перезапись):** DeltaNet, Gated DeltaNet и обобщённый delta rule в RWKV-7 с векторными затуханием и learning rate.
+
+    **Mamba-2 делает связь явной.** Её форма SSD — $Y = (L \circ CB^\top)X$: маскированный attention без softmax, где маска домножает на затухания. Переименуйте ($C$ = query, $B$ = key, $X$ = value) — и это линейный attention с затуханием.
+
+    **Действительно другие:**
+    - **sLSTM** (вторая ячейка xLSTM) смешивает память между ячейками через рекуррентные веса. Из-за этого это нелинейная RNN, которую нельзя обучать параллельно по последовательности; вместо этого авторы написали слитый CUDA kernel.
+    - **Hyena** не имеет матричного состояния. Она использует длинные неявные свёртки и гейты, зависящие от входа, которые считаются через FFT за $O(n \log n)$. Её статья — про скорость обучения и prefill, и состояния фиксированного размера для генерации она не даёт.
+
+    **Что у них общее на практике.** Более слабый recall: модели с состоянием сжимают прошлое в память фиксированного размера, и gated convolutions в Hyena тоже недотягивают. Zoology нашла, что 82% разрыва между моделями с gated convolution (включая Hyena и RWKV) и attention дал associative recall. Поэтому модели, которые выпускают с такими слоями, оставляют немного softmax attention.
+ea-rwkv-mamba.follow_ups:
+  en:
+    - "Why does the delta rule help recall compared with a plain additive update?"
+    - "What does 'chunkwise parallel' training mean for these models?"
+    - "Which of these would you pick for a 256k-context assistant, and with how much attention?"
+  ru:
+    - "Почему delta rule помогает recall по сравнению с простым добавлением?"
+    - "Что значит chunkwise-параллельное обучение для этих моделей?"
+    - "Что из этого вы бы выбрали для ассистента с контекстом 256k и с какой долей attention?"
+
+# ---------------- Lead ----------------
+ea-sparse-speed.q:
+  en: "Your team added top-k token selection to attention: each query keeps 10% of the keys. FLOPs dropped 10×, but wall-clock prefill time barely moved. What went wrong, and what would you do?"
+  ru: "Команда добавила в attention выбор top-k токенов: каждый query оставляет 10% keys. FLOPs упали в 10×, а время prefill почти не изменилось. Что пошло не так и что бы вы сделали?"
+ea-sparse-speed.key_points:
+  en:
+    - "GPUs are fast on dense tiles; scattered token-level selection loads whole memory lines, cannot use tensor cores well, and adds gather overhead"
+    - "The selection itself costs: scoring all keys is still O(n²) unless it is much cheaper per pair (DSA's FP8 lightning indexer) or works on block summaries (MoBA, NSA)"
+    - "Other costs remain: projections, FFN, the dense layers, local windows; the attention share at the tested length may be small"
+    - "Fix: select blocks (64 to 4,096 tokens), share the selection across a GQA group so a block is loaded once (NSA), use a fused kernel"
+    - "Measure where time goes per kernel before and after; state the length, because sparse gains grow with context (MoBA: up to 6.5× at 1M)"
+    - "Check quality: trained sparsity (NSA, DSA) vs inference-only sparsity; run long-context recall evals"
+  ru:
+    - "GPU быстры на плотных плитках; разрозненный выбор отдельных токенов загружает целые строки памяти, плохо использует tensor cores и добавляет накладные расходы на gather"
+    - "Сам выбор стоит времени: оценка всех keys остаётся O(n²), если она не намного дешевле на пару (lightning indexer в FP8 в DSA) или не работает по сводкам блоков (MoBA, NSA)"
+    - "Остальные затраты остаются: проекции, FFN, плотные слои, локальные окна; на проверенной длине доля attention может быть маленькой"
+    - "Исправление: выбирать блоки (от 64 до 4 096 токенов), делить выбор на всю группу GQA, чтобы блок загружался один раз (NSA), использовать слитый kernel"
+    - "Измерить, куда уходит время по kernels до и после; назвать длину, потому что выигрыш от разреженности растёт с контекстом (MoBA: до 6,5× на 1M)"
+    - "Проверить качество: обученная разреженность (NSA, DSA) против разреженности только в инференсе; прогнать оценки recall на длинном контексте"
+ea-sparse-speed.answer:
+  en: |
+    **Main point:** FLOPs are not time on a GPU. Token-level sparsity breaks the dense tiles that make attention fast, the selection step costs time of its own, and the rest of the model did not shrink. Sparse attention pays off as block sparsity with a fused kernel, at long contexts.
+
+    **Diagnosis, in order:**
+    1. **Profile per kernel.** How much of prefill time was attention before the change? At 8k context in an 8B model it is a small share; at 128k it is most of it. Sparsity can only remove the attention part.
+    2. **Memory access pattern.** Picking 10% of keys at scattered positions means gathering scattered rows. The GPU still loads whole memory lines, the tensor cores get small irregular pieces, and the kernel becomes bound by memory and indexing, not by FLOPs.
+    3. **Cost of choosing.** Scoring every key for every query to find the top 10% is itself $O(n^2)$. If the scorer runs at full attention precision and width, you saved little.
+    4. **Unchanged parts.** Projections, FFN, any dense layers and local windows still run.
+
+    **What works in published designs:**
+    - **Block selection.** MoBA scores blocks by their mean-pooled key and picks the top-$k$ blocks (4,096 tokens, top-12 in its 1M model). NSA selects 64-token blocks.
+    - **Share the selection.** NSA makes a whole GQA group pick the same blocks, so each block is loaded once for all heads.
+    - **A cheap scorer.** DeepSeek-V3.2's lightning indexer uses few heads, ReLU and FP8. It is still $O(n^2)$, but much cheaper per pair than the main attention.
+    - **Expect less than 1/density.** NSA reports 9.0× forward at 64k; MoBA up to 6.5× prefill at 1M at 95% sparsity.
+
+    **Then check quality.** If the sparsity is applied only at inference to a dense-trained model, run long-context recall tests (RULER-style) at your target length. NSA and DSA train the model with the sparsity.
+  ru: |
+    **Главное:** на GPU FLOPs — не время. Разреженность на уровне токенов ломает плотные плитки, которые делают attention быстрым, шаг выбора сам стоит времени, а остальная модель не уменьшилась. Разреженный attention окупается как блочная разреженность со слитым kernel и на длинных контекстах.
+
+    **Диагностика по порядку:**
+    1. **Профиль по kernels.** Какую долю prefill занимал attention до изменения? На контексте 8k в модели 8B это малая доля; на 128k — бо́льшая часть. Разреженность может убрать только часть attention.
+    2. **Шаблон доступа к памяти.** Выбрать 10% keys на разрозненных позициях — значит собирать разрозненные строки. GPU всё равно загружает целые строки памяти, tensor cores получают маленькие неровные куски, и kernel упирается в память и индексацию, а не в FLOPs.
+    3. **Цена выбора.** Оценить каждый key для каждого query, чтобы найти top-10%, — это само по себе $O(n^2)$. Если оценщик работает с точностью и шириной полного attention, сэкономлено мало.
+    4. **Неизменные части.** Проекции, FFN, плотные слои и локальные окна по-прежнему работают.
+
+    **Что работает в опубликованных схемах:**
+    - **Выбор блоков.** MoBA оценивает блоки по среднему key и берёт top-$k$ блоков (4 096 токенов, top-12 в её модели на 1M). NSA выбирает блоки по 64 токена.
+    - **Общий выбор.** В NSA вся группа GQA выбирает одни и те же блоки, и каждый блок загружается один раз на все головы.
+    - **Дешёвый оценщик.** Lightning indexer в DeepSeek-V3.2 использует мало голов, ReLU и FP8. Он всё ещё $O(n^2)$, но гораздо дешевле на пару, чем основной attention.
+    - **Ждите меньше, чем 1/плотность.** NSA сообщает 9,0× на прямом проходе при 64k; MoBA — до 6,5× на prefill 1M при разреженности 95%.
+
+    **Потом проверьте качество.** Если разреженность включена только в инференсе на модели, обученной плотно, прогоните тесты recall на длинном контексте (в стиле RULER) на целевой длине. NSA и DSA обучают модель вместе с разреженностью.
+ea-sparse-speed.follow_ups:
+  en:
+    - "How would you choose the block size?"
+    - "Why does NSA keep a sliding-window branch next to the selected blocks?"
+    - "What would make you prefer a hybrid over sparse attention?"
+  ru:
+    - "Как бы вы выбирали размер блока?"
+    - "Зачем NSA держит ветку со скользящим окном рядом с выбранными блоками?"
+    - "Что заставило бы вас предпочесть гибрид разреженному attention?"
+
+ea-memory-plan.q:
+  en: "Product wants 32 concurrent users at 128k context on one H100 80 GB with an 8B model. Do the memory arithmetic for a GQA model and for a Mamba-2 hybrid, and say what you would propose."
+  ru: "Продукт хочет 32 одновременных пользователя с контекстом 128k на одной H100 80 GB с моделью 8B. Посчитайте память для модели с GQA и для гибрида с Mamba-2 и скажите, что бы вы предложили."
+ea-memory-plan.key_points:
+  en:
+    - "Budget: 80 GiB × 0.9 ≈ 72 GiB, minus about 15 GiB of BF16 weights ≈ 57 GiB for cache and state"
+    - "GQA (32 layers, 8 KV heads, head 128): 128 KiB per token, 16 GiB per user at 128k; 32 users need 512 GiB; 3 users fit (7 with an FP8 cache)"
+    - "Nemotron-H-8B shape (4 attention + 24 Mamba-2): 16 KiB per token → 2 GiB at 128k, plus 24 × 1,079,296 × 2 bytes ≈ 49 MiB of state: ≈ 2.05 GiB per user"
+    - "32 users ≈ 65.5 GiB: 27 fit; with the KV part in FP8 (state in BF16) ≈ 33.5 GiB, all 32 fit"
+    - "State every assumption: BF16, 10% overhead, no prefix sharing, the conv-state size, engine padding"
+    - "The proposal depends on quality: measure recall at 128k on the hybrid; otherwise GQA with an FP8 cache across about 5 GPUs, or tiers and RAG for shorter contexts"
+  ru:
+    - "Бюджет: 80 GiB × 0,9 ≈ 72 GiB минус около 15 GiB весов в BF16 ≈ 57 GiB под кэш и состояние"
+    - "GQA (32 слоя, 8 голов KV, голова 128): 128 KiB на токен, 16 GiB на пользователя на 128k; 32 пользователям нужно 512 GiB; влезают 3 (7 с кэшем в FP8)"
+    - "Форма Nemotron-H-8B (4 attention + 24 Mamba-2): 16 KiB на токен → 2 GiB на 128k плюс 24 × 1 079 296 × 2 байта ≈ 49 MiB состояния: ≈ 2,05 GiB на пользователя"
+    - "32 пользователя ≈ 65,5 GiB: влезают 27; с частью KV в FP8 (состояние в BF16) ≈ 33,5 GiB, влезают все 32"
+    - "Назвать все допущения: BF16, 10% накладных расходов, нет общих префиксов, размер состояния свёртки, выравнивание в движке"
+    - "Предложение зависит от качества: измерить recall на 128k у гибрида; иначе GQA с кэшем в FP8 примерно на 5 GPU, или тарифы и RAG для более коротких контекстов"
+ea-memory-plan.answer:
+  en: |
+    **Main point:** a GQA 8B model fits only 3 such users per GPU; a Mamba-2 hybrid with 4 attention layers fits 27, or all 32 with an FP8 KV cache. The arithmetic says the hybrid fits; only an eval can say whether it answers well enough.
+
+    **Budget** (same recipe as the KV-cache page): 80 GiB × 0.9 = 72 GiB, minus about 15 GiB of BF16 weights (8B × 2 bytes) = **about 57 GiB**.
+
+    **GQA, Llama-3-8B shape** (32 layers, 8 KV heads, head dimension 128):
+    - per token: 32 × 8 × 128 × 2 (K and V) × 2 bytes = 131,072 bytes = 128 KiB;
+    - per user at 128k: 128 KiB × 131,072 = **16 GiB**;
+    - 32 users: **512 GiB**. One GPU fits **3** users. FP8 cache: 8 GiB per user, **7** users.
+
+    **Hybrid, Nemotron-H-8B shape** (4 attention layers with 8 KV heads, 24 Mamba-2 layers):
+    - attention per token: 4 × 8 × 128 × 2 × 2 = 16 KiB, so **2 GiB** at 128k;
+    - Mamba-2 state per layer: 128 heads × 64 × 128 = 1,048,576 numbers, plus a convolution state of 3 × (8,192 + 2 × 8 × 128) = 30,720; × 24 layers × 2 bytes ≈ **49 MiB**, at any length;
+    - per user ≈ **2.05 GiB**; 32 users ≈ 65.5 GiB → **27** fit;
+    - KV part in FP8, state in BF16: ≈ 1.05 GiB per user, 32 users ≈ **33.5 GiB**, fits.
+
+    **Assumptions to say out loud:** BF16 weights and state, 10% for activations and fragmentation, no prefix sharing, the convolution state counted as kernel − 1 inputs, and no engine padding of the state.
+
+    **What I would propose:**
+    1. Check whether users really need 128k each. Tiered limits or RAG may cut the need.
+    2. If an open-weight hybrid of the right quality exists and the engine supports it, evaluate it at 128k with RULER-style tasks and our own long-document lookups. If it passes, serve it with an FP8 KV cache.
+    3. Otherwise serve GQA with an FP8 cache across about 5 GPUs (32 × 8 GiB = 256 GiB), or reduce concurrency per GPU.
+  ru: |
+    **Главное:** модель 8B с GQA вмещает на одну GPU только 3 таких пользователя; гибрид с Mamba-2 и 4 слоями attention — 27, а с KV cache в FP8 — всех 32. Арифметика говорит, что гибрид влезает; отвечает ли он достаточно хорошо, скажет только оценка.
+
+    **Бюджет** (тот же рецепт, что на странице про KV cache): 80 GiB × 0,9 = 72 GiB минус около 15 GiB весов в BF16 (8B × 2 байта) = **около 57 GiB**.
+
+    **GQA, форма Llama-3-8B** (32 слоя, 8 голов KV, размерность головы 128):
+    - на токен: 32 × 8 × 128 × 2 (K и V) × 2 байта = 131 072 байта = 128 KiB;
+    - на пользователя на 128k: 128 KiB × 131 072 = **16 GiB**;
+    - 32 пользователя: **512 GiB**. Одна GPU вмещает **3** пользователей. Кэш в FP8: 8 GiB на пользователя, **7** пользователей.
+
+    **Гибрид, форма Nemotron-H-8B** (4 слоя attention с 8 головами KV, 24 слоя Mamba-2):
+    - attention на токен: 4 × 8 × 128 × 2 × 2 = 16 KiB, то есть **2 GiB** на 128k;
+    - состояние Mamba-2 на слой: 128 голов × 64 × 128 = 1 048 576 чисел плюс состояние свёртки 3 × (8 192 + 2 × 8 × 128) = 30 720; × 24 слоя × 2 байта ≈ **49 MiB** при любой длине;
+    - на пользователя ≈ **2,05 GiB**; 32 пользователя ≈ 65,5 GiB → влезают **27**;
+    - часть KV в FP8, состояние в BF16: ≈ 1,05 GiB на пользователя, 32 пользователя ≈ **33,5 GiB** — влезают.
+
+    **Допущения, которые надо проговорить:** веса и состояние в BF16, 10% на активации и фрагментацию, нет общих префиксов, состояние свёртки считается как kernel − 1 входов, движок не дополняет состояние.
+
+    **Что бы я предложил:**
+    1. Проверить, правда ли каждому пользователю нужны 128k. Лимиты по тарифам или RAG могут снизить потребность.
+    2. Если есть открытый гибрид нужного качества и движок его поддерживает, оценить его на 128k задачами в стиле RULER и нашим собственным поиском по длинным документам. Если проходит, сервить с KV cache в FP8.
+    3. Иначе сервить GQA с кэшем в FP8 примерно на 5 GPU (32 × 8 GiB = 256 GiB) или снизить число пользователей на GPU.
+ea-memory-plan.follow_ups:
+  en:
+    - "How does the answer change if most users share a 100k-token system prompt and document?"
+    - "How many bytes does decode read per token for each option at batch 27?"
+    - "What would MLA on the same 8B body give?"
+  ru:
+    - "Как изменится ответ, если у большинства пользователей общий системный промпт и документ на 100k токенов?"
+    - "Сколько байт на токен читает decode в каждом варианте при batch 27?"
+    - "Что дала бы MLA на том же теле 8B?"
+
+ea-hybrid-adopt.q:
+  en: "You lead pretraining of your company's next base model. Someone proposes replacing most attention layers with Gated DeltaNet or Mamba-2. How do you decide, and what would you require before saying yes?"
+  ru: "Вы руководите предобучением следующей базовой модели компании. Кто-то предлагает заменить бо́льшую часть слоёв attention на Gated DeltaNet или Mamba-2. Как вы решаете и что потребуете, прежде чем согласиться?"
+ea-hybrid-adopt.key_points:
+  en:
+    - "Start from the workload: context lengths and concurrency in production; a hybrid pays off at long contexts and high concurrency, little at short prompts"
+    - "Keep some attention: published hybrids make 1 in 4 (Qwen3-Next, Kimi Linear) to 1 in 8 (Jamba) of the token-mixing layers attention (Nemotron-H-8B: 4 of 28), because fixed-state layers lose at exact recall"
+    - "Lower the risk with small-scale ablations at equal compute: perplexity plus MQAR-style recall, copying, RULER-style tasks at the target length"
+    - "Infrastructure: fused kernels for training, chunked prefill and decode; engine support (vLLM's hybrid KV cache manager is early-stage); quantization and speculative decoding for the new layers"
+    - "Serving changes: per-sequence state, prefix caching only at saved boundaries, branching copies the state, rollback for speculative decoding"
+    - "Decision gates and a fallback: commit to the hybrid only if recall evals hold at the target length; keep a GQA baseline run"
+  ru:
+    - "Начать с нагрузки: длины контекстов и параллельность в продакшене; гибрид окупается на длинных контекстах и высокой параллельности, мало — на коротких промптах"
+    - "Оставить немного attention: в опубликованных гибридах attention — от 1 из 4 (Qwen3-Next, Kimi Linear) до 1 из 8 (Jamba) слоёв token mixing (Nemotron-H-8B: 4 из 28), потому что слои с фиксированным состоянием проигрывают в точном recall"
+    - "Снизить риск абляциями в малом масштабе при равных вычислениях: perplexity плюс recall в стиле MQAR, копирование, задачи в стиле RULER на целевой длине"
+    - "Инфраструктура: слитые kernels для обучения, chunked prefill и decode; поддержка в движках (hybrid KV cache manager в vLLM на ранней стадии); квантизация и speculative decoding для новых слоёв"
+    - "Изменения в сервинге: состояние на последовательность, prefix caching только на сохранённых границах, ветвление копирует состояние, откат для speculative decoding"
+    - "Контрольные точки и запасной план: переходить на гибрид, только если оценки recall держатся на целевой длине; держать базовый прогон с GQA"
+ea-hybrid-adopt.answer:
+  en: |
+    **Main point:** decide from the serving workload, keep some attention, and require recall evidence at the target length plus a working kernel and serving path before the big run. A hybrid is an architecture bet you cannot undo after pretraining.
+
+    **1. Is the problem real?** Pull production numbers: the context-length distribution, concurrency, and the targets for time to first token and tokens per second. If most requests are a few thousand tokens, attention is a small share of the FLOPs and the KV cache is small. A hybrid then buys little and costs a lot of engineering.
+
+    **2. If long context dominates, the gain is large.** For an 8B shape at 128k, GQA needs 16 GiB of cache per sequence; a Nemotron-H-style hybrid needs about 2 GiB. Prefill attention FLOPs fall in proportion to the attention layers removed.
+
+    **3. Keep some attention.** Zoology and Repeat After Me show that fixed-state layers lose at associative recall and copying. Published hybrids keep attention in part of the token-mixing layers: from 1 in 4 (Qwen3-Next, Kimi Linear) to 1 in 8 (Jamba); Nemotron-H-8B has 4 attention among 28 mixer layers (4 of its 52 layers if you also count its separate FFN layers). Treat the ratio as a hyperparameter to ablate.
+
+    **4. What I would require before saying yes:**
+    - **Ablations at small scale and equal compute:** the hybrid vs a GQA baseline on perplexity **and** recall: MQAR-style synthetic tasks, copying, RULER-style tasks at the target length, and our own long-document lookups.
+    - **Kernels:** fused training kernels (chunkwise), chunked-prefill and decode kernels, tested for speed and numerics on our GPUs.
+    - **A serving path:** the inference engine runs this exact architecture, with prefix caching (for Mamba hybrids vLLM saves the state at block boundaries; its docs call this early-stage), batching and our quantization recipe. Speculative decoding needs state rollback.
+    - **A fallback:** a GQA (or MLA) baseline at the same scale, so a failed bet costs one ablation, not the release.
+
+    **5. Decide with gates.** Go only if recall at the target length is within an agreed margin of the baseline and the serving saving is confirmed on real traffic shapes.
+  ru: |
+    **Главное:** решать по нагрузке на сервинге, оставить немного attention и до большого прогона потребовать доказательств recall на целевой длине плюс работающие kernels и путь сервинга. Гибрид — ставка на архитектуру, которую после предобучения не отменить.
+
+    **1. Проблема настоящая?** Возьмите числа из продакшена: распределение длин контекста, параллельность, цели по времени до первого токена и токенам в секунду. Если большинство запросов — несколько тысяч токенов, attention — малая доля FLOPs, а KV cache маленький. Тогда гибрид даёт мало, а инженерии стоит много.
+
+    **2. Если доминирует длинный контекст, выигрыш большой.** Для формы 8B на 128k GQA нужно 16 GiB кэша на последовательность, гибриду в стиле Nemotron-H — около 2 GiB. FLOPs attention в prefill падают пропорционально убранным слоям attention.
+
+    **3. Оставить немного attention.** Zoology и Repeat After Me показывают, что слои с фиксированным состоянием проигрывают в associative recall и копировании. В опубликованных гибридах attention остаётся в части слоёв token mixing: от 1 из 4 (Qwen3-Next, Kimi Linear) до 1 из 8 (Jamba); у Nemotron-H-8B 4 слоя attention среди 28 слоёв-mixer (4 из 52, если считать и отдельные слои FFN). Относитесь к доле как к гиперпараметру для абляций.
+
+    **4. Что я потребую, прежде чем согласиться:**
+    - **Абляции в малом масштабе при равных вычислениях:** гибрид против базовой модели с GQA по perplexity **и** recall: синтетика в стиле MQAR, копирование, задачи в стиле RULER на целевой длине и наш собственный поиск по длинным документам.
+    - **Kernels:** слитые kernels для обучения (chunkwise), для chunked prefill и decode, проверенные по скорости и числам на наших GPU.
+    - **Путь сервинга:** движок инференса запускает именно эту архитектуру, с prefix caching (для гибридов с Mamba vLLM сохраняет состояние на границах блоков; документация называет это ранней стадией), batching и нашим рецептом квантизации. Speculative decoding нужен откат состояния.
+    - **Запасной план:** базовый прогон с GQA (или MLA) того же масштаба, чтобы неудачная ставка стоила одной абляции, а не релиза.
+
+    **5. Решать по контрольным точкам.** Идти, только если recall на целевой длине в пределах согласованного отставания от базовой модели, а экономия на сервинге подтверждена на реальных формах трафика.
+ea-hybrid-adopt.follow_ups:
+  en:
+    - "Where in the stack would you put the attention layers, and why might it matter?"
+    - "Could you convert an existing GQA model instead of pretraining from scratch? What are the risks?"
+    - "Which single eval would you trust most for this decision, and why?"
+  ru:
+    - "Где в стеке вы бы поставили слои attention и почему это может быть важно?"
+    - "Можно ли конвертировать существующую модель с GQA вместо предобучения с нуля? Какие риски?"
+    - "Какой одной оценке вы бы доверяли больше всего в этом решении и почему?"
+
+ea-recall-regression.q:
+  en: "After switching to a hybrid model (1 attention layer per 7 linear layers), perplexity improved and needle-in-a-haystack passes at 128k, but customers report that the model misquotes exact clauses from long contracts. How do you investigate?"
+  ru: "После перехода на гибридную модель (1 слой attention на 7 линейных) perplexity улучшилась и needle-in-a-haystack проходит на 128k, но клиенты жалуются, что модель неточно цитирует пункты из длинных договоров. Как будете разбираться?"
+ea-recall-regression.key_points:
+  en:
+    - "Perplexity and a single needle are weak signals for exact recall; Repeat After Me shows lower perplexity with worse lookup"
+    - "Reproduce with targeted evals: exact copying of long spans, multi-key lookup, RULER-style multi-needle and multi-hop at 32k–128k, by position in the context"
+    - "Compare with the previous attention model on the same prompts; check whether errors grow with distance and with the number of similar clauses (interference)"
+    - "Check the serving path: state precision, prefix-cache reuse of saved states, chunked-prefill boundaries, kernel numerics vs a reference"
+    - "Mitigate: retrieve the clause and place it near the question (RAG), ask for quotes with section numbers and verify them by string match, route long-lookup tasks to an attention model"
+    - "Long term: more attention layers or a delta-rule mixer, and add these evals as release gates"
+  ru:
+    - "Perplexity и одна иголка — слабые сигналы точного recall; Repeat After Me показывает более низкую perplexity при худшем поиске"
+    - "Воспроизвести целевыми оценками: точное копирование длинных фрагментов, поиск по многим keys, multi-needle и многошаговые задачи в стиле RULER на 32k–128k, по позициям в контексте"
+    - "Сравнить с прежней моделью с attention на тех же промптах; проверить, растут ли ошибки с расстоянием и с числом похожих пунктов (наложение)"
+    - "Проверить путь сервинга: точность состояния, переиспользование сохранённых состояний в prefix cache, границы chunked prefill, числа kernels против эталона"
+    - "Смягчить: доставать пункт поиском и ставить рядом с вопросом (RAG), просить цитаты с номерами разделов и проверять совпадение строк, отправлять задачи длинного поиска в модель с attention"
+    - "В долгую: больше слоёв attention или mixer с delta rule, и сделать эти оценки условием релиза"
+ea-recall-regression.answer:
+  en: |
+    **Main point:** this is the known weak spot of fixed-state layers: exact recall and copying, which perplexity and a single needle do not measure. Reproduce it with targeted evals, rule out serving bugs, then mitigate in the product and fix the architecture or the evals for the next model.
+
+    **1. Why the existing signals missed it.** Perplexity is an average over all tokens, and most tokens do not need exact far recall. A single needle in filler text is easy. Repeat After Me found Pythia transformers beating Mamba models at phone-book lookup even though the Mamba models had lower perplexity.
+
+    **2. Reproduce with the right tests:**
+    - exact copying of a long clause from position $x$ of a 128k document;
+    - many similar clauses (same structure, different numbers), then ask for one: this targets interference in the state;
+    - RULER-style multi-needle, multi-hop and aggregation tasks at 32k, 64k and 128k;
+    - plot accuracy by distance and by the number of similar items, and compare with the previous attention model on the same prompts.
+
+    **3. Rule out serving bugs before blaming the architecture:**
+    - Is the recurrent state stored in lower precision than in training?
+    - Does prefix caching restore a saved state from the right position?
+    - Are chunked-prefill boundaries handled correctly?
+    - Does the engine's kernel match a reference implementation on long inputs?
+
+    **4. Mitigate now:**
+    - Retrieve the relevant clause and put it next to the question (RAG), so the attention layers see it at a short distance.
+    - Ask for verbatim quotes with section numbers and check them by string match against the source.
+    - Route "quote from a long document" tasks to an attention model if you have one.
+
+    **5. Fix for the next model.** Ablate a higher attention ratio (published hybrids go up to 1 in 4) or a delta-rule mixer (Gated DeltaNet), and make copying and multi-key recall at the target length a release gate.
+  ru: |
+    **Главное:** это известное слабое место слоёв с фиксированным состоянием — точный recall и копирование, которые perplexity и одна иголка не измеряют. Воспроизведите целевыми оценками, исключите баги сервинга, затем смягчите в продукте и исправьте архитектуру или оценки для следующей модели.
+
+    **1. Почему существующие сигналы это пропустили.** Perplexity — среднее по всем токенам, а большинству токенов точный дальний recall не нужен. Одна иголка в тексте-наполнителе — лёгкая задача. Repeat After Me нашла, что трансформеры Pythia обходят модели Mamba в поиске по телефонной книге, хотя у Mamba perplexity ниже.
+
+    **2. Воспроизвести правильными тестами:**
+    - точное копирование длинного пункта с позиции $x$ документа на 128k;
+    - много похожих пунктов (та же структура, разные числа), затем вопрос про один: это бьёт по наложению в состоянии;
+    - multi-needle, многошаговые и задачи на агрегацию в стиле RULER на 32k, 64k и 128k;
+    - график точности по расстоянию и по числу похожих элементов и сравнение с прежней моделью с attention на тех же промптах.
+
+    **3. Исключить баги сервинга, прежде чем винить архитектуру:**
+    - Хранится ли рекуррентное состояние в меньшей точности, чем в обучении?
+    - Восстанавливает ли prefix caching сохранённое состояние с правильной позиции?
+    - Правильно ли обрабатываются границы chunked prefill?
+    - Совпадает ли kernel движка с эталонной реализацией на длинных входах?
+
+    **4. Смягчить сейчас:**
+    - Доставать нужный пункт поиском и ставить рядом с вопросом (RAG), чтобы слои attention видели его на коротком расстоянии.
+    - Просить дословные цитаты с номерами разделов и проверять их совпадением строк с источником.
+    - Отправлять задачи «процитируй из длинного документа» в модель с attention, если она есть.
+
+    **5. Исправить в следующей модели.** Провести абляции с большей долей attention (опубликованные гибриды доходят до 1 из 4) или с mixer на delta rule (Gated DeltaNet) и сделать копирование и recall по многим keys на целевой длине условием релиза.
+ea-recall-regression.follow_ups:
+  en:
+    - "Why can a single needle pass while multi-key lookup fails?"
+    - "How would you build a synthetic eval from your own contracts?"
+    - "What would you tell the customer this week?"
+  ru:
+    - "Почему одна иголка может проходить, а поиск по многим keys — проваливаться?"
+    - "Как построить синтетическую оценку из ваших собственных договоров?"
+    - "Что вы скажете клиенту на этой неделе?"

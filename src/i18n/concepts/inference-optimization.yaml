@@ -537,7 +537,7 @@ kernels.body:
     - computes scores, softmax and the weighted sum for one tile at a time, keeping a running maximum and running sum (the *online softmax* trick) so the result is still exact;
     - never stores the $n \times n$ matrix in HBM.
 
-    Results: extra memory for attention drops from $O(n^2)$ to $O(n)$, and HBM traffic drops a lot, so attention runs several times faster. It is **exact**, not an approximation, and does the same FLOPs. It helps most where attention is big: prefill, training, long contexts. Later versions improved GPU usage (FlashAttention-2) and used Hopper features such as asynchronous copies and fp8 (FlashAttention-3). For decode, where one query reads a long cache, *split-KV* kernels (Flash-Decoding) split the cache across many thread blocks, so even batch 1 uses the whole GPU. The cost of attention is on the [self-attention page](../self-attention/#cost).
+    Results: extra memory for attention drops from $O(n^2)$ to $O(n)$, and HBM traffic drops a lot, so attention runs several times faster. It is **exact**, not an approximation, and does no fewer FLOPs: the same in the forward pass, a few more in training, because the backward pass recomputes attention. It helps most where attention is big: prefill, training, long contexts. Later versions improved GPU usage (FlashAttention-2) and used Hopper features such as asynchronous copies and fp8 (FlashAttention-3). For decode, where one query reads a long cache, *split-KV* kernels (Flash-Decoding) split the cache across many thread blocks, so even batch 1 uses the whole GPU. The cost of attention is on the [self-attention page](../self-attention/#cost).
 
     **Kernel fusion.** Element-wise steps like RMSNorm, RoPE, the SiLU gate and residual adds do very little maths each. Run one by one, each is a full round trip through HBM. Fused into one kernel, the data stays in registers. Engines ship fused kernels for these, for QKV projections, and for MoE routing.
 
@@ -553,7 +553,7 @@ kernels.body:
     - считает оценки, softmax и взвешенную сумму по одной плитке за раз, держа текущий максимум и текущую сумму (приём *online softmax*), так что результат остаётся точным;
     - никогда не хранит матрицу $n \times n$ в HBM.
 
-    Итог: дополнительная память на attention падает с $O(n^2)$ до $O(n)$, обмен с HBM сильно сокращается, и attention работает в несколько раз быстрее. Это **точный** алгоритм, а не приближение, и FLOPs те же. Больше всего он помогает там, где attention большой: prefill, обучение, длинный контекст. Следующие версии лучше загружали GPU (FlashAttention-2) и использовали возможности Hopper, например асинхронные копирования и fp8 (FlashAttention-3). Для decode, где один query читает длинный кэш, ядра с *разбиением KV* (split-KV, Flash-Decoding) делят кэш между многими блоками потоков, и даже batch 1 загружает всю GPU. Стоимость attention разобрана на [странице про self-attention](../self-attention/#cost).
+    Итог: дополнительная память на attention падает с $O(n^2)$ до $O(n)$, обмен с HBM сильно сокращается, и attention работает в несколько раз быстрее. Это **точный** алгоритм, а не приближение, и FLOPs не меньше: в прямом проходе те же, при обучении чуть больше, потому что обратный проход пересчитывает attention. Больше всего он помогает там, где attention большой: prefill, обучение, длинный контекст. Следующие версии лучше загружали GPU (FlashAttention-2) и использовали возможности Hopper, например асинхронные копирования и fp8 (FlashAttention-3). Для decode, где один query читает длинный кэш, ядра с *разбиением KV* (split-KV, Flash-Decoding) делят кэш между многими блоками потоков, и даже batch 1 загружает всю GPU. Стоимость attention разобрана на [странице про self-attention](../self-attention/#cost).
 
     **Слияние ядер (kernel fusion).** Поэлементные шаги вроде RMSNorm, RoPE, гейта SiLU и residual-сложений делают очень мало вычислений. Если запускать их по одному, каждый — это полный проход туда и обратно через HBM. Если слить их в одно ядро, данные остаются в регистрах. Движки поставляют fused kernels для этих шагов, для проекций QKV и для маршрутизации в MoE.
 
@@ -844,7 +844,7 @@ traps.list:
   en: |
     - "Decode is slow because of the matrix-multiplication FLOPs." At small batch, decode waits on reading the weights and the cache; the compute units are mostly idle.
     - "A bigger batch makes everything better." It raises total throughput almost for free while decode is memory-bound, but each user's TPOT grows and queueing raises TTFT, so you push it only up to the latency target.
-    - "FlashAttention is an approximation that cuts FLOPs." It is exact and does the same FLOPs; it saves memory traffic and the $O(n^2)$ score matrix.
+    - "FlashAttention is an approximation that cuts FLOPs." It is exact and does no fewer FLOPs (the backward pass even recomputes some); it saves memory traffic and the $O(n^2)$ score matrix.
     - "PagedAttention makes the attention kernel faster." Paging removes wasted KV memory so more requests fit; the speed-up comes from the bigger batch.
     - "`nvidia-smi` shows the GPU full, so it is saturated." The memory number includes the caching allocator and a pre-allocated KV pool, and the utilisation number only says some kernel was running; judge by tokens/s, MBU and MFU.
     - "Int4 weights always make serving faster." They help most at small batch; at large batch the step can become compute-bound, and dequantisation costs extra maths.
@@ -852,7 +852,7 @@ traps.list:
   ru: |
     - «Decode медленный из-за FLOPs матричных умножений». При маленьком batch decode ждёт чтения весов и кэша; вычислительные блоки в основном простаивают.
     - «Больший batch улучшает всё». Он почти бесплатно поднимает общую пропускную способность, пока decode упирается в память, но TPOT каждого пользователя растёт, а очередь увеличивает TTFT, поэтому batch поднимают только до цели по задержке.
-    - «FlashAttention — приближение, которое сокращает FLOPs». Он точный и делает те же FLOPs; экономит он обмен с памятью и матрицу оценок $O(n^2)$.
+    - «FlashAttention — приближение, которое сокращает FLOPs». Он точный, и FLOPs не меньше (обратный проход даже пересчитывает часть); экономит он обмен с памятью и матрицу оценок $O(n^2)$.
     - «PagedAttention ускоряет ядро attention». Paging убирает потери памяти под KV, и одновременно влезает больше запросов; ускорение даёт больший batch.
     - «`nvidia-smi` показывает, что GPU заполнена, значит, она загружена». Число памяти включает кэширующий аллокатор и заранее выделенный пул KV, а процент загрузки говорит только, что какое-то ядро работало; судите по токенам/с, MBU и MFU.
     - «Веса в int4 всегда ускоряют сервинг». Больше всего они помогают при маленьком batch; при большом шаг может упереться в вычисления, а распаковка весов стоит лишней математики.
