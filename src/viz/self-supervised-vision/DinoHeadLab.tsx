@@ -46,7 +46,7 @@ export default function DinoHeadLab({ t }: { t: Record<string, string> }) {
   const padL = 34, padR = 8;
   const bw = (W - padL - padR) / DH.K;
   const bH = 120, bTop = 10, bBot = 22;
-  const maxP = Math.max(0.25, ...fr.mean) * 1.05;
+  const maxP = [0.25, 0.5, 1].find((v) => v >= Math.max(...fr.mean) * 1.02) ?? 1;
   const by = (v: number) => bTop + bH * (1 - v / maxP);
   const hmW = Math.min(W, 520), cell = (hmW - padL) / DH.K, rowH = Math.max(4, Math.min(7, cell * 0.5));
   const hmH = DH.B * rowH;
@@ -118,7 +118,7 @@ export default function DinoHeadLab({ t }: { t: Record<string, string> }) {
         {[0, maxP / 2, maxP].map((v, i) => (
           <g key={i}>
             <line x1={padL - 3} x2={W - padR} y1={by(v)} y2={by(v)} stroke="var(--border)" strokeDasharray={i ? "2 3" : undefined} />
-            <text x={padL - 6} y={by(v) + 3.5} textAnchor="end" fill="var(--muted)">{nf.pct(v)}%</text>
+            <text x={padL - 6} y={by(v) + 3.5} textAnchor="end" fill="var(--muted)">{nf.pct(v, Number.isInteger(Math.round(v * 1000) / 10) ? 0 : 1)}%</text>
           </g>
         ))}
         <line x1={padL} x2={W - padR} y1={by(1 / DH.K)} y2={by(1 / DH.K)} stroke="var(--warn)" strokeDasharray="4 3" />

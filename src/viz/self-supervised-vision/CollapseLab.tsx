@@ -1,3 +1,4 @@
+import { useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fmt } from "../../i18n/locales";
 import { COL, COL_CFG, COL_MODES, COL_SEEDS, collapseData, project2, runCollapse, varianceShares, type ColSnap, type CollapseMode } from "./logic";
@@ -28,6 +29,7 @@ export default function CollapseLab({ t }: { t: Record<string, string> }) {
   const [tour, setTour] = useState<number | null>(0);
   const [playing, setPlaying] = useState(false);
   const [ref, w] = useWidth<HTMLDivElement>(680);
+  const reduce = useReducedMotion();
 
   useEffect(() => {
     const n = Number(new URLSearchParams(location.search).get("step"));
@@ -139,7 +141,7 @@ export default function CollapseLab({ t }: { t: Record<string, string> }) {
         <span className="seg" role="group" aria-label={t["seed"]}>
           {COL_SEEDS.map((s) => <button key={s} aria-pressed={seed === s} onClick={() => { setSeed(s); setFrame(LAST); }}>{s}</button>)}
         </span>
-        <button className="btn" style={{ padding: "2px 12px" }} onClick={() => { if (frame >= LAST) setFrame(0); setPlaying((p) => !p); }}>
+        <button className="btn" style={{ padding: "2px 12px" }} onClick={() => { if (reduce) { setFrame(LAST); return; } if (frame >= LAST) setFrame(0); setPlaying((p) => !p); }}>
           {playing ? t["pause"] : t["play"]}
         </button>
         <label style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 220px", minWidth: 0 }}>
