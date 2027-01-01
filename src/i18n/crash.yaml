@@ -1910,3 +1910,104 @@ efficient-attention.a:
       Не как прямую замену: это другие модели, их нужно (до)обучать. Состояние фиксированного размера (около 2 MiB на слой Mamba-2 в Nemotron-H-8B) отлично для памяти, но точное вспоминание и копирование хуже (Zoology: 82% разрыва в перплексии — associative recall; Repeat After Me: трансформеры лучше Mamba в копировании и поиске). Поэтому в продакшене гибриды с несколькими слоями attention (от 1 из 4 до 1 из 8 слоёв, смешивающих токены). Планируйте и память состояния, проверяйте prefix caching, спекулятивное декодирование и поддержку в движке.
     - |-
       Бюджет: 80 GiB × 0,9 − 15 GiB весов ≈ 57 GiB. Llama-3-8B с GQA: 128 KiB на токен → 16 GiB на пользователя при 128k, 512 GiB на 32, помещаются 3 (7 с KV в FP8). Порядок рычагов: уточнить реальную длину контекста и RAG; ядра класса FlashAttention, paged cache, prefix caching, chunked prefill; KV в FP8 с тестами recall; лимиты контекста по тарифам; затем выбор модели: гибрид вроде Nemotron-H-8B (≈ 2,05 GiB на пользователя; 27 пользователей, 32 с KV в FP8) или больше GPU. Качество арифметика не покажет: прогоните оценки recall на длинном контексте при 128k.
+
+# ---------------- monitoring-drift ----------------
+monitoring-drift.answer:
+  en: |
+    **Three questions, in order:** is the data still the data we trained on, is the model still good, and did our change help. The first two are monitoring; the third needs a randomised experiment. Treat a sudden alert as a broken pipeline (schema, units, nulls, defaults after a failed join, a new client) until proven otherwise, and run data-quality checks before any drift statistic.
+
+    **Kinds of shift:** covariate ($p(x)$ changes, $p(y \mid x)$ stays; often harmless inside the training range), label ($p(y)$ changes, $p(x \mid y)$ stays; re-estimate priors, e.g. BBSE, and recalibrate), concept ($p(y \mid x)$ changes; retrain on recent labels). Concept drift leaves every input monitor green: only labels, a reviewed sample or a holdout show it, and labels arrive late.
+
+    **Drift statistics:** PSI $= \sum (c - r)\ln(c/r)$ on reference-quantile bins with open outer bins and an ε floor; 0.1 / 0.25 is a credit-scoring rule of thumb (Lewis, 1994), and no-change noise is about $(B-1)(1/n + 1/m)$. KS $D$ = largest CDF gap; chi-square for categories; JS and Wasserstein as bounded or unit-aware distances. At production volumes every test is significant, so alert on effect sizes with thresholds from history. Many features: Bonferroni, importance weighting, grouping. Images and text: embeddings + per-dimension KS, MMD or a domain classifier; Failing Loudly found the model's own softmax + KS best on its benchmarks. CBPE and ATC estimate accuracy from confidence and fail under concept drift.
+
+    **A/B tests (Senior):** randomise by user, analyse at the same unit (delta method for ratios), one primary metric plus guardrails. Size: $n \approx 16\sigma^2/\delta^2$ per arm (21 for 90% power); run whole weeks. Check SRM with chi-square first. Do not peek: use a fixed horizon, group sequential (alpha spending) or always-valid tests. CUPED: $Y - \theta(X - \bar X)$, variance × $(1 - \rho^2)$. Watch novelty, interference (cluster, switchback) and many-metric false positives.
+  ru: |
+    **Три вопроса по порядку:** данные всё ещё те, на которых обучались; модель всё ещё хорошая; помогло ли изменение. Первые два — мониторинг, третий требует рандомизированного эксперимента. Считайте внезапный алерт сломанным пайплайном (схема, единицы, пустые значения, значения по умолчанию после упавшего join, новый клиент), пока не доказано обратное, и проверяйте качество данных до всякой статистики дрейфа.
+
+    **Виды сдвига:** covariate (меняется $p(x)$, $p(y \mid x)$ прежнее; внутри диапазона обучения часто безвреден), label (меняется $p(y)$, $p(x \mid y)$ прежнее; заново оценить априорные доли, например BBSE, и перекалибровать), concept (меняется $p(y \mid x)$; переобучать на свежих метках). Concept drift оставляет все мониторы входов зелёными: его видно только по меткам, проверенной вручную выборке или holdout, а метки опаздывают.
+
+    **Статистики дрейфа:** PSI $= \sum (c - r)\ln(c/r)$ на бинах по квантилям референса с открытыми крайними бинами и нижним порогом ε; 0,1 / 0,25 — эмпирическое правило кредитного скоринга (Lewis, 1994), а шум без изменений около $(B-1)(1/n + 1/m)$. KS $D$ — наибольший разрыв функций распределения; хи-квадрат для категорий; JS и Вассерштейн — ограниченное расстояние и расстояние в единицах признака. На продакшен-объёмах значим любой тест, поэтому алерты ставят по размеру эффекта с порогами по истории. Много признаков: Бонферрони, взвешивание по важности, группировка. Картинки и текст: эмбеддинги + KS по измерениям, MMD или доменный классификатор; в Failing Loudly лучшим на их бенчмарках оказался softmax самой модели + KS. CBPE и ATC оценивают accuracy по уверенности и ломаются при concept drift.
+
+    **A/B-тесты (Senior):** рандомизация по пользователю, анализ на той же единице (дельта-метод для отношений), одна основная метрика плюс guardrails. Размер: $n \approx 16\sigma^2/\delta^2$ на группу (21 для мощности 90%); гоняйте целыми неделями. Сначала проверьте SRM хи-квадратом. Не подглядывайте: фиксированный горизонт, групповые последовательные тесты (alpha spending) или always-valid тесты. CUPED: $Y - \theta(X - \bar X)$, дисперсия × $(1 - \rho^2)$. Следите за эффектом новизны, интерференцией (кластеры, switchback) и ложными срабатываниями при многих метриках.
+monitoring-drift.faster:
+  en: |
+    - **Data-quality rules first:** schema, null and default rates, ranges, category sets, volume, freshness, join rates. They catch most incidents and are exact.
+    - **Reference of whole weeks, windows of whole weeks:** the weekly pattern cancels instead of alerting every weekend.
+    - **Thresholds from history, not 0.05 or 0.1:** replay the statistic on healthy months and alert above its normal range.
+    - **Page rarely:** only actionable, almost-always-right signals; drift goes to dashboards. Track alert precision and delete noisy alerts.
+    - **Weight drift by importance** and group features by upstream source: one incident, one alert.
+    - **Plan the A/B test before starting:** MDE, n, whole weeks, primary metric, guardrails, decision rule. Check SRM on day 1.
+    - **Turn on CUPED by default** with the pre-period value of the same metric; it can halve the test at ρ ≈ 0.7.
+    - **Keep a small holdout** when the model's decisions hide outcomes (fraud, credit, recommendations).
+  ru: |
+    - **Сначала правила качества данных:** схема, доли пустых значений и значений по умолчанию, диапазоны, наборы категорий, объём, свежесть, доля успешных join. Они ловят большинство инцидентов и точны.
+    - **Референс из целых недель, окна из целых недель:** недельный цикл гасится, а не даёт алерт каждые выходные.
+    - **Пороги по истории, а не 0,05 или 0,1:** прогоните статистику по здоровым месяцам и ставьте алерт выше обычного диапазона.
+    - **Будить редко:** только по сигналам, требующим действия и почти всегда верным; дрейф — на дашборды. Считайте точность алертов и удаляйте шумные.
+    - **Взвешивайте дрейф по важности** и группируйте признаки по источнику: один инцидент — один алерт.
+    - **Планируйте A/B-тест до старта:** MDE, n, целые недели, основная метрика, guardrails, правило решения. Проверьте SRM в первый день.
+    - **Включите CUPED по умолчанию** со значением той же метрики за предпериод; при ρ ≈ 0,7 он может сократить тест вдвое.
+    - **Держите небольшой holdout**, когда решения модели скрывают исходы (фрод, кредиты, рекомендации).
+monitoring-drift.numbers:
+  en: |
+    - **PSI:** four bins 25% each vs 10/20/30/40% → 0.228; one empty 10% bin with ε = 1e-4 adds ≈ 0.69; a mean shift of dσ gives PSI ≈ d² (0.1 ≈ 0.3σ, 0.25 ≈ 0.5σ).
+    - **PSI noise with no change:** ≈ (B − 1)(1/n + 1/m): 0.09 for 10 bins and 200 rows each (36% of such windows above 0.1 in simulation), 0.018 at 1,000 rows.
+    - **KS at scale:** 1M vs 1M rows, a 0.01σ shift → D ≈ 0.005, p ≈ 3·10⁻¹³; critical D at α = 0.05 ≈ 0.0019.
+    - **Many features:** 200 features at α = 0.01 → P(at least one false alarm a day) = 1 − 0.99²⁰⁰ ≈ 87%.
+    - **Sample size:** 5% → 5.25% needs 122,121 per arm (Kohavi's 16σ²/δ² gives 121,600); 7 days at 20,000 per arm per day; half the MDE ≈ 483,000.
+    - **SRM:** 50,500 vs 49,500 → χ² = 10, p ≈ 0.0016; about 6% of Microsoft experiments had an SRM (Fabijan et al., 2019).
+    - **Peeking:** 14 daily looks at α = 0.05 → about 22% false positives in A/A simulation; 28 looks ≈ 27%.
+    - **CUPED:** ρ = 0.7 → variance × 0.51 → 62,300 instead of 122,100 users, or MDE × 0.71; Bing reported about 50% variance reduction.
+    - **Unequal split:** running time × 1/(4p(1 − p)): a 99/1 split runs ≈ 25× longer than 50/50.
+  ru: |
+    - **PSI:** четыре бина по 25% против 10/20/30/40% → 0,228; один пустой бин на 10% при ε = 1e-4 добавляет ≈ 0,69; сдвиг среднего на dσ даёт PSI ≈ d² (0,1 ≈ 0,3σ, 0,25 ≈ 0,5σ).
+    - **Шум PSI без изменений:** ≈ (B − 1)(1/n + 1/m): 0,09 для 10 бинов и 200 строк с каждой стороны (в симуляции 36% таких окон выше 0,1), 0,018 при 1000 строк.
+    - **KS на масштабе:** 1 млн против 1 млн строк, сдвиг на 0,01σ → D ≈ 0,005, p ≈ 3·10⁻¹³; критическое D при α = 0,05 ≈ 0,0019.
+    - **Много признаков:** 200 признаков при α = 0,01 → P(хотя бы одна ложная тревога в день) = 1 − 0,99²⁰⁰ ≈ 87%.
+    - **Размер выборки:** 5% → 5,25% требует 122 121 на группу (16σ²/δ² по Kohavi даёт 121 600); 7 дней при 20 000 на группу в день; вдвое меньший MDE ≈ 483 000.
+    - **SRM:** 50 500 против 49 500 → χ² = 10, p ≈ 0,0016; примерно в 6% экспериментов Microsoft был SRM (Fabijan et al., 2019).
+    - **Подглядывание:** 14 ежедневных взглядов при α = 0,05 → около 22% ложных срабатываний в симуляции A/A; 28 взглядов ≈ 27%.
+    - **CUPED:** ρ = 0,7 → дисперсия × 0,51 → 62 300 вместо 122 100 пользователей или MDE × 0,71; на Bing снижение дисперсии было около 50%.
+    - **Неравное разбиение:** длительность × 1/(4p(1 − p)): разбиение 99/1 идёт ≈ в 25 раз дольше, чем 50/50.
+monitoring-drift.q:
+  en:
+    - "A PSI alert fired on 12 features. Retrain?"
+    - "Inputs and predictions look stable, but accuracy fell. What is it and how do you catch it earlier?"
+    - "KS flags every feature every day on a million rows. What do you do?"
+    - "How many users per arm for 5% → 5.25% conversion, and how long?"
+    - "The PM wants to stop the test at the first p < 0.05. What do you say?"
+    - "Your 50/50 test has 50,500 vs 49,500 users and a significant win. Ship?"
+  ru:
+    - "Алерт PSI сработал на 12 признаках. Переобучать?"
+    - "Входы и предсказания стабильны, а accuracy упала. Что это и как поймать раньше?"
+    - "KS на миллионе строк каждый день отмечает все признаки. Что делать?"
+    - "Сколько пользователей на группу для конверсии 5% → 5,25% и сколько дней?"
+    - "Продакт хочет остановить тест на первом p < 0,05. Что вы скажете?"
+    - "В тесте 50/50 получилось 50 500 против 49 500 пользователей и значимая победа. Выкатываете?"
+monitoring-drift.a:
+  en:
+    - |-
+      Not first. Check data quality and the timeline: twelve features jumping together usually means a pipeline change (schema, units, defaults after a failed join, a new client); fix and backfill, because retraining would learn the bug. Then: do the features matter (importance), did the score distribution or flag rate move, did quality on mature labels or a reviewed sample fall? Covariate shift inside the training range: usually nothing. Label shift: re-estimate priors and recalibrate. Concept drift: retrain on recent labels, through champion–challenger gates, shadow and canary.
+    - |-
+      Concept drift: $p(y \mid x)$ changed while $p(x)$ did not, so PSI, KS, embedding tests and score distributions stay flat, and confidence-based estimates (CBPE, ATC) keep reporting the old accuracy because the model is confidently wrong. Labels show it only after the label delay. Earlier signals: fast proxies (complaints, overrides, refunds), a small stratified human-reviewed sample every week, partial labels compared by cohort age, a holdout where decisions hide outcomes. Then retrain on recent data.
+    - |-
+      The test is fine: with a million rows any tiny real difference is significant (0.01σ → D ≈ 0.005, p ≈ 3·10⁻¹³). Alert on effect sizes (PSI, D itself, Wasserstein / σ) with thresholds from the history of healthy windows, matched for weekday and season. Reduce multiple-testing noise: importance-weighted ranking, group features by source, Bonferroni where you still use p-values. Page only for large, important, persistent drift; the rest goes to dashboards.
+    - |-
+      $n = (1.96 + 0.84)^2 [0.05 \cdot 0.95 + 0.0525 \cdot 0.9475] / 0.0025^2 \approx 122{,}100$ per arm (shortcut $16\sigma^2/\delta^2$ = 121,600). At 20,000 new users per arm per day: 6.1 days, so run 7, a whole week. Half the MDE needs about 4× the users; 90% power uses 21 instead of 16; CUPED with ρ = 0.7 cuts it to about 62,300.
+    - |-
+      Each look is another chance for noise to cross 0.05: 14 daily looks give about 22% false positives in A/A simulation, and early stops exaggerate the effect. Offer a fixed horizon (read once; daily dashboards for SRM and guardrails only), a group sequential design with alpha spending (planned looks with stricter thresholds), or always-valid p-values (mSPRT), which allow looking any time at some cost in power. Agree the decision rule before the start.
+    - |-
+      Not yet: chi-square against 50/50 gives χ² = 10, p ≈ 0.0016, about once in 640 tests by chance. An SRM in most cases invalidates the result (Fabijan et al.), because lost users are rarely random. Look for the cause by stage: assignment, execution (crashes, slower exposure logging), log processing (bot filters, joins), analysis (trigger conditions), interference (links to one variant); slice the ratio by day, platform and country. Fix and rerun; do not just reweight.
+  ru:
+    - |-
+      Не сразу. Проверьте качество данных и хронологию: двенадцать признаков, скакнувших вместе, обычно означают изменение пайплайна (схема, единицы, значения по умолчанию после упавшего join, новый клиент); почините и пересчитайте, потому что переобучение выучит баг. Дальше: важны ли признаки (важность), сдвинулись ли распределение оценок или доля срабатываний, упало ли качество на зрелых метках или проверенной вручную выборке? Covariate shift внутри диапазона обучения: обычно ничего. Label shift: заново оценить априорные доли и перекалибровать. Concept drift: переобучить на свежих метках, через champion–challenger, shadow и canary.
+    - |-
+      Concept drift: изменилось $p(y \mid x)$, а $p(x)$ нет, поэтому PSI, KS, тесты на эмбеддингах и распределения оценок стоят ровно, а оценки по уверенности (CBPE, ATC) показывают прежнюю accuracy, потому что модель уверенно ошибается. Метки показывают это только после задержки. Ранние сигналы: быстрые прокси (жалобы, исправления, возвраты), небольшая стратифицированная выборка на ручную проверку каждую неделю, частичные метки по возрасту когорты, holdout там, где решения скрывают исходы. Затем переобучение на свежих данных.
+    - |-
+      Тест в порядке: на миллионе строк значима любая крошечная настоящая разница (0,01σ → D ≈ 0,005, p ≈ 3·10⁻¹³). Ставьте алерты по размеру эффекта (PSI, сам D, Вассерштейн / σ) с порогами по истории здоровых окон с учётом дня недели и сезона. Снижайте шум множественных проверок: ранжирование по важности, группировка признаков по источнику, Бонферрони там, где остаются p-value. Будите людей только из-за большого, важного и устойчивого дрейфа; остальное — на дашборды.
+    - |-
+      $n = (1.96 + 0.84)^2 [0.05 \cdot 0.95 + 0.0525 \cdot 0.9475] / 0.0025^2 \approx 122{,}100$ на группу (сокращение $16\sigma^2/\delta^2$ = 121 600). При 20 000 новых пользователей на группу в день: 6,1 дня, значит, запускайте на 7, полную неделю. Вдвое меньший MDE требует примерно в 4 раза больше пользователей; для мощности 90% вместо 16 берут 21; CUPED при ρ = 0,7 сокращает до примерно 62 300.
+    - |-
+      Каждый взгляд — ещё один шанс для шума пересечь 0,05: 14 ежедневных взглядов дают около 22% ложных срабатываний в симуляции A/A, а ранние остановки преувеличивают эффект. Предложите фиксированный горизонт (одно чтение; ежедневные дашборды только для SRM и guardrails), групповой последовательный дизайн с alpha spending (запланированные взгляды с более строгими порогами) или always-valid p-value (mSPRT), которые разрешают смотреть в любой момент ценой части мощности. Договоритесь о правиле решения до старта.
+    - |-
+      Пока нет: хи-квадрат против 50/50 даёт χ² = 10, p ≈ 0,0016, случайно примерно раз на 640 тестов. SRM в большинстве случаев обесценивает результат (Fabijan et al.), потому что потерянные пользователи редко случайны. Ищите причину по этапам: назначение, исполнение (падения, более медленное логирование показа), обработка логов (фильтры ботов, join), анализ (условия триггера), вмешательство (ссылки на один вариант); разрежьте соотношение по дням, платформам и странам. Почините и перезапустите; не перевзвешивайте просто так.
