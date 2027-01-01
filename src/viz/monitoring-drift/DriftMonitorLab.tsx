@@ -1,6 +1,7 @@
 // Drift monitor lab: an 84-day toy stream with four scenarios (weekly pattern only, gradual covariate drift, an
 // upstream bug, concept drift). Daily PSI and KS against a 4-week reference, and rolling accuracy whose labels arrive
 // k days late. All numbers come from logic.ts (seeded, deterministic).
+import { scaleLinear } from "d3-scale";
 import { useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { fmt } from "../../i18n/locales";
@@ -90,17 +91,17 @@ export default function DriftMonitorLab({ t }: { t: Record<string, string> }) {
   const known = res.labelledTo;
   const accKnown = pts(res.acc).filter(([d]) => d <= known);
   const accLate = pts(res.acc).filter(([d]) => d >= known);
-  const ticks = (hi: number, n = 4) => Array.from({ length: n + 1 }, (_, i) => Number(((hi * i) / n).toPrecision(3)));
+  const ticks = (hi: number, n = 4) => scaleLinear().domain([0, hi]).ticks(n);
 
   const refBand = (sx: (v: number) => number, _sy: (v: number) => number, box: { t: number; b: number }) => (
     <g>
       <rect x={sx(1)} y={box.t} width={sx(STREAM.refDays + 0.5) - sx(1)} height={box.b - box.t} fill="var(--accent-soft)" opacity={0.55} />
-      <text x={sx(1) + 4} y={box.b - 5} fill="var(--muted)" fontSize={10}>{t["ref_band"]}</text>
+      <text x={sx(1) + 4} y={box.t + 12} fill="var(--muted)" fontSize={10}>{t["ref_band"]}</text>
     </g>
   );
-  const alertTicks = (flags: boolean[]) => (sx: (v: number) => number, _sy: (v: number) => number, box: { t: number }) => (
+  const alertTicks = (flags: boolean[]) => (sx: (v: number) => number, _sy: (v: number) => number, box: { b: number }) => (
     <g>
-      {res.days.map((d, i) => (flags[i] ? <rect key={d} x={sx(d) - 2} y={box.t + 1} width={4} height={7} fill={C_BAD} rx={1} /> : null))}
+      {res.days.map((d, i) => (flags[i] ? <rect key={d} x={sx(d) - 2} y={box.b - 8} width={4} height={7} fill={C_BAD} rx={1} /> : null))}
     </g>
   );
   const evLine = ev === null ? undefined : { x: ev, label: t[`ev.${scenario}`] };
