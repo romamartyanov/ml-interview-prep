@@ -185,7 +185,7 @@ dq.body:
     - **Duplicates and join rates:** the share of requests that found their user in the feature store.
     - **Training-serving skew:** the same feature computed offline and online must agree. Log the served features and compare them with recomputed ones (see [skew](../model-serving/#skew)).
 
-    Tools such as TensorFlow Data Validation (TFDV) work exactly like this. TFDV infers a *schema* from training statistics (expected features, types, presence, value domains), then flags batches that break it, for example a category value outside the expected domain. It can also compare training and serving statistics; its docs use the L-infinity distance (the largest gap in any category's share) for categorical features and Jensen–Shannon divergence for numeric ones.
+    Tools such as TensorFlow Data Validation (TFDV) work exactly like this. TFDV infers a *schema* from training statistics (expected features, types, presence, value domains), then flags batches that break it, for example a category value outside the expected domain. It can also compare training and serving statistics (skew) or two days of data (drift). Its docs note that the L-infinity distance (the largest gap in any category's share) works only for categorical features, while a Jensen–Shannon divergence threshold covers both numeric and categorical ones.
 
     Only after these checks pass do drift statistics make sense. A PSI alert on a feature that is 30% null says nothing new.
   ru: |
@@ -200,7 +200,7 @@ dq.body:
     - **Дубли и доля успешных join:** какая часть запросов нашла своего пользователя в feature store.
     - **Training-serving skew:** один и тот же признак, посчитанный офлайн и онлайн, должен совпадать. Логируйте поданные в модель признаки и сравнивайте их с пересчитанными (см. [skew](../model-serving/#skew)).
 
-    Так и работают инструменты вроде TensorFlow Data Validation (TFDV). TFDV выводит *схему* из статистик обучающих данных (ожидаемые признаки, типы, присутствие, допустимые значения) и отмечает порции, которые её нарушают, например значение категории вне ожидаемого набора. Ещё он сравнивает статистики обучения и сервинга; в его документации для категориальных признаков используется расстояние L-бесконечность (наибольшая разница доли какой-либо категории), а для числовых — дивергенция Jensen–Shannon.
+    Так и работают инструменты вроде TensorFlow Data Validation (TFDV). TFDV выводит *схему* из статистик обучающих данных (ожидаемые признаки, типы, присутствие, допустимые значения) и отмечает порции, которые её нарушают, например значение категории вне ожидаемого набора. Ещё он сравнивает статистики обучения и сервинга (skew) или двух дней данных (дрейф). В его документации сказано, что расстояние L-бесконечность (наибольшая разница доли какой-либо категории) работает только для категориальных признаков, а порог по дивергенции Jensen–Shannon подходит и для числовых, и для категориальных.
 
     Статистики дрейфа имеют смысл только после того, как эти проверки прошли. Алерт PSI на признаке, который на 30% пустой, ничего нового не скажет.
 
@@ -216,7 +216,7 @@ stats.body:
     \text{PSI} = \sum_{i=1}^{B} (c_i - r_i)\,\ln\frac{c_i}{r_i}
     $$
 
-    In words: for each bin, take how much its share changed, times the log of how many times it changed. Both factors have the same sign, so every term is positive, and PSI is 0 only when all shares match. PSI is the symmetric (Jeffreys) version of the KL divergence between the two binned distributions.
+    In words: for each bin, take how much its share changed, times the log of how many times it changed. Both factors have the same sign, so no term is negative, and PSI is 0 only when all shares match. PSI is the symmetric (Jeffreys) version of the KL divergence between the two binned distributions.
 
     A worked example with four bins. The reference has 25% in each bin; the current window has 10%, 20%, 30%, 40%.
 
@@ -230,7 +230,7 @@ stats.body:
     - **The ε for empty bins.** If a current bin is empty, $\ln(0/r)$ is infinite. Floor every share at a small ε, say $10^{-4}$. Then the value depends on ε: one empty bin that held 10% of the reference adds $(0.0001 - 0.1)\ln(0.0001/0.1) \approx 0.69$ on its own. A category that is new in the current data has the same problem; give it an "other" bin.
     - **The 0.1 / 0.25 thresholds.** "Below 0.1: no real change; 0.1–0.25: some change, investigate; above 0.25: a major change" is an industry rule of thumb from credit scoring. Reviews trace it to E. M. Lewis, *An Introduction to Credit Scoring* (1994), where the term "population stability index" was coined. The constants are not tied to a sample size or to any harm, and several statistics papers criticise them for that.
     - **Sensitivity to sample size and bins.** Even with no change at all, PSI is positive because of sampling noise. Roughly, it averages $(B-1)(1/n + 1/m)$ for sample sizes $n$ and $m$ (Yurdakul and Naranjo show that a rescaled PSI is asymptotically chi-square with $B - 1$ degrees of freedom). With 10 bins and 200 rows on each side that is $9 \times 0.01 = 0.09$: in our numpy simulation of 5,000 such no-change pairs, 36% were above 0.1. With 1,000 rows each, the noise is 0.018. More bins add noise but also see narrower changes.
-    - **A feeling for the scale.** For a normal feature whose mean moves by $d$ standard deviations, PSI ≈ $d^2$. So 0.1 is about a 0.3σ shift of the mean and 0.25 about 0.5σ (our simulation: 0.098 and 0.239 on 10 bins).
+    - **A feeling for the scale.** For a normal feature whose mean moves by $d$ standard deviations, PSI ≈ $d^2$: without bins, the Jeffreys divergence of the two normal distributions is exactly $d^2$, and 10 decile bins give a little less (0.086 at 0.3σ, 0.238 at 0.5σ, computed from the normal CDF). So 0.1 is about a 0.3σ shift of the mean and 0.25 about 0.5σ.
 
     **Other statistics and what each sees:**
 
@@ -239,15 +239,15 @@ stats.body:
     | Statistic | What it measures | Sees | Misses or pitfalls |
     |---|---|---|---|
     | KS (two-sample Kolmogorov–Smirnov) | $D = \max_x \lvert F_{\text{ref}}(x) - F_{\text{cur}}(x) \rvert$, the largest gap between the two cumulative distributions; in [0, 1] | any change of a numeric distribution, no bins needed | most sensitive near the middle, weak in the tails; its p-value becomes tiny for any change when n is large (next section) |
-    | chi-square test | observed vs expected counts per category | categorical features, predicted classes | needs enough counts per cell: scipy's notes give the common rule of at least 5 expected per category; merge rare categories |
+    | chi-square test | observed vs expected counts per category | categorical features, predicted classes | needs enough counts per cell: scipy's notes give the typical rule that all observed and expected counts be at least 5; merge rare categories |
     | Jensen–Shannon divergence | KL of each distribution to their average, averaged | categories or binned numbers; symmetric and bounded, stays finite with empty bins | scipy's `jensenshannon` returns the JS *distance*, the square root of the divergence; know which one your threshold is for |
     | Wasserstein (earth mover's) distance | how much probability mass must move, and how far: the area between the two CDFs | shifts measured in the feature's own units, tail changes | not bounded, so normalise per feature (for example divide by the reference standard deviation); sensitive to outliers |
 
     </div>
 
-    Defaults in tools show the same menu. Evidently's docs: for a reference of at most 1,000 rows it uses the KS test for numeric columns and chi-square for categorical ones (drift if p ≤ 0.05); above 1,000 rows it switches to Wasserstein distance and Jensen–Shannon divergence with a threshold of 0.1. Vertex AI Model Monitoring (v1) uses Jensen–Shannon for numeric features and L-infinity for categorical ones, with a default threshold of 0.3.
+    Defaults in tools show the same menu. Evidently's docs and code: for a reference of at most 1,000 rows it uses the KS test for numeric columns and chi-square for categorical ones (a z-test for binary ones; drift if p ≤ 0.05); above 1,000 rows it switches to the Wasserstein distance divided by the reference standard deviation (numeric) and the Jensen–Shannon *distance* from scipy (categorical), both with a threshold of 0.1. Columns with at most 5 distinct values count as categorical. Vertex AI Model Monitoring (v1) uses Jensen–Shannon for numeric features and L-infinity for categorical ones, with a default threshold of 0.3.
 
-    **Label shift without labels: BBSE.** Lipton, Wang and Smola (ICML 2018) estimate the new class shares from the model's predictions alone. Assume $p(x \mid y)$ is unchanged. Then the share of each *predicted* class in new data equals the confusion matrix (measured on labelled source data) times the unknown new class shares. Solve that linear system; it works even for an inaccurate or uncalibrated model, as long as its confusion matrix is invertible. The paper then reweights training examples by $w(y) = q(y)/p(y)$ and clips negative weights to 0. In the binary case it is one line: $q(y{=}1) = (\text{predicted positive rate} - \text{FPR}) / (\text{TPR} - \text{FPR})$. Example: TPR 0.8, FPR 0.05, and 20% of new cases flagged, so $q = (0.20 - 0.05)/(0.80 - 0.05) = 0.20$: the true positive rate doubled from 10% to 20%.
+    **Label shift without labels: BBSE.** Lipton, Wang and Smola (ICML 2018) estimate the new class shares from the model's predictions alone. Assume $p(x \mid y)$ is unchanged. Then the share of each *predicted* class in new data equals the confusion matrix (measured on labelled source data) times the unknown new class shares. Solve that linear system; it works even for an inaccurate or uncalibrated model, as long as its confusion matrix is invertible. The paper then reweights training examples by $w(y) = q(y)/p(y)$ and clips negative weights to 0. In the binary case it is one line: $q(y{=}1) = (\text{predicted positive rate} - \text{FPR}) / (\text{TPR} - \text{FPR})$. Example: TPR 0.8, FPR 0.05, and 20% of new cases flagged, so $q = (0.20 - 0.05)/(0.80 - 0.05) = 0.20$: the true share of positives doubled from 10% to 20%.
   ru: |
     Статистика дрейфа сравнивает две выборки одного признака (или оценки модели): **референс** (обучающие данные или здоровое прошлое окно) и **текущее окно**.
 
@@ -257,7 +257,7 @@ stats.body:
     \text{PSI} = \sum_{i=1}^{B} (c_i - r_i)\,\ln\frac{c_i}{r_i}
     $$
 
-    Словами: для каждого бина возьмите, насколько изменилась его доля, и умножьте на логарифм того, во сколько раз она изменилась. У обоих множителей один знак, поэтому каждое слагаемое положительно, и PSI равен 0, только когда все доли совпадают. PSI — симметричная версия (дивергенция Джеффриса) KL-дивергенции между двумя распределениями по бинам.
+    Словами: для каждого бина возьмите, насколько изменилась его доля, и умножьте на логарифм того, во сколько раз она изменилась. У обоих множителей один знак, поэтому ни одно слагаемое не отрицательно, и PSI равен 0, только когда все доли совпадают. PSI — симметричная версия (дивергенция Джеффриса) KL-дивергенции между двумя распределениями по бинам.
 
     Разберём пример с четырьмя бинами. В референсе по 25% в каждом бине, в текущем окне — 10%, 20%, 30%, 40%.
 
@@ -271,7 +271,7 @@ stats.body:
     - **ε для пустых бинов.** Если бин текущего окна пуст, $\ln(0/r)$ бесконечен. Ограничьте каждую долю снизу маленьким ε, например $10^{-4}$. Тогда значение зависит от ε: один пустой бин, в котором было 10% референса, сам по себе добавляет $(0.0001 - 0.1)\ln(0.0001/0.1) \approx 0.69$. С категорией, которая появилась только в текущих данных, та же проблема; заведите для неё бин «прочее».
     - **Пороги 0,1 / 0,25.** «Меньше 0,1 — изменений нет; 0,1–0,25 — есть изменение, разберитесь; больше 0,25 — серьёзное изменение» — это отраслевое эмпирическое правило из кредитного скоринга. Обзоры возводят его к книге E. M. Lewis «An Introduction to Credit Scoring» (1994), где и появился термин «population stability index». Эти константы не привязаны ни к размеру выборки, ни к какому-либо ущербу, и несколько статистических работ критикуют их именно за это.
     - **Чувствительность к размеру выборки и числу бинов.** Даже без всяких изменений PSI положителен из-за шума выборки. Примерно он в среднем равен $(B-1)(1/n + 1/m)$ для размеров выборок $n$ и $m$ (Yurdakul и Naranjo показывают, что отмасштабированный PSI асимптотически распределён как хи-квадрат с $B - 1$ степенями свободы). При 10 бинах и 200 строках с каждой стороны это $9 \times 0.01 = 0.09$: в нашей симуляции на numpy из 5000 таких пар без изменений 36% оказались выше 0,1. При 1000 строк с каждой стороны шум равен 0,018. Больше бинов — больше шума, но и видно более узкие изменения.
-    - **Чувство масштаба.** Для нормального признака, среднее которого сдвинулось на $d$ стандартных отклонений, PSI ≈ $d^2$. То есть 0,1 — это сдвиг среднего примерно на 0,3σ, а 0,25 — примерно на 0,5σ (наша симуляция: 0,098 и 0,239 на 10 бинах).
+    - **Чувство масштаба.** Для нормального признака, среднее которого сдвинулось на $d$ стандартных отклонений, PSI ≈ $d^2$: без бинов дивергенция Джеффриса двух нормальных распределений ровно $d^2$, а 10 бинов по децилям дают чуть меньше (0,086 при 0,3σ, 0,238 при 0,5σ, посчитано по нормальной функции распределения). То есть 0,1 — это сдвиг среднего примерно на 0,3σ, а 0,25 — примерно на 0,5σ.
 
     **Другие статистики и что каждая видит:**
 
@@ -280,13 +280,13 @@ stats.body:
     | Статистика | Что измеряет | Видит | Не видит или подводные камни |
     |---|---|---|---|
     | KS (двухвыборочный критерий Колмогорова–Смирнова) | $D = \max_x \lvert F_{\text{ref}}(x) - F_{\text{cur}}(x) \rvert$, наибольший разрыв между двумя функциями распределения; в [0, 1] | любое изменение числового распределения, бины не нужны | чувствительнее всего в середине, слаб на хвостах; при большом n его p-value становится крошечным для любого изменения (следующий раздел) |
-    | критерий хи-квадрат | наблюдаемые и ожидаемые количества по категориям | категориальные признаки, предсказанные классы | нужно достаточно наблюдений в ячейке: в заметках scipy приведено частое правило — не меньше 5 ожидаемых на категорию; редкие категории объединяйте |
+    | критерий хи-квадрат | наблюдаемые и ожидаемые количества по категориям | категориальные признаки, предсказанные классы | нужно достаточно наблюдений в ячейке: в заметках scipy приведено типичное правило — все наблюдаемые и ожидаемые количества не меньше 5; редкие категории объединяйте |
     | дивергенция Jensen–Shannon | KL каждого распределения до их среднего, усреднённая | категории или числа по бинам; симметрична и ограничена, остаётся конечной при пустых бинах | `jensenshannon` в scipy возвращает *расстояние* JS — квадратный корень из дивергенции; знайте, для чего из них ваш порог |
     | расстояние Вассерштейна (earth mover's distance) | сколько массы вероятности надо перенести и как далеко: площадь между двумя функциями распределения | сдвиги в собственных единицах признака, изменения хвостов | не ограничено, поэтому нормируйте по признаку (например, делите на стандартное отклонение референса); чувствительно к выбросам |
 
     </div>
 
-    Значения по умолчанию в инструментах показывают то же меню. Документация Evidently: для референса не больше 1000 строк — тест KS для числовых столбцов и хи-квадрат для категориальных (дрейф, если p ≤ 0,05); больше 1000 строк — расстояние Вассерштейна и дивергенция Jensen–Shannon с порогом 0,1. Vertex AI Model Monitoring (v1) использует Jensen–Shannon для числовых признаков и L-бесконечность для категориальных, с порогом по умолчанию 0,3.
+    Значения по умолчанию в инструментах показывают то же меню. Документация и код Evidently: для референса не больше 1000 строк — тест KS для числовых столбцов и хи-квадрат для категориальных (для бинарных — z-тест; дрейф, если p ≤ 0,05); больше 1000 строк — расстояние Вассерштейна, делённое на стандартное отклонение референса (числовые), и *расстояние* Jensen–Shannon из scipy (категориальные), оба с порогом 0,1. Столбцы, у которых не больше 5 разных значений, считаются категориальными. Vertex AI Model Monitoring (v1) использует Jensen–Shannon для числовых признаков и L-бесконечность для категориальных, с порогом по умолчанию 0,3.
 
     **Сдвиг меток без меток: BBSE.** Lipton, Wang и Smola (ICML 2018) оценивают новые доли классов только по предсказаниям модели. Предположим, что $p(x \mid y)$ не изменилось. Тогда доля каждого *предсказанного* класса в новых данных равна матрице ошибок (confusion matrix), измеренной на размеченных исходных данных, умноженной на неизвестные новые доли классов. Решите эту линейную систему; это работает даже для неточной или некалиброванной модели, лишь бы её матрица ошибок была обратима. Дальше статья перевзвешивает обучающие примеры весами $w(y) = q(y)/p(y)$ и обрезает отрицательные веса до 0. В бинарном случае всё укладывается в одну строку: $q(y{=}1) = (\text{predicted positive rate} - \text{FPR}) / (\text{TPR} - \text{FPR})$. Пример: TPR 0,8, FPR 0,05, и модель отмечает 20% новых случаев, значит $q = (0.20 - 0.05)/(0.80 - 0.05) = 0.20$: настоящая доля положительных удвоилась с 10% до 20%.
 
@@ -303,7 +303,7 @@ largen.body:
 
     The [code below](#code) shows the other side of the same effect: KS flags a drift whose window mean is only 0.06σ off, while PSI is still at 0.004.
 
-    **Many features.** A model with 200 features, each tested every day at α = 0.01, gives about 2 false alarms a day on average. The chance of at least one false alarm per day is $1 - 0.99^{200} \approx 87\%$. Ways out:
+    **Many features.** A model with 200 features, each tested every day at α = 0.01, gives about 2 false alarms a day on average. If the tests were independent, the chance of at least one false alarm per day would be $1 - 0.99^{200} \approx 87\%$. Ways out:
 
     - Correct for multiple tests. Bonferroni (test each feature at α/K) is the simple, conservative choice; Failing Loudly used it to combine per-dimension KS tests.
     - **Rank by importance-weighted drift:** multiply each feature's drift score by its importance to the model (for example its share of the mean absolute SHAP value), and alert on the top of that list. A big drift in a feature the model ignores matters little.
@@ -320,7 +320,7 @@ largen.body:
 
     [Код ниже](#code) показывает другую сторону того же эффекта: KS отмечает дрейф, при котором среднее окна сдвинуто всего на 0,06σ, а PSI при этом 0,004.
 
-    **Много признаков.** Модель с 200 признаками, каждый проверяется каждый день на α = 0,01, в среднем даёт около 2 ложных тревог в день. Вероятность хотя бы одной ложной тревоги за день $1 - 0.99^{200} \approx 87\%$. Что делать:
+    **Много признаков.** Модель с 200 признаками, каждый проверяется каждый день на α = 0,01, в среднем даёт около 2 ложных тревог в день. Если бы проверки были независимы, вероятность хотя бы одной ложной тревоги за день была бы $1 - 0.99^{200} \approx 87\%$. Что делать:
 
     - Делайте поправку на множественные проверки. Бонферрони (проверять каждый признак на α/K) — простой консервативный вариант; в Failing Loudly так объединяли KS-тесты по отдельным измерениям.
     - **Ранжируйте по дрейфу, взвешенному на важность:** умножьте оценку дрейфа каждого признака на его важность для модели (например, долю в среднем модуле SHAP) и ставьте алерт на верх этого списка. Большой дрейф признака, который модель игнорирует, мало что значит.
@@ -342,7 +342,7 @@ multi.body:
 
     - the best overall was **BBSDs: the trained model's softmax outputs, with a KS test per class and Bonferroni**;
     - despite the heavy correction, many univariate tests did about as well as the multivariate MMD;
-    - the domain classifier did badly with 100 samples or fewer, caught up with more data, and was the most useful for *describing* a shift and judging whether it hurts.
+    - the domain classifier did badly with 100 samples or fewer and caught up with more data; its most confident examples were useful for *describing* a shift, and, once labelled, for judging whether it hurts.
 
     Good news for practice: the model you already have is a strong drift detector for its own inputs. Keep in mind that this was measured on simulated shifts of two image datasets.
   ru: |
@@ -358,7 +358,7 @@ multi.body:
 
     - лучшим в целом оказался **BBSDs: softmax-выходы обученной модели, тест KS по каждому классу и поправка Бонферрони**;
     - несмотря на жёсткую поправку, набор одномерных тестов работал примерно так же, как многомерный MMD;
-    - доменный классификатор плохо работал на 100 примерах и меньше, догонял с ростом данных и был полезнее всего для *описания* сдвига и оценки, вредит ли он.
+    - доменный классификатор плохо работал на 100 примерах и меньше и догонял с ростом данных; примеры, в которых он увереннее всего, помогали *описать* сдвиг, а после разметки — оценить, вредит ли он.
 
     Хорошая новость для практики: модель, которая у вас уже есть, — сильный детектор дрейфа своих же входов. Помните, что это измерено на смоделированных сдвигах двух датасетов картинок.
 
@@ -397,7 +397,7 @@ estimate.body:
 
     **Average thresholded confidence (ATC)**, Garg et al. (ICLR 2022). On labelled source validation data, find a confidence threshold *t* such that the share of examples with confidence above *t* equals the validation accuracy. On the new, unlabelled data, predict accuracy as the share of examples above *t*. The score can be the maximum softmax probability or the negative entropy. Across their shifts and datasets ATC estimated target accuracy 2–4 times more accurately than earlier methods. The same paper proves the limit: without assumptions about the shift, target accuracy cannot be identified at all, because $p(y \mid x)$ may change arbitrarily; and no single method can be right under both covariate shift and label shift.
 
-    **Why they fail under concept drift.** All these methods read the model's *own* confidence. Under concept drift the inputs look familiar, so the model is as confident as ever, and it is confidently wrong. In the lab's concept-drift stream the inputs and the scores are identical to the healthy stream, so any confidence-based estimate would keep reporting about 0.84 while the real accuracy falls to 0.66. Use these estimates as an early signal under covariate shift, and keep real labels (even a small reviewed sample) as the ground truth.
+    **Why they fail under concept drift.** All these methods read the model's *own* confidence. Under concept drift the inputs look familiar, so the model is as confident as ever, and it is confidently wrong. In the lab's concept-drift stream the inputs and the scores are identical to the healthy stream, so any confidence-based estimate would keep reporting about 0.84 while the real accuracy falls to 0.66. Use these estimates as an early signal under covariate shift, but only while the inputs stay in regions the model has seen (NannyML's stated assumption), and keep real labels (even a small reviewed sample) as the ground truth.
   ru: |
     Можно ли оценить accuracy только по предсказаниям? Иногда, при допущениях.
 
@@ -405,7 +405,7 @@ estimate.body:
 
     **Средняя уверенность выше порога (ATC, average thresholded confidence)**, Garg et al. (ICLR 2022). На размеченной валидации исходного распределения найдите порог уверенности *t*, при котором доля примеров с уверенностью выше *t* равна accuracy на валидации. На новых неразмеченных данных оцените accuracy как долю примеров выше *t*. Оценкой может быть максимальная вероятность softmax или отрицательная энтропия. На их сдвигах и датасетах ATC оценивал accuracy в 2–4 раза точнее прежних методов. Та же статья доказывает предел: без допущений о сдвиге accuracy на новом распределении вообще нельзя определить, потому что $p(y \mid x)$ может измениться как угодно; и ни один метод не может быть прав одновременно при covariate shift и при label shift.
 
-    **Почему они ломаются при concept drift.** Все эти методы читают *собственную* уверенность модели. При concept drift входы выглядят знакомо, поэтому модель уверена, как всегда, — и уверенно ошибается. В потоке с concept drift из лаборатории входы и оценки те же, что в здоровом потоке, поэтому любая оценка по уверенности продолжала бы показывать около 0,84, а настоящая accuracy падает до 0,66. Используйте такие оценки как ранний сигнал при covariate shift, а истиной считайте настоящие метки (хотя бы небольшую проверенную вручную выборку).
+    **Почему они ломаются при concept drift.** Все эти методы читают *собственную* уверенность модели. При concept drift входы выглядят знакомо, поэтому модель уверена, как всегда, — и уверенно ошибается. В потоке с concept drift из лаборатории входы и оценки те же, что в здоровом потоке, поэтому любая оценка по уверенности продолжала бы показывать около 0,84, а настоящая accuracy падает до 0,66. Используйте такие оценки как ранний сигнал при covariate shift, но только пока входы остаются в областях, которые модель видела (это допущение из документации NannyML), а истиной считайте настоящие метки (хотя бы небольшую проверенную вручную выборку).
 
 # ---------- alerting ----------
 h.alerts: { en: "Alerts that people trust", ru: "Алерты, которым верят" }
@@ -513,7 +513,7 @@ ab.body:
 
     - Users usually must see one version consistently. If a user flips between two rankers on every request, you measure a mix, and users notice.
     - Request-level randomisation gives more units and more power, but only for changes a user cannot notice across requests (for example, back-end latency).
-    - **The analysis unit must match the randomisation unit, or the variance must account for the difference.** Suppose you randomise by user but measure click-through rate as clicks / page views. Page views of one user are correlated, so the usual formula that treats page views as independent gives too small a variance and too many "significant" results. Crook et al. (KDD 2009, "Seven Pitfalls…") list this as pitfall 3: "using standard statistical formulas for computations of variance and power". The fix is the **delta method** (Deng, Knoblich and Lu, 2018, "Applying the Delta Method in Metric Analytics"): write the metric as a ratio of two per-user averages, $\bar Y = \bar S / \bar N$ (mean clicks per user over mean page views per user), and use
+    - **The analysis unit must match the randomisation unit, or the variance must account for the difference.** Suppose you randomise by user but measure click-through rate as clicks / page views. Page views of one user are correlated, so the usual formula that treats page views as independent gives too small a variance and too many "significant" results. Crook et al. (KDD 2009, "Seven Pitfalls…") list this as pitfall 3: "using standard statistical formulas for computations of variance and power", with click-through rate as their example. They estimated the variance with the bootstrap. A cheaper analytic fix is the **delta method** (Deng, Knoblich and Lu, 2018, "Applying the Delta Method in Metric Analytics"): write the metric as a ratio of two per-user averages, $\bar Y = \bar S / \bar N$ (mean clicks per user over mean page views per user), and use
 
       $$
       \operatorname{Var}(\bar Y) \approx \frac{1}{K\,\mu_N^2}\left(\sigma_S^2 - 2\,\frac{\mu_S}{\mu_N}\,\sigma_{SN} + \frac{\mu_S^2}{\mu_N^2}\,\sigma_N^2\right)
@@ -535,7 +535,7 @@ ab.body:
 
     - Обычно пользователь должен стабильно видеть одну версию. Если на каждом запросе он перескакивает между двумя ранкерами, вы измеряете смесь, и пользователи это замечают.
     - Рандомизация по запросам даёт больше единиц и больше мощности, но только для изменений, которые пользователь не заметит между запросами (например, задержка бэкенда).
-    - **Единица анализа должна совпадать с единицей рандомизации, иначе дисперсия должна учитывать разницу.** Допустим, вы рандомизируете по пользователям, а меряете CTR как клики / просмотры страниц. Просмотры одного пользователя коррелированы, поэтому обычная формула, которая считает просмотры независимыми, даёт слишком маленькую дисперсию и слишком много «значимых» результатов. Crook et al. (KDD 2009, «Seven Pitfalls…») называют это ловушкой 3: «использовать стандартные статистические формулы для дисперсии и мощности». Исправление — **дельта-метод (delta method)** (Deng, Knoblich и Lu, 2018, «Applying the Delta Method in Metric Analytics»): запишите метрику как отношение двух средних по пользователям, $\bar Y = \bar S / \bar N$ (среднее число кликов на пользователя, делённое на среднее число просмотров), и используйте
+    - **Единица анализа должна совпадать с единицей рандомизации, иначе дисперсия должна учитывать разницу.** Допустим, вы рандомизируете по пользователям, а меряете CTR как клики / просмотры страниц. Просмотры одного пользователя коррелированы, поэтому обычная формула, которая считает просмотры независимыми, даёт слишком маленькую дисперсию и слишком много «значимых» результатов. Crook et al. (KDD 2009, «Seven Pitfalls…») называют это ловушкой 3: «использовать стандартные статистические формулы для дисперсии и мощности», и их пример — как раз CTR. Дисперсию они оценивали бутстрепом. Более дешёвое аналитическое исправление — **дельта-метод (delta method)** (Deng, Knoblich и Lu, 2018, «Applying the Delta Method in Metric Analytics»): запишите метрику как отношение двух средних по пользователям, $\bar Y = \bar S / \bar N$ (среднее число кликов на пользователя, делённое на среднее число просмотров), и используйте
 
       $$
       \operatorname{Var}(\bar Y) \approx \frac{1}{K\,\mu_N^2}\left(\sigma_S^2 - 2\,\frac{\mu_S}{\mu_N}\,\sigma_{SN} + \frac{\mu_S^2}{\mu_N^2}\,\sigma_N^2\right)
@@ -622,7 +622,7 @@ size.body:
     - Редким конверсиям нужно больше пользователей: относительный шум $\sqrt{p(1-p)}/p$ растёт, когда $p$ падает.
     - **Неравное разбиение стоит времени.** Kohavi et al. (2009) дают множитель длительности относительно 50/50: $1/(4p(1-p))$, когда тестовая группа получает долю $p$. Разбиение 99/1 идёт примерно в 25 раз дольше.
 
-    **Как это связано с canary.** [Раздел про canary](../model-serving/#deploy) на странице сервинга спрашивает «стала ли доля ошибок хуже?» *односторонним* тестом против базового уровня, известного почти точно (у него 99% трафика). Для 1% → 1,2% ошибок ей нужно около 16 300 запросов в canary. То же изменение в A/B-тесте с равными группами и двусторонним тестом требует около 42 700 пользователей *на группу*. A/B-тест больше, потому что он двусторонний (1,96 вместо 1,645) и потому что шумят обе группы. Canary — проверка безопасности во время раскатки; A/B-тест — измерение пользы с фиксированным горизонтом.
+    **Как это связано с canary.** [Раздел про canary](../model-serving/#deploy) на странице сервинга спрашивает «стала ли доля ошибок хуже?» *односторонним* тестом против базового уровня, известного почти точно (у него 99% трафика). Для 1% → 1,2% ошибок canary нужно около 16 300 запросов. То же изменение в A/B-тесте с равными группами и двусторонним тестом требует около 42 700 пользователей *на группу*. A/B-тест больше, потому что он двусторонний (1,96 вместо 1,645) и потому что шумят обе группы. Canary — проверка безопасности во время раскатки; A/B-тест — измерение пользы с фиксированным горизонтом.
 size.after:
   en: |
     The A/A simulation uses the normal approximation: each day adds the same amount of data to both arms, and the running z-score is a scaled random walk. Under that approximation the false-positive rate of peeking depends only on the number of looks, not on the traffic. That is why the daily-users slider changes the test length (and so the number of looks), but not the shape of the curve.
@@ -638,7 +638,7 @@ pitfalls.body:
     \chi^2 = \sum \frac{(O - E)^2}{E} = \frac{500^2}{50{,}000} + \frac{500^2}{50{,}000} = 10, \qquad p = \operatorname{erfc}\!\big(\sqrt{\chi^2/2}\big) = \operatorname{erfc}(\sqrt{5}) \approx 0.0016
     $$
 
-    In words: a 1% imbalance on 100,000 users happens by chance about once in 640 tests. The check runs on every experiment, so use a strict threshold (for example 0.001) to avoid stopping good tests; a value like 0.0016 is a reason to investigate before trusting the result. Fabijan et al. (KDD 2019, "Diagnosing Sample Ratio Mismatch in Online Controlled Experiments") give the scale: a 50.2/49.8 split (821,588 vs 815,482 users) has a chance probability below 1 in 500,000; about 6% of experiments at Microsoft had an SRM; and an SRM "in most cases completely invalidates experiment results". Their taxonomy, by where the users were lost:
+    In words: a 1% imbalance on 100,000 users happens by chance about once in 640 tests. The check runs on every experiment, so use a strict threshold to avoid stopping good tests (Microsoft's experimentation platform uses p < 0.0005, Spotify's Confidence about 0.001); a value like 0.0016 is a reason to investigate before trusting the result. Fabijan et al. (KDD 2019, "Diagnosing Sample Ratio Mismatch in Online Controlled Experiments") give the scale: a 50.2/49.8 split (821,588 vs 815,482 users) has a chance probability below 1 in 500,000; about 6% of experiments at Microsoft had an SRM; and an SRM "in most cases completely invalidates experiment results". Their taxonomy, by where the users were lost:
 
     - **assignment:** a bug in the assignment service, or hash seeds correlated with another experiment;
     - **execution:** the treatment crashes or loads more slowly, so some users never log an exposure;
@@ -662,7 +662,7 @@ pitfalls.body:
     \chi^2 = \sum \frac{(O - E)^2}{E} = \frac{500^2}{50{,}000} + \frac{500^2}{50{,}000} = 10, \qquad p = \operatorname{erfc}\!\big(\sqrt{\chi^2/2}\big) = \operatorname{erfc}(\sqrt{5}) \approx 0.0016
     $$
 
-    Словами: перекос на 1% на 100 000 пользователей случайно бывает примерно раз на 640 тестов. Проверка идёт на каждом эксперименте, поэтому берите строгий порог (например, 0,001), чтобы не останавливать хорошие тесты; значение вроде 0,0016 — повод разобраться, прежде чем верить результату. Fabijan et al. (KDD 2019, «Diagnosing Sample Ratio Mismatch in Online Controlled Experiments») дают масштаб: у разбиения 50,2/49,8 (821 588 против 815 482 пользователей) вероятность случайности меньше 1 на 500 000; примерно в 6% экспериментов в Microsoft был SRM; и SRM «в большинстве случаев полностью обесценивает результаты эксперимента». Их классификация — по тому, где потерялись пользователи:
+    Словами: перекос на 1% на 100 000 пользователей случайно бывает примерно раз на 640 тестов. Проверка идёт на каждом эксперименте, поэтому берите строгий порог, чтобы не останавливать хорошие тесты (платформа экспериментов Microsoft использует p < 0,0005, Confidence от Spotify — около 0,001); значение вроде 0,0016 — повод разобраться, прежде чем верить результату. Fabijan et al. (KDD 2019, «Diagnosing Sample Ratio Mismatch in Online Controlled Experiments») дают масштаб: у разбиения 50,2/49,8 (821 588 против 815 482 пользователей) вероятность случайности меньше 1 на 500 000; примерно в 6% экспериментов в Microsoft был SRM; и SRM «в большинстве случаев полностью обесценивает результаты эксперимента». Их классификация — по тому, где потерялись пользователи:
 
     - **назначение (assignment):** баг в сервисе назначения групп или хэш-сиды, коррелированные с другим экспериментом;
     - **исполнение (execution):** тестовая версия падает или грузится медленнее, и часть пользователей так и не логирует показ;
@@ -698,7 +698,7 @@ cuped.body:
     **Worked numbers.**
 
     - One user: $\theta = 0.8$, the pre-period mean is $\bar X = 4$ sessions, this user had $X = 10$ and $Y = 12$. Adjusted value: $12 - 0.8 \times (10 - 4) = 7.2$. A heavy user no longer dominates the noise.
-    - Power: with $\rho = 0.7$, the variance keeps $1 - 0.49 = 0.51$ of its size. The example above needed 122,100 users per arm; CUPED needs about $0.51 \times 122{,}100 \approx 62{,}300$. Or, keeping the 7 days, the MDE shrinks by $\sqrt{0.51} \approx 0.71$: from 0.25 to about 0.18 percentage points.
+    - Power: with $\rho = 0.7$, the variance keeps $1 - 0.49 = 0.51$ of its size. The example above needed 122,100 users per arm; CUPED needs about $0.51 \times 122{,}100 \approx 62{,}300$. Or, keeping the 7 days, the MDE becomes $\sqrt{0.51} \approx 0.71$ times as large: from 0.25 to about 0.18 percentage points.
     - On Bing the paper reports a variance reduction of about 50%, "the same statistical power with only half of the users, or half the duration".
 
     **Practical rules from the paper:**
@@ -725,7 +725,7 @@ cuped.body:
     **Разберём числа.**
 
     - Один пользователь: $\theta = 0.8$, среднее предпериода $\bar X = 4$ сессии, у этого пользователя $X = 10$ и $Y = 12$. Скорректированное значение: $12 - 0.8 \times (10 - 4) = 7.2$. Активный пользователь больше не доминирует в шуме.
-    - Мощность: при $\rho = 0.7$ от дисперсии остаётся $1 - 0.49 = 0.51$. В примере выше нужно было 122 100 пользователей на группу; с CUPED — около $0.51 \times 122{,}100 \approx 62{,}300$. Или, если оставить 7 дней, MDE уменьшается в $\sqrt{0.51} \approx 0.71$ раза: с 0,25 примерно до 0,18 процентного пункта.
+    - Мощность: при $\rho = 0.7$ от дисперсии остаётся $1 - 0.49 = 0.51$. В примере выше нужно было 122 100 пользователей на группу; с CUPED — около $0.51 \times 122{,}100 \approx 62{,}300$. Или, если оставить 7 дней, MDE умножается на $\sqrt{0.51} \approx 0.71$: с 0,25 примерно до 0,18 процентного пункта.
     - На Bing статья сообщает о снижении дисперсии примерно на 50%: «та же статистическая мощность при вдвое меньшем числе пользователей или вдвое меньшей длительности».
 
     **Практические правила из статьи:**
@@ -750,7 +750,7 @@ abdeep.body:
 
     - A ride-hailing pricing change in treatment draws drivers away from control riders, so the measured difference overstates the real effect of a full launch.
     - A new sharing feature in a social network reaches control users through their treated friends.
-    - **Cluster randomisation:** assign whole groups (cities, or clusters of a social graph) together. Ugander et al. (2013, "Graph cluster randomization") show that clustering the graph well keeps the variance of the network-effect estimate under control.
+    - **Cluster randomisation:** assign whole groups (cities, or clusters of a social graph) together. Ugander et al. (2013, "Graph cluster randomization") show that without clustering the variance of the network-effect estimate can grow exponentially with the users' number of friends, and that for graphs whose neighbourhoods grow slowly enough, a good clustering keeps it linear in that number.
     - **Switchback designs:** switch a whole market between treatment and control over time windows. Bojinov, Simchi-Levi and Zhao ("Design and Analysis of Switchback Experiments") derive how to choose the switching schedule when the effect carries over into later windows.
     - Both designs have far fewer independent units than a user split, so they need longer tests.
 
@@ -774,7 +774,7 @@ abdeep.body:
 
     - Изменение цен в такси в тестовой группе уводит водителей от пассажиров контрольной, поэтому измеренная разница завышает настоящий эффект полного запуска.
     - Новая функция «поделиться» в соцсети доходит до контрольных пользователей через их друзей из тестовой группы.
-    - **Кластерная рандомизация:** назначайте целые группы вместе (города или кластеры социального графа). Ugander et al. (2013, «Graph cluster randomization») показывают, что хорошая кластеризация графа держит дисперсию оценки сетевого эффекта под контролем.
+    - **Кластерная рандомизация:** назначайте целые группы вместе (города или кластеры социального графа). Ugander et al. (2013, «Graph cluster randomization») показывают, что без кластеризации дисперсия оценки сетевого эффекта может расти экспоненциально с числом друзей пользователя, а для графов, где окрестности растут достаточно медленно, хорошая кластеризация держит её линейной по этому числу.
     - **Switchback-дизайны:** переключайте весь рынок между тестом и контролем по временным окнам. Bojinov, Simchi-Levi и Zhao («Design and Analysis of Switchback Experiments») выводят, как выбрать расписание переключений, когда эффект переносится на следующие окна.
     - В обоих дизайнах независимых единиц гораздо меньше, чем при разбиении по пользователям, поэтому тесты нужны длиннее.
 
@@ -853,7 +853,7 @@ code.body:
 
     Three things to notice:
 
-    - On day 21 the window (days 15–21) has drifted by only 0.06σ on average. KS already alerts at p < 0.01 with 7,000 vs 28,000 rows, while PSI is 0.004, far below 0.1. On day 28 PSI is still 0.037. Which one is "right" depends on whether a 0.1σ shift matters for your model.
+    - On day 21 the window (days 15–21) has drifted by only 0.06σ on average. KS already alerts at p < 0.01 with 7,000 vs 28,000 rows, while PSI is 0.004, far below 0.1. On day 28 the window is 0.2σ off and PSI is still 0.037. Which one is "right" depends on whether a shift of 0.1–0.2σ matters for your model.
     - `np.unique` merges duplicate quantile edges, so a feature with many ties gets fewer bins instead of empty ones.
     - The CUPED variance ratio equals $1 - \rho^2$ to the last digit: in-sample this is an identity for the least-squares θ.
   ru: |
@@ -918,7 +918,7 @@ code.body:
 
     На что обратить внимание:
 
-    - На 21-й день окно (дни 15–21) в среднем сдвинуто всего на 0,06σ. KS уже срабатывает при p < 0,01 на 7000 против 28 000 строк, а PSI равен 0,004, гораздо ниже 0,1. На 28-й день PSI всё ещё 0,037. Кто из них «прав», зависит от того, важен ли для вашей модели сдвиг на 0,1σ.
+    - На 21-й день окно (дни 15–21) в среднем сдвинуто всего на 0,06σ. KS уже срабатывает при p < 0,01 на 7000 против 28 000 строк, а PSI равен 0,004, гораздо ниже 0,1. На 28-й день окно сдвинуто на 0,2σ, а PSI всё ещё 0,037. Кто из них «прав», зависит от того, важен ли для вашей модели сдвиг на 0,1–0,2σ.
     - `np.unique` объединяет повторяющиеся квантильные границы, поэтому признак с множеством одинаковых значений получает меньше бинов, а не пустые бины.
     - Отношение дисперсий у CUPED совпадает с $1 - \rho^2$ до последней цифры: на самой выборке для θ из метода наименьших квадратов это тождество.
 
@@ -989,7 +989,7 @@ incident.body:
   en: |
     **The scenario.** A new ranking model went to 100% of traffic on Tuesday. On Wednesday the dashboard shows conversion down 3% (relative) against Tuesday. The product manager asks: "Is it the model? Roll it back?"
 
-    **1. Is the drop real?** Assume (labelled assumptions) 200,000 sessions a day at 5% conversion. The binomial standard error of one day's rate is $\sqrt{0.05 \times 0.95 / 200{,}000} \approx 0.049$ percentage points; a 3% relative drop is 0.15 points, about 3 standard errors. That looks large, but day-to-day variation (weekday, campaigns, weather) is usually much larger than binomial noise. Compare with the same weekday in past weeks and with the normal day-to-day range. Check the calendar: a holiday, a marketing campaign ending, a competitor's sale. Check the metric itself: did tracking or the conversion definition change?
+    **1. Is the drop real?** Assume (labelled assumptions) 200,000 sessions a day at 5% conversion. The binomial standard error of one day's rate is $\sqrt{0.05 \times 0.95 / 200{,}000} \approx 0.049$ percentage points. Wednesday is compared with Tuesday, so the standard error of the difference of two days is $\sqrt{2} \times 0.049 \approx 0.069$ points; a 3% relative drop is 0.15 points, about 2.2 standard errors. That looks significant, but day-to-day variation (weekday, campaigns, weather) is usually much larger than binomial noise. Compare with the same weekday in past weeks and with the normal day-to-day range. Check the calendar: a holiday, a marketing campaign ending, a competitor's sale. Check the metric itself: did tracking or the conversion definition change?
 
     **2. Where is it?** Split by platform, app version, country, new vs returning users, traffic source, and hour. A drop only on one app version points to a client release. A drop that starts at the exact deploy hour points to the deploy.
 
@@ -1005,7 +1005,7 @@ incident.body:
   ru: |
     **Сценарий.** Во вторник новая модель ранжирования выкатилась на 100% трафика. В среду дашборд показывает конверсию на 3% (относительных) ниже, чем во вторник. Продакт спрашивает: «Это модель? Откатываем?»
 
-    **1. Падение настоящее?** Допустим (это допущения) 200 000 сессий в день при конверсии 5%. Биномиальная стандартная ошибка доли за один день $\sqrt{0.05 \times 0.95 / 200{,}000} \approx 0.049$ процентного пункта; падение на 3% относительных — это 0,15 пункта, около 3 стандартных ошибок. Выглядит много, но колебания от дня к дню (день недели, кампании, погода) обычно гораздо больше биномиального шума. Сравните с тем же днём недели в прошлые недели и с обычным разбросом день ко дню. Проверьте календарь: праздник, закончившаяся рекламная кампания, распродажа у конкурента. Проверьте саму метрику: не поменялись ли трекинг или определение конверсии?
+    **1. Падение настоящее?** Допустим (это допущения) 200 000 сессий в день при конверсии 5%. Биномиальная стандартная ошибка доли за один день $\sqrt{0.05 \times 0.95 / 200{,}000} \approx 0.049$ процентного пункта. Среду сравнивают со вторником, поэтому стандартная ошибка разности двух дней $\sqrt{2} \times 0.049 \approx 0.069$ пункта; падение на 3% относительных — это 0,15 пункта, около 2,2 стандартной ошибки. Выглядит значимо, но колебания от дня к дню (день недели, кампании, погода) обычно гораздо больше биномиального шума. Сравните с тем же днём недели в прошлые недели и с обычным разбросом день ко дню. Проверьте календарь: праздник, закончившаяся рекламная кампания, распродажа у конкурента. Проверьте саму метрику: не поменялись ли трекинг или определение конверсии?
 
     **2. Где именно?** Разрежьте по платформе, версии приложения, стране, новым и вернувшимся пользователям, источнику трафика и часу. Падение только на одной версии приложения указывает на релиз клиента. Падение, которое начинается ровно в час деплоя, указывает на деплой.
 
