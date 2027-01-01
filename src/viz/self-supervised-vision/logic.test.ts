@@ -63,7 +63,7 @@ describe("VICReg terms and gradients", () => {
     expect(r.inv).toBe(0);
   });
   it("hand example: two points, one dimension", () => {
-    // z = (0, 2), z' = (0, 2): Var (n − 1) = 2, S = √(2 + 1e-4) > 1 → no variance penalty; d = 1 → no covariance.
+    // z = (0, 2), z' = (0, 1): Var(z) (n − 1) = 2, S = √(2 + 1e-4) > 1 → no penalty for z; Var(z') = 0.5 → penalty; d = 1 → no covariance.
     const r = vicreg(mat(2, 1, [0, 2]), mat(2, 1, [0, 1]), 25, 25, 1);
     close(r.inv, (0 + 1) / 2, 1e-12); // n = 2, d = 1
     close(r.variance, Math.max(0, 1 - Math.sqrt(0.5 + 1e-4)), 1e-12); // second view: Var = 0.5

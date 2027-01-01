@@ -39,6 +39,7 @@ export default function DinoHeadLab({ t }: { t: Record<string, string> }) {
     step: fr.step, perH: f2(now.perH), batchH: f2(now.batchH), max: nf.pct(now.maxMean), lnK: f2(lnK), K: DH.K,
     tauT: nf.fixed(run.tauT, 2), tauS: nf.fixed(cfg.tauS, 2), m: String(cfg.m).replace(".", t["dec"] ?? "."), ratio: nf.fixed(cfg.tauS / run.tauT, 2),
     thr: nf.fixed(DH.rho * cfg.tauS, 3), rho: nf.fixed(DH.rho, 1),
+    tauS0: nf.fixed(DH.tauS, 1), thr0: nf.fixed(DH.rho * DH.tauS, 2),
   };
 
   // ---------- geometry ----------
