@@ -96,6 +96,8 @@ export const VIZ = [
   "ArchPlanner",
   "CollapseLab",
   "DinoHeadLab",
+  "DriftMonitorLab",
+  "AbTestLab",
 ] as const;
 
 export type Block =

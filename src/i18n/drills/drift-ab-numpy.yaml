@@ -1,0 +1,143 @@
+# Text of the drift-ab-numpy drill. Code and tests: src/content/drills/drift-ab-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Drift and A/B statistics in numpy: PSI, the KS statistic, sample ratio mismatch, sample size and CUPED", ru: "Статистика дрейфа и A/B-тестов на numpy: PSI, статистика KS, несовпадение долей групп, размер выборки и CUPED" }
+body:
+  en: |
+    A monitoring dashboard and an experiment report rest on a handful of small formulas. Here you write five of them, with the exact conventions that make two implementations agree. Background is on the [monitoring, drift and A/B tests page](../../c/core/monitoring-drift/).
+
+    Use **numpy and the Python standard library only** (`math`, `statistics`). Inputs may be Python lists or numpy arrays. **Do not modify them.**
+
+    1. `psi(ref, cur, n_bins=10, eps=1e-4)` → float.
+
+       The population stability index compares the share of values in each bin:
+
+       $$
+       \text{PSI} = \sum_i (c_i - r_i)\,\ln\frac{c_i}{r_i}
+       $$
+
+       where $r_i$ and $c_i$ are the shares of `ref` and `cur` in bin $i$. Every term is $\ge 0$. Use these conventions, so that your numbers match the tests:
+
+       - **Bins from reference quantiles.** The inner edges are `np.quantile(ref, np.linspace(0, 1, n_bins + 1))[1:-1]` (numpy's default linear method). Merge repeated edges with `np.unique`: a feature with many equal values then gets fewer bins instead of empty ones.
+       - **Open outer bins:** $(-\infty, e_1), [e_1, e_2), \dots, [e_{\text{last}}, +\infty)$. A value equal to an edge goes to the bin on its right; `np.searchsorted(edges, values, side="right")` gives exactly these bin numbers.
+       - **Floor empty shares at `eps`** (`np.maximum(share, eps)`) and do **not** renormalise. Otherwise $\ln(0)$ is infinite.
+       - ValueError if `ref` or `cur` is empty.
+
+       Example with 2 bins: `ref` = 1..10 has the edge 5.5. `cur` = 1..20 puts 5 of 20 values below it: shares $0.25, 0.75$ against $0.5, 0.5$. PSI $= (0.25-0.5)\ln 0.5 + (0.75-0.5)\ln 1.5 \approx 0.2747$. Swap the two and PSI is about 4.60: all of 1..10 is below the edge 10.5 of 1..20, so the upper bin is empty and the ε floor decides the value. PSI is not symmetric.
+
+    2. `ks_statistic(a, b)` → float: the two-sample Kolmogorov–Smirnov statistic
+
+       $$
+       D = \max_x \big|F_a(x) - F_b(x)\big|
+       $$
+
+       where $F_a(x)$ is the share of values in `a` that are $\le x$. The maximum is reached at one of the observed values, so it is enough to check those. With ties, compare the CDFs *after* all equal values: for `[1, 1, 2]` and `[1, 2, 2]`, at $x = 1$ the CDFs are $2/3$ and $1/3$, so $D = 1/3$. Hint: sort both, and `np.searchsorted(sorted_a, points, side="right") / len(a)` is $F_a$ at many points at once. ValueError for an empty input.
+
+    3. `srm_pvalue(n_a, n_b, expected_ratio=0.5)` → float.
+
+       A sample ratio mismatch check. `expected_ratio` is the planned share of A. With $N = n_a + n_b$, the expected counts are $E_a = N \cdot \text{ratio}$ and $E_b = N (1 - \text{ratio})$. Then
+
+       $$
+       \chi^2 = \frac{(n_a - E_a)^2}{E_a} + \frac{(n_b - E_b)^2}{E_b}, \qquad p = \operatorname{erfc}\!\left(\sqrt{\chi^2 / 2}\right)
+       $$
+
+       The second formula is the chi-square tail for one degree of freedom (a squared standard normal), so no scipy is needed: use `math.erfc`. Example: 50,500 vs 49,500 planned 50/50 gives $\chi^2 = 10$ and $p \approx 0.0016$. ValueError for negative counts, a zero total, or a ratio outside $(0, 1)$.
+
+    4. `sample_size_proportions(p, mde_abs, alpha=0.05, power=0.8)` → int, users per arm.
+
+       Two-sided test of two proportions, equal arms, normal approximation, each arm with its own variance:
+
+       $$
+       n = \left\lceil \frac{(z_{1-\alpha/2} + z_{\text{power}})^2\,\big[p(1-p) + p_2(1-p_2)\big]}{\delta^2} \right\rceil, \qquad p_2 = p + \delta
+       $$
+
+       Get the z-values from `statistics.NormalDist().inv_cdf`. Example: $p = 0.05$, $\delta = 0.0025$ (a 5% relative lift) gives 122,121. `mde_abs` may be negative (a drop). ValueError if $\delta = 0$ or $p$ or $p_2$ is outside $(0, 1)$.
+
+    5. `cuped(y, x)` → `(y_adj, theta)`.
+
+       $y$ is the metric during the test, $x$ the same metric before it. With the sample covariance and variance (both `ddof=1`):
+
+       $$
+       \theta = \frac{\operatorname{cov}(y, x)}{\operatorname{var}(x)}, \qquad y_{\text{adj}} = y - \theta\,(x - \bar x)
+       $$
+
+       The mean of `y_adj` equals the mean of `y`, and its variance is exactly $(1 - \rho^2)$ times the variance of `y`, where $\rho$ is the correlation of `y` and `x`. In a real test, estimate θ once on both arms pooled and use the same θ for both. ValueError for different lengths, fewer than 2 values or a constant `x`.
+
+    The hidden tests check hand-computed values, the edge cases above, and agreement with independent reference implementations on random data.
+  ru: |
+    Дашборд мониторинга и отчёт об эксперименте держатся на нескольких небольших формулах. Здесь вы напишете пять из них — с точными соглашениями, при которых две реализации дают одинаковые числа. Подробнее — на [странице о мониторинге, дрейфе и A/B-тестах](../../c/core/monitoring-drift/).
+
+    Используйте **только numpy и стандартную библиотеку Python** (`math`, `statistics`). Входы могут быть списками Python или массивами numpy. **Не изменяйте их.**
+
+    1. `psi(ref, cur, n_bins=10, eps=1e-4)` → float.
+
+       Индекс стабильности популяции сравнивает долю значений в каждом бине:
+
+       $$
+       \text{PSI} = \sum_i (c_i - r_i)\,\ln\frac{c_i}{r_i}
+       $$
+
+       где $r_i$ и $c_i$ — доли `ref` и `cur` в бине $i$. Каждое слагаемое $\ge 0$. Используйте такие соглашения, чтобы числа совпали с тестами:
+
+       - **Бины по квантилям референса.** Внутренние границы — `np.quantile(ref, np.linspace(0, 1, n_bins + 1))[1:-1]` (линейный метод numpy по умолчанию). Повторяющиеся границы объедините через `np.unique`: тогда у признака с множеством одинаковых значений будет меньше бинов, а не пустые бины.
+       - **Открытые крайние бины:** $(-\infty, e_1), [e_1, e_2), \dots, [e_{\text{last}}, +\infty)$. Значение, равное границе, попадает в бин справа от неё; ровно такие номера бинов даёт `np.searchsorted(edges, values, side="right")`.
+       - **Ограничьте пустые доли снизу значением `eps`** (`np.maximum(share, eps)`) и **не** нормируйте заново. Иначе $\ln(0)$ бесконечен.
+       - ValueError, если `ref` или `cur` пуст.
+
+       Пример с 2 бинами: у `ref` = 1..10 граница 5,5. `cur` = 1..20 кладёт ниже неё 5 значений из 20: доли $0.25, 0.75$ против $0.5, 0.5$. PSI $= (0.25-0.5)\ln 0.5 + (0.75-0.5)\ln 1.5 \approx 0.2747$. Поменяйте их местами — и PSI около 4,60: все значения 1..10 ниже границы 10,5 выборки 1..20, верхний бин пуст, и значение решает нижний порог ε. PSI несимметричен.
+
+    2. `ks_statistic(a, b)` → float: двухвыборочная статистика Колмогорова–Смирнова
+
+       $$
+       D = \max_x \big|F_a(x) - F_b(x)\big|
+       $$
+
+       где $F_a(x)$ — доля значений в `a`, которые $\le x$. Максимум достигается в одном из наблюдённых значений, поэтому достаточно проверить их. При одинаковых значениях сравнивайте функции распределения *после* всех равных значений: для `[1, 1, 2]` и `[1, 2, 2]` в точке $x = 1$ они равны $2/3$ и $1/3$, так что $D = 1/3$. Подсказка: отсортируйте обе выборки, и `np.searchsorted(sorted_a, points, side="right") / len(a)` — это $F_a$ сразу во многих точках. ValueError для пустого входа.
+
+    3. `srm_pvalue(n_a, n_b, expected_ratio=0.5)` → float.
+
+       Проверка несовпадения долей групп (sample ratio mismatch). `expected_ratio` — запланированная доля A. При $N = n_a + n_b$ ожидаемые количества $E_a = N \cdot \text{ratio}$ и $E_b = N (1 - \text{ratio})$. Тогда
+
+       $$
+       \chi^2 = \frac{(n_a - E_a)^2}{E_a} + \frac{(n_b - E_b)^2}{E_b}, \qquad p = \operatorname{erfc}\!\left(\sqrt{\chi^2 / 2}\right)
+       $$
+
+       Вторая формула — хвост хи-квадрат с одной степенью свободы (квадрат стандартной нормальной величины), поэтому scipy не нужен: используйте `math.erfc`. Пример: 50 500 против 49 500 при плане 50/50 дают $\chi^2 = 10$ и $p \approx 0.0016$. ValueError для отрицательных количеств, нулевой суммы или доли вне $(0, 1)$.
+
+    4. `sample_size_proportions(p, mde_abs, alpha=0.05, power=0.8)` → int, пользователей на группу.
+
+       Двусторонний тест двух долей, равные группы, нормальное приближение, у каждой группы своя дисперсия:
+
+       $$
+       n = \left\lceil \frac{(z_{1-\alpha/2} + z_{\text{power}})^2\,\big[p(1-p) + p_2(1-p_2)\big]}{\delta^2} \right\rceil, \qquad p_2 = p + \delta
+       $$
+
+       Значения z берите из `statistics.NormalDist().inv_cdf`. Пример: $p = 0.05$, $\delta = 0.0025$ (относительный рост на 5%) даёт 122 121. `mde_abs` может быть отрицательным (падение). ValueError, если $\delta = 0$ или $p$ либо $p_2$ вне $(0, 1)$.
+
+    5. `cuped(y, x)` → `(y_adj, theta)`.
+
+       $y$ — метрика во время теста, $x$ — та же метрика до него. С выборочными ковариацией и дисперсией (обе с `ddof=1`):
+
+       $$
+       \theta = \frac{\operatorname{cov}(y, x)}{\operatorname{var}(x)}, \qquad y_{\text{adj}} = y - \theta\,(x - \bar x)
+       $$
+
+       Среднее `y_adj` равно среднему `y`, а дисперсия ровно в $(1 - \rho^2)$ раз меньше дисперсии `y`, где $\rho$ — корреляция `y` и `x`. В настоящем тесте оценивайте θ один раз по обеим группам вместе и используйте одно и то же θ для обеих. ValueError для разных длин, меньше чем 2 значений или постоянного `x`.
+
+    Скрытые тесты проверяют значения, посчитанные вручную, описанные выше граничные случаи и совпадение с независимыми эталонными реализациями на случайных данных.
+
+test.test_psi_identical: { en: "psi: identical samples give 0; PSI is never negative", ru: "psi: одинаковые выборки дают 0; PSI никогда не бывает отрицательным" }
+test.test_psi_hand: { en: "psi: 2 bins by hand: psi(1..10, 1..20) ≈ 0.274653; swapped ≈ 4.6043 (not symmetric, eps floor)", ru: "psi: 2 бина вручную: psi(1..10, 1..20) ≈ 0.274653; наоборот ≈ 4.6043 (несимметричен, порог eps)" }
+test.test_psi_four_bins: { en: "psi: reference 0..99 in 4 quantile bins, current shares 10/20/30/40% → 0.228217", ru: "psi: референс 0..99 в 4 квантильных бинах, текущие доли 10/20/30/40% → 0.228217" }
+test.test_psi_open_outer_bins: { en: "psi: outer bins are open-ended: values far above the maximum or below the minimum still count", ru: "psi: крайние бины открыты: значения гораздо выше максимума или ниже минимума тоже учитываются" }
+test.test_psi_ties_and_conventions: { en: "psi: repeated quantile edges are merged (np.unique); a value on an edge goes to the right bin", ru: "psi: повторяющиеся квантильные границы объединяются (np.unique); значение на границе идёт в правый бин" }
+test.test_psi_eps_and_random: { en: "psi: eps floor without renormalising; random inputs match a reference for 2, 5, 10 and 20 bins; ValueError on empty input", ru: "psi: порог eps без перенормировки; случайные входы совпадают с эталоном для 2, 5, 10 и 20 бинов; ValueError на пустом входе" }
+test.test_ks_hand: { en: "ks_statistic: [1, 2, 3, 4] vs [3, 4, 5, 6] → 0.5; identical → 0; disjoint → 1; ties [1, 1, 2] vs [1, 2, 2] → 1/3", ru: "ks_statistic: [1, 2, 3, 4] против [3, 4, 5, 6] → 0.5; одинаковые → 0; непересекающиеся → 1; повторы [1, 1, 2] против [1, 2, 2] → 1/3" }
+test.test_ks_random: { en: "ks_statistic: matches a brute-force reference on random samples with ties; symmetric in a and b", ru: "ks_statistic: совпадает с эталоном полным перебором на случайных выборках с повторами; симметричен по a и b" }
+test.test_srm_hand: { en: "srm_pvalue: 50,500 vs 49,500 → p ≈ 0.0015654; exact 50/50 → 1; 9,000 vs 1,000 planned 90/10 → 1", ru: "srm_pvalue: 50 500 против 49 500 → p ≈ 0.0015654; ровно 50/50 → 1; 9 000 против 1 000 при плане 90/10 → 1" }
+test.test_srm_scale: { en: "srm_pvalue: 821,588 vs 815,482 is below 1 in 500,000; the same 50.5% share matters more at larger n; ValueError cases", ru: "srm_pvalue: 821 588 против 815 482 — меньше 1 на 500 000; та же доля 50,5% значит больше при большем n; случаи ValueError" }
+test.test_sample_size_hand: { en: "sample_size_proportions: 10% → 12%: 3,839 per arm; 5% → 5.25%: 122,121 (163,485 at 90% power); returns an int", ru: "sample_size_proportions: 10% → 12%: 3 839 на группу; 5% → 5,25%: 122 121 (163 485 при мощности 90%); возвращает int" }
+test.test_sample_size_scaling: { en: "sample_size_proportions: half the MDE needs about 4× the users; stricter α needs more; a drop of 0.25 pp → 116,470; ValueError cases", ru: "sample_size_proportions: вдвое меньший MDE требует примерно в 4 раза больше пользователей; более строгое α — больше; падение на 0,25 п.п. → 116 470; случаи ValueError" }
+test.test_cuped_variance: { en: "cuped: var(y_adj) = (1 − ρ²)·var(y) exactly; the mean does not move; θ is the least-squares slope", ru: "cuped: var(y_adj) = (1 − ρ²)·var(y) точно; среднее не сдвигается; θ — наклон метода наименьших квадратов" }
+test.test_cuped_edges: { en: "cuped: y = 2x + 3 → θ = 2 and a constant y_adj; independent x → θ near 0; ValueError for different lengths or constant x", ru: "cuped: y = 2x + 3 → θ = 2 и постоянный y_adj; независимый x → θ около 0; ValueError для разных длин или постоянного x" }
+test.test_no_mutation: { en: "no function changes its inputs; lists and numpy arrays both work", ru: "ни одна функция не меняет входы; работают и списки, и массивы numpy" }
