@@ -250,7 +250,7 @@ export function bodyArchs(hybridK: number): Arch[] {
 export const PUBLISHED: Arch[] = [
   // Llama 3.1 8B: 32 layers, 32 q heads, 8 KV heads, head dim 128.
   { id: "llama", mixers: [gqa(32, 32, 8, 128)], totalParams: 8e9, activeParams: 8e9 },
-  // Mistral 7B: same attention shape, sliding window 4,096 in every layer (rolling buffer cache).
+  // Mistral 7B v0.1: same attention shape, sliding window 4,096 in every layer (rolling buffer cache); v0.3's config has no window.
   { id: "mistral", mixers: [gqa(32, 32, 8, 128, 4096)], totalParams: 7.3e9, activeParams: 7.3e9 },
   // DeepSeek-V3: 61 MLA layers, 128 heads, d_c 512, d_R 64, nope 128, v 128; 671B total, 37B active.
   { id: "dsv3", mixers: [{ kind: "mla", layers: 61, qHeads: 128, dc: 512, dr: 64, dNope: 128, dv: 128 }], totalParams: 671e9, activeParams: 37e9 },

@@ -100,6 +100,13 @@ describe("HBM traffic model (elements)", () => {
     const h64 = tiledHbm(8192, 64, 128, 128, false, "fa2"), n64 = naiveHbm(8192, 64);
     expect((n64.reads + n64.writes) / (h64.reads + h64.writes)).toBeCloseTo(3.97, 2);
   });
+  it("causal at real size: 2,080 of 4,096 tiles, 70.3M elements against 272.6M → 3.9× (the caption and ea-io-complexity)", () => {
+    const h = tiledHbm(8192, 128, 128, 128, true, "fa2"), nv = naiveHbm(8192, 128);
+    expect(h.tiles).toBe(2080);
+    expect(h.reads + h.writes).toBe(8192 * 128 + 2080 * 2 * 128 * 128 + 8192 * 128 + 8192);
+    expect(nv.reads + nv.writes).toBe(4 * 8192 ** 2 + 4 * 8192 * 128);
+    expect((nv.reads + nv.writes) / (h.reads + h.writes)).toBeCloseTo(3.88, 2);
+  });
   it("on-chip elements per tile: Q, K, V, S, Õ, m, ℓ = 40 for 2 × 2 × 4", () => {
     expect(sramElems(2, 2, 4)).toBe(8 + 16 + 4 + 8 + 4);
   });
@@ -150,6 +157,15 @@ describe("planner: cache and state memory", () => {
     expect(p.state).toBe(24 * 1_079_296 * 2);
     expect(p.state / MiB).toBeCloseTo(49.41, 2);
   });
+  it("published state shapes match config.json and vLLM's state-shape formulas", () => {
+    // Nemotron-H-8B: mamba_num_heads 128, mamba_head_dim 64, ssm_state_size 128, n_groups 8, conv_kernel 4
+    expect(pub("nemotron").mixers[1]).toMatchObject({ layers: 24, state: 128 * 64 * 128, conv: 3 * (8192 + 2 * 8 * 128) });
+    // Qwen3-Next: 32 value heads × 128 × 128; conv over 2·16·128 + 32·128 channels, kernel 4
+    expect(pub("qwen3next").mixers[1]).toMatchObject({ layers: 36, state: 32 * 128 * 128, conv: 3 * (2 * 16 * 128 + 32 * 128) });
+    // Jamba v0.1: d_inner = 2 × 4096, d_state 16, d_conv 4; 4 attention layers (period 8) of 32
+    expect(pub("jamba").mixers[1]).toMatchObject({ layers: 28, state: 8192 * 16, conv: 3 * 8192 });
+    expect(pub("jamba").mixers[0]).toMatchObject({ layers: 4, kvHeads: 8, dqk: 128 });
+  });
   it("fp8 halves everything", () => {
     for (const a of [...bodyArchs(4), ...PUBLISHED]) expect(seqBytes(a, 65536, 1)).toBe(seqBytes(a, 65536, 2) / 2);
   });
@@ -184,6 +200,8 @@ describe("planner: FLOPs and bytes", () => {
     expect(attnFlopsPerCacheByte(arch("gqa"), 8192, 2)).toBe(4);
     expect(attnFlopsPerCacheByte(pub("dsv3"), 8192, 2)).toBeCloseTo((2 * 128 * 1088) / 1152, 9);
     expect(attnFlopsPerCacheByte(arch("ssm"), 8192, 2)).toBeNull();
+    // MLA on the 8B body has 32 query heads, not 128: 2·32·1088 / 1152 ≈ 60.4
+    expect(attnFlopsPerCacheByte(arch("mla"), 8192, 2)).toBeCloseTo((2 * 32 * 1088) / 1152, 9);
     expect(decodeMixerFlops(pub("dsv3"), 1)).toBe(61 * 2 * 128 * 1088);
   });
   it("decode bytes per token = own cache + active weights / B", () => {
