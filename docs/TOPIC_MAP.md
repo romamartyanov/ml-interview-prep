@@ -100,7 +100,7 @@ CV is the thinnest track: 3 pages published against 19 topics. CNN architectures
 | Segmentation | Semantic, instance, panoptic; U-Net, Mask R-CNN, SAM; **high-resolution segmentation of very detailed objects (e.g. a tree with its leaves): tiling, boundary refinement, matting — owner's request** | Mid | Published (`segmentation`, 2026-12-31) |
 | Keypoints and pose | Heatmap vs regression, top-down vs bottom-up, OKS metric | Mid | New idea |
 | Contrastive learning and CLIP | InfoNCE, zero-shot classification, SigLIP | Senior | Published (`contrastive-clip`, 2026-12-30) |
-| Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2/DINOv3, when pretrained features are enough | Senior | Taken (Mac, 2026-12-31) |
+| Self-supervised vision | SimCLR, MoCo, MAE, DINO/DINOv2/DINOv3, when pretrained features are enough | Senior | Published (`self-supervised-vision`, 2027-01-01; DINOv3 in depth) |
 | Open-vocabulary and foundation models | Grounding DINO, OWL-ViT, SAM, using VLMs as detectors | Senior | New idea |
 | Depth estimation | Monocular relative vs metric depth, stereo basics, Depth Anything | Senior | Later |
 | Tracking | Tracking by detection, SORT/ByteTrack, re-identification, MOTA/HOTA | Senior | Later |
