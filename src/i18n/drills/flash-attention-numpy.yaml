@@ -1,0 +1,75 @@
+# Text of the flash-attention-numpy drill. Code and tests: src/content/drills/flash-attention-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "FlashAttention in numpy: online softmax, tiled attention, sliding windows, linear attention and cache sizes", ru: "FlashAttention на numpy: online softmax, attention по плиткам, скользящие окна, линейный attention и размеры кэша" }
+body:
+  en: |
+    Write the core of efficient attention with **numpy only**: the online softmax, a tiled attention forward pass that equals ordinary attention, a sliding-window mask, the two forms of linear attention, and the KV-cache size formula. These are the pieces interviewers ask you to derive on a whiteboard.
+
+    Shapes: `Q` is `(n, d)`, `K` is `(m, d)`, `V` is `(m, dv)`. Work in float64. Return **new** arrays and do not change the inputs.
+
+    1. `online_softmax(x_blocks)` → the softmax of the concatenated row, as one 1-D array.
+       - `x_blocks` is a list of 1-D arrays; some may be empty.
+       - In one pass over the blocks keep a running max $m$ and a running sum $\ell = \sum e^{x - m}$. When the max grows, multiply $\ell$ by $e^{m_\text{old} - m_\text{new}}$. Then return $e^{x - m} / \ell$.
+       - It must not overflow for logits around $10^4$. No logits at all raises `ValueError`.
+       - Check: blocks $[1, 3]$ and $[2, 5]$ give $\ell = e^{-4} + e^{-2} + e^{-3} + 1 = 1.2034$ with $m = 5$.
+    2. `flash_attention(Q, K, V, block, causal=False)` → `(O, lse)`.
+       - Scores are $QK^\top / \sqrt{d}$. The $1/\sqrt{d}$ keeps the score variance near 1 when the entries of $q$ and $k$ have unit variance, so the softmax does not saturate as $d$ grows.
+       - FA-2 loop order: for each block of `block` query rows, stream over blocks of `block` key/value rows. Per row keep $m$, $\ell$ and an un-normalised accumulator. Divide by $\ell$ once at the end.
+       - `block` ≥ 1 (else `ValueError`); it does not have to divide $n$ or $m$.
+       - `causal=True`: query $i$ attends to keys $j \le i$. It needs $n = m$ (else `ValueError`). Skip key blocks that lie entirely in the future of the whole query block.
+       - A fully masked row cannot happen here: with causal and square shapes, query $i$ always sees key 0 and itself, and the first visible tile always contains key 0. So $m$ is finite after the first tile of every row.
+       - `lse` is the per-row logsumexp $m + \log \ell$, the one number per row the backward pass would keep.
+       - The result must equal naive softmax attention to $10^{-10}$.
+    3. `sliding_window_mask(n, w)` → an `(n, n)` boolean array, True where query $i$ may attend to key $j$: $j \le i$ **and** $i - j < w$. The window includes the token itself, so $w = 1$ is the diagonal and $w \ge n$ is the plain causal mask. $w < 1$ raises `ValueError`.
+    4. `linear_attention_parallel(Q, K, V, causal=True)` and `linear_attention_recurrent(Q, K, V)`.
+       - Feature map $\phi(x) = \operatorname{elu}(x) + 1$: $x + 1$ for $x > 0$, $e^x$ otherwise. It is always positive, so the normaliser is never zero.
+       - Parallel: $A = \phi(Q)\phi(K)^\top$, lower-triangular if causal; return $(AV) / (A\mathbf{1})$, each row divided by its own sum.
+       - Recurrent (always causal): a $(d, d_v)$ state $S$ and a $(d,)$ normaliser $z$, both zero at the start. For each token: $S \mathrel{+}= \phi(k_t) v_t^\top$, $z \mathrel{+}= \phi(k_t)$, $o_t = \phi(q_t)^\top S / \phi(q_t)^\top z$.
+       - The two must agree to $10^{-10}$ with `causal=True`.
+    5. `kv_bytes_per_token(kind, n_layers, bytes_per_elem, n_kv_heads=None, head_dim=None, d_c=None, d_r=None)` → an int.
+       - `"mha"` or `"gqa"`: $2 \times \text{layers} \times \text{KV heads} \times \text{head dim} \times \text{bytes}$ (for MHA, the KV heads are all the heads).
+       - `"mla"`: $\text{layers} \times (d_c + d_R) \times \text{bytes}$, the latent plus the shared RoPE key.
+       - Any other kind raises `ValueError`.
+       - Check: 8B GQA (32, 8, 128, BF16) = 131,072 (128 KiB); with MHA's 32 KV heads 524,288; DeepSeek-V3 (61 layers, 512 + 64) = 70,272.
+  ru: |
+    Напишите ядро эффективного attention **только на numpy**: online softmax, прямой проход attention по плиткам, который равен обычному attention, маску скользящего окна, две формы линейного attention и формулу размера KV cache. Именно эти куски на собеседовании просят вывести на доске.
+
+    Формы: `Q` — `(n, d)`, `K` — `(m, d)`, `V` — `(m, dv)`. Работайте в float64. Возвращайте **новые** массивы и не меняйте входы.
+
+    1. `online_softmax(x_blocks)` → softmax склеенной строки одним одномерным массивом.
+       - `x_blocks` — список одномерных массивов; некоторые могут быть пустыми.
+       - За один проход по блокам держите бегущий максимум $m$ и бегущую сумму $\ell = \sum e^{x - m}$. Когда максимум растёт, умножайте $\ell$ на $e^{m_\text{old} - m_\text{new}}$. Потом верните $e^{x - m} / \ell$.
+       - Не должно быть переполнения при logits около $10^4$. Если logits нет вообще — `ValueError`.
+       - Проверка: блоки $[1, 3]$ и $[2, 5]$ дают $\ell = e^{-4} + e^{-2} + e^{-3} + 1 = 1{,}2034$ при $m = 5$.
+    2. `flash_attention(Q, K, V, block, causal=False)` → `(O, lse)`.
+       - Scores — это $QK^\top / \sqrt{d}$. Множитель $1/\sqrt{d}$ держит дисперсию scores около 1, когда элементы $q$ и $k$ имеют единичную дисперсию, и softmax не насыщается с ростом $d$.
+       - Порядок циклов FA-2: для каждого блока из `block` строк queries пройдите по блокам из `block` строк keys/values. Для каждой строки держите $m$, $\ell$ и ненормированный аккумулятор. На $\ell$ делите один раз в конце.
+       - `block` ≥ 1 (иначе `ValueError`); он не обязан делить $n$ или $m$.
+       - `causal=True`: query $i$ смотрит на keys $j \le i$. Нужно $n = m$ (иначе `ValueError`). Пропускайте блоки keys, которые целиком в будущем для всего блока queries.
+       - Полностью замаскированной строки здесь быть не может: при causal и квадратной форме query $i$ всегда видит key 0 и себя, а первая видимая плитка всегда содержит key 0. Значит, после первой плитки каждой строки $m$ конечен.
+       - `lse` — logsumexp строки $m + \log \ell$, то самое одно число на строку, которое сохранил бы обратный проход.
+       - Результат должен совпадать с наивным softmax attention до $10^{-10}$.
+    3. `sliding_window_mask(n, w)` → булев массив `(n, n)`, True там, где query $i$ может смотреть на key $j$: $j \le i$ **и** $i - j < w$. Окно включает сам токен, так что $w = 1$ — это диагональ, а $w \ge n$ — обычная causal маска. При $w < 1$ — `ValueError`.
+    4. `linear_attention_parallel(Q, K, V, causal=True)` и `linear_attention_recurrent(Q, K, V)`.
+       - Признаковое отображение $\phi(x) = \operatorname{elu}(x) + 1$: $x + 1$ при $x > 0$, иначе $e^x$. Оно всегда положительно, поэтому нормировщик никогда не равен нулю.
+       - Параллельная форма: $A = \phi(Q)\phi(K)^\top$, нижнетреугольная при causal; верните $(AV) / (A\mathbf{1})$ — каждая строка делится на свою сумму.
+       - Рекуррентная форма (всегда causal): состояние $S$ размера $(d, d_v)$ и нормировщик $z$ размера $(d,)$, оба в начале нули. Для каждого токена: $S \mathrel{+}= \phi(k_t) v_t^\top$, $z \mathrel{+}= \phi(k_t)$, $o_t = \phi(q_t)^\top S / \phi(q_t)^\top z$.
+       - При `causal=True` обе должны совпадать до $10^{-10}$.
+    5. `kv_bytes_per_token(kind, n_layers, bytes_per_elem, n_kv_heads=None, head_dim=None, d_c=None, d_r=None)` → целое.
+       - `"mha"` или `"gqa"`: $2 \times \text{layers} \times \text{KV heads} \times \text{head dim} \times \text{bytes}$ (для MHA головы KV — это все головы).
+       - `"mla"`: $\text{layers} \times (d_c + d_R) \times \text{bytes}$ — latent плюс общий RoPE-key.
+       - Любой другой kind — `ValueError`.
+       - Проверка: 8B с GQA (32, 8, 128, BF16) = 131 072 (128 KiB); с 32 головами KV как в MHA — 524 288; DeepSeek-V3 (61 слой, 512 + 64) = 70 272.
+
+test.test_online_softmax_by_hand: { en: "online_softmax by hand: blocks [1, 3] and [2, 5] → softmax of [1, 3, 2, 5] (sum of exp(x − 5) = 1.2034)", ru: "online_softmax вручную: блоки [1, 3] и [2, 5] → softmax от [1, 3, 2, 5] (сумма exp(x − 5) = 1,2034)" }
+test.test_online_softmax_large_and_empty: { en: "large logits (1,000 and 10,000) do not overflow; empty blocks are skipped; no logits at all → ValueError", ru: "большие logits (1 000 и 10 000) не переполняются; пустые блоки пропускаются; без logits — ValueError" }
+test.test_flash_by_hand: { en: "flash_attention by hand: Q = K = 0 gives equal weights, so every output row is the mean of V and lse = log(n); causal row i = mean of V[0..i]", ru: "flash_attention вручную: Q = K = 0 даёт равные веса, поэтому каждая строка выхода — среднее V, а lse = log(n); causal строка i = среднее V[0..i]" }
+test.test_flash_matches_naive: { en: "flash_attention = naive softmax attention to 1e-10 (O and lse) for random shapes, n ≠ m, and blocks 1, 3, 7, 16, 100 that need not divide n", ru: "flash_attention = наивный softmax attention до 1e-10 (O и lse) для случайных форм, n ≠ m и блоков 1, 3, 7, 16, 100, которые не обязаны делить n" }
+test.test_flash_causal: { en: "causal flash_attention = naive causal attention to 1e-10 for n = 1, 8, 33 and blocks 1, 5, 8, 40; row 0 equals V[0]; n ≠ m or block < 1 → ValueError", ru: "causal flash_attention = наивный causal attention до 1e-10 для n = 1, 8, 33 и блоков 1, 5, 8, 40; строка 0 равна V[0]; n ≠ m или block < 1 — ValueError" }
+test.test_flash_large_logits: { en: "very large scores (Q and K scaled ×40, logits in the thousands) give finite outputs equal to the stable naive result", ru: "очень большие scores (Q и K умножены на 40, logits в тысячах) дают конечные выходы, равные устойчивому наивному результату" }
+test.test_sliding_window_mask: { en: "sliding_window_mask(5, 2) by hand (diagonal + one below); w = 1 → identity; w ≥ n → causal; w < 1 → ValueError", ru: "sliding_window_mask(5, 2) вручную (диагональ + одна ниже); w = 1 → единичная; w ≥ n → causal; w < 1 — ValueError" }
+test.test_linear_parallel_by_hand: { en: "linear attention by hand: Q = K = 0 gives φ = 1, so causal row i is the mean of V[0..i] and non-causal rows are the mean of V; φ = elu + 1", ru: "линейный attention вручную: Q = K = 0 даёт φ = 1, поэтому causal строка i — среднее V[0..i], а non-causal строки — среднее V; φ = elu + 1" }
+test.test_linear_parallel_equals_recurrent: { en: "the recurrent form (state S and normaliser z) = the causal parallel form to 1e-10, for random shapes", ru: "рекуррентная форма (состояние S и нормировщик z) = causal параллельная форма до 1e-10 для случайных форм" }
+test.test_kv_bytes: { en: "kv_bytes_per_token: 8B GQA (32 layers, 8 KV heads, 128, BF16) = 131,072; MHA with 32 heads = 524,288; DeepSeek-V3 MLA (61, 512 + 64) = 70,272; unknown kind → ValueError", ru: "kv_bytes_per_token: 8B с GQA (32 слоя, 8 голов KV, 128, BF16) = 131 072; MHA с 32 головами = 524 288; MLA в DeepSeek-V3 (61, 512 + 64) = 70 272; неизвестный kind — ValueError" }
+test.test_inputs_unchanged: { en: "inputs are not modified in place (Q, K, V and the logit blocks)", ru: "входы не меняются на месте (Q, K, V и блоки logits)" }

@@ -427,13 +427,13 @@ inf-kernels.q: { en: "What do FlashAttention and CUDA graphs each speed up, and 
 inf-kernels.key_points:
   en:
     - "FlashAttention: tiles Q/K/V in on-chip SRAM, online softmax, never writes the n×n matrix to HBM"
-    - "Exact, same FLOPs; memory O(n) instead of O(n²); less HBM traffic → faster"
+    - "Exact, no fewer FLOPs (same forward, some recompute in the backward pass); memory O(n) instead of O(n²); less HBM traffic → faster"
     - "Helps most for prefill, training and long context; split-KV variants help long-context decode"
     - "CUDA graphs: record the kernel sequence once, replay with one launch → removes CPU launch overhead"
     - "Matters most at small batch / small models; needs fixed shapes → captured per batch size, padding"
   ru:
     - "FlashAttention: плитки Q/K/V в SRAM на чипе, online softmax, матрица n×n никогда не пишется в HBM"
-    - "Точный, те же FLOPs; память O(n) вместо O(n²); меньше обмена с HBM → быстрее"
+    - "Точный, FLOPs не меньше (в прямом проходе те же, обратный проход часть пересчитывает); память O(n) вместо O(n²); меньше обмена с HBM → быстрее"
     - "Больше всего помогает на prefill, обучении и длинном контексте; варианты с split-KV помогают decode на длинном контексте"
     - "CUDA graphs: последовательность ядер записывается один раз и запускается одной командой → убирает накладные расходы CPU на запуск"
     - "Важнее всего при маленьком batch / маленьких моделях; нужны фиксированные размеры → графы на каждый размер batch, дополнение"
@@ -441,13 +441,13 @@ inf-kernels.answer:
   en: |
     They fix two different bottlenecks.
 
-    **FlashAttention fixes memory traffic inside attention.** Plain attention writes the $n \times n$ score matrix to HBM, reads it for softmax, writes the probabilities, reads them again. FlashAttention splits Q, K, V into tiles that fit in on-chip SRAM. It computes scores, softmax (with a running max and sum, the online-softmax trick) and the weighted sum tile by tile, and never stores the full matrix. The result is **exact**, with the same FLOPs. Extra memory drops from $O(n^2)$ to $O(n)$, and HBM traffic drops a lot, so it runs faster. Biggest gains: prefill, training, long contexts.
+    **FlashAttention fixes memory traffic inside attention.** Plain attention writes the $n \times n$ score matrix to HBM, reads it for softmax, writes the probabilities, reads them again. FlashAttention splits Q, K, V into tiles that fit in on-chip SRAM. It computes scores, softmax (with a running max and sum, the online-softmax trick) and the weighted sum tile by tile, and never stores the full matrix. The result is **exact**, with the same forward FLOPs (training adds some, because the backward pass recomputes attention). Extra memory drops from $O(n^2)$ to $O(n)$, and HBM traffic drops a lot, so it runs faster. Biggest gains: prefill, training, long contexts.
 
     **CUDA graphs fix CPU overhead.** A decode step launches hundreds of small kernels, each costing the CPU a few microseconds. With a small model at small batch, the GPU finishes kernels faster than Python can launch them, so the GPU waits. A CUDA graph records the whole sequence once and replays it with one launch. Catch: shapes and addresses are fixed, so engines capture a graph per batch size (1, 2, 4, 8, …) and pad batches up. It costs start-up time and some memory; at large batch or for prefill the gain is small.
   ru: |
     Они чинят два разных узких места.
 
-    **FlashAttention чинит обмен с памятью внутри attention.** Обычный attention пишет матрицу оценок $n \times n$ в HBM, читает её для softmax, пишет вероятности и снова читает. FlashAttention делит Q, K, V на плитки, которые помещаются в SRAM на чипе. Он считает оценки, softmax (с текущим максимумом и суммой — приём online softmax) и взвешенную сумму по плиткам и никогда не хранит полную матрицу. Результат **точный**, FLOPs те же. Дополнительная память падает с $O(n^2)$ до $O(n)$, обмен с HBM сильно сокращается, поэтому всё быстрее. Больше всего выигрыш на prefill, обучении, длинном контексте.
+    **FlashAttention чинит обмен с памятью внутри attention.** Обычный attention пишет матрицу оценок $n \times n$ в HBM, читает её для softmax, пишет вероятности и снова читает. FlashAttention делит Q, K, V на плитки, которые помещаются в SRAM на чипе. Он считает оценки, softmax (с текущим максимумом и суммой — приём online softmax) и взвешенную сумму по плиткам и никогда не хранит полную матрицу. Результат **точный**, FLOPs прямого прохода те же (при обучении чуть больше: обратный проход пересчитывает attention). Дополнительная память падает с $O(n^2)$ до $O(n)$, обмен с HBM сильно сокращается, поэтому всё быстрее. Больше всего выигрыш на prefill, обучении, длинном контексте.
 
     **CUDA graphs чинят накладные расходы CPU.** Шаг decode запускает сотни маленьких ядер, и каждый запуск стоит CPU несколько микросекунд. У маленькой модели при маленьком batch GPU заканчивает ядра быстрее, чем Python успевает их запускать, и GPU ждёт. CUDA graph один раз записывает всю последовательность и воспроизводит её одним запуском. Подвох: размеры и адреса фиксированы, поэтому движки записывают граф на каждый размер batch (1, 2, 4, 8, …) и дополняют batch до ближайшего. Это стоит времени при запуске и немного памяти; при большом batch или на prefill выигрыш маленький.
 inf-kernels.follow_ups:
