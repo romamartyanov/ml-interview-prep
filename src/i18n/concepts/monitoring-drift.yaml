@@ -1,0 +1,1042 @@
+# Text of the "monitoring, drift and A/B tests" page. Page structure: src/content/concepts/core/monitoring-drift.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Numbers marked "lab" come from the seeded toy in src/viz/monitoring-drift/logic.ts; numbers marked "simulation" come from
+# numpy runs described next to them.
+
+title: { en: "Monitoring, drift and A/B tests", ru: "Мониторинг, дрейф и A/B-тесты" }
+summary:
+  en: "How to know that a model in production still works and that a change really helped: kinds of shift (covariate, label, concept drift; sudden, gradual, recurring; broken pipelines), data-quality checks first, PSI, KS, chi-square, Jensen–Shannon and Wasserstein in depth, the large-n problem, many features, drift on embeddings (MMD, domain classifiers, Failing Loudly), label-shift estimation (BBSE), quality without labels (proxies, delayed labels, CBPE, ATC, human review, LLM apps), alerts people trust, retraining policy and feedback loops, and online A/B tests at Senior depth: randomisation unit, sample size and MDE, SRM, peeking and sequential tests, CUPED, novelty, interference; plus code and Lead blocks on platforms, experiment culture and an incident review."
+  ru: "Как понять, что модель в продакшене всё ещё работает и что изменение действительно помогло: виды сдвига (covariate shift, label shift, concept drift; внезапный, постепенный, повторяющийся; сломанные пайплайны), сначала проверки качества данных, PSI, KS, хи-квадрат, Jensen–Shannon и Wasserstein подробно, проблема больших выборок, много признаков, дрейф эмбеддингов (MMD, доменный классификатор, Failing Loudly), оценка сдвига меток (BBSE), качество без меток (прокси, отложенные метки, CBPE, ATC, ручная проверка, LLM-приложения), алерты, которым верят, политика переобучения и петли обратной связи, онлайн A/B-тесты на уровне Senior: единица рандомизации, размер выборки и MDE, SRM, подглядывание и последовательные тесты, CUPED, эффект новизны, интерференция; плюс код и Lead-блоки о платформе, культуре экспериментов и разборе инцидента."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. It covers the basics quickly and then goes deep. It builds on [model serving](../model-serving/#monitor) (system vs model metrics, logging, canary releases) and on [metrics](../metrics/#design) (offline vs online metrics, delayed labels).*
+
+    A model can be up, fast and wrong. The servers answer in 40 ms, no errors, and yet every answer is a little worse than last month. Nothing crashes, so nobody notices.
+
+    Ask three questions, in this order:
+
+    1. **Is the data still the data we trained on?** The inputs, the outputs, the traffic mix.
+    2. **Is the model still good?** Accuracy, calibration, the business metric it should move. Often you must answer this before the labels arrive.
+    3. **Did our change help?** A new model, a new threshold, a new prompt.
+
+    The first two are **monitoring**: you watch a system that you did not change. The third is an **experiment**: you change one thing for a random half of the users and compare. Monitoring tells you that something moved. Only an experiment tells you what caused a difference.
+
+    One habit saves the most time: **treat a sudden alert as a broken pipeline until proven otherwise.** A new app version sends a field in seconds instead of minutes. A join fails and fills in a default value. A new client starts sending traffic. These look exactly like "the world changed", but the fix is in the data pipeline, not in the model.
+
+    An everyday picture: a thermometer in a greenhouse. If it suddenly reads 80 °C, first check the thermometer. If the plants slowly grow worse while the thermometer says 22 °C, the problem is something the thermometer does not measure. That second case is the hard one: *concept drift* leaves the inputs unchanged.
+  ru: |
+    *Эта страница рассчитана на собеседования уровня Senior. Основы идут коротко, дальше — глубоко. Она опирается на [сервинг моделей](../model-serving/#monitor) (системные и модельные метрики, логирование, canary-выкатки) и на [метрики](../metrics/#design) (офлайн- и онлайн-метрики, отложенные метки).*
+
+    Модель может работать, отвечать быстро и ошибаться. Серверы отвечают за 40 мс, ошибок нет, а каждый ответ чуть хуже, чем месяц назад. Ничего не падает, поэтому никто не замечает.
+
+    Задайте три вопроса, именно в таком порядке:
+
+    1. **Данные всё ещё те, на которых мы обучались?** Входы, выходы, состав трафика.
+    2. **Модель всё ещё хорошая?** Accuracy, калибровка, бизнес-метрика, которую она должна двигать. Часто ответить нужно до того, как придут метки.
+    3. **Помогло ли наше изменение?** Новая модель, новый порог, новый промпт.
+
+    Первые два вопроса — это **мониторинг**: вы наблюдаете за системой, которую не меняли. Третий — **эксперимент**: вы меняете одну вещь для случайной половины пользователей и сравниваете. Мониторинг говорит, что что-то сдвинулось. Причину разницы показывает только эксперимент.
+
+    Одна привычка экономит больше всего времени: **считайте внезапный алерт сломанным пайплайном, пока не доказано обратное.** Новая версия приложения шлёт поле в секундах вместо минут. Join падает и подставляет значение по умолчанию. Появился новый клиент со своим трафиком. Всё это выглядит ровно как «мир изменился», но чинить надо пайплайн данных, а не модель.
+
+    Бытовая картинка: термометр в теплице. Если он вдруг показывает 80 °C, сначала проверьте термометр. Если растения медленно чахнут, а термометр показывает 22 °C, проблема в том, чего термометр не измеряет. Второй случай самый трудный: *дрейф концепции (concept drift)* не меняет входы.
+
+# ---------- see it ----------
+h.see: { en: "See it: four kinds of change on one dashboard", ru: "Посмотреть вживую: четыре вида изменений на одном дашборде" }
+see.body:
+  en: |
+    Below is a toy stream: 84 days of one input feature, 1,000 rows a day, and a fixed model that predicts "yes" when the feature is above 0. Days 1–28 are the **reference window**. Every later day, the lab compares the last few days with the reference using PSI and the KS test (both explained [below](#stats)). Accuracy needs labels, and labels arrive *k* days late, so the accuracy alert can only fire *k* days after the damage.
+
+    Step through the four scenarios. Then move the sliders: a shorter window reacts faster but raises false alarms, and a longer label delay pushes the accuracy alert later.
+  ru: |
+    Ниже игрушечный поток: 84 дня одного входного признака, 1000 строк в день, и фиксированная модель, которая говорит «да», когда признак больше 0. Дни 1–28 — **референсное окно (reference window)**. Каждый следующий день лаборатория сравнивает последние несколько дней с референсом через PSI и тест KS (оба объяснены [ниже](#stats)). Для accuracy нужны метки, а метки приходят с опозданием на *k* дней, поэтому алерт по accuracy может сработать только через *k* дней после ущерба.
+
+    Пройдите четыре сценария. Потом подвигайте ползунки: короткое окно реагирует быстрее, но даёт ложные тревоги, а большая задержка меток сдвигает алерт по accuracy ещё позже.
+see.after:
+  en: |
+    What the default run shows (7-day window, 10 bins, PSI threshold 0.1, labels 7 days late):
+
+    - **Weekly pattern only.** Weekends have a higher mean. A 7-day window always holds one full week, like the 4-week reference, so nothing alerts. With a 1-day window the same data gives false PSI alerts on 16 of 56 days and false KS alerts on 55 of 56.
+    - **Gradual covariate drift.** KS alerts 4 days after the drift starts, PSI 17 days after. Accuracy *rises* (0.84 → 0.90): the model still knows p(y | x) in this range. An alert is not a reason to retrain.
+    - **Upstream bug.** From day 57, 30% of rows get a constant default value. KS alerts the same day, PSI two days later. Accuracy falls, but the labels only show it on day 66.
+    - **Concept drift.** The inputs are *the same numbers* as in the weekly-pattern stream, so PSI and KS stay flat. Only accuracy sees it: it falls from 0.84 to 0.66, and the alert comes a label delay after the drop.
+
+    The last case is why input monitoring alone is never enough.
+  ru: |
+    Что показывает прогон по умолчанию (окно 7 дней, 10 бинов, порог PSI 0,1, метки опаздывают на 7 дней):
+
+    - **Только недельный цикл.** По выходным среднее выше. В 7-дневном окне всегда ровно одна полная неделя, как и в 4-недельном референсе, поэтому алертов нет. С окном в 1 день те же данные дают ложные алерты PSI в 16 днях из 56, а ложные алерты KS — в 55 из 56.
+    - **Постепенный сдвиг входов (covariate drift).** KS срабатывает через 4 дня после начала сдвига, PSI — через 17. Accuracy *растёт* (0,84 → 0,90): модель по-прежнему знает p(y | x) в этой области. Алерт — не повод переобучать.
+    - **Поломка выше по потоку (upstream bug).** С 57-го дня 30% строк получают постоянное значение по умолчанию. KS срабатывает в тот же день, PSI — через два дня. Accuracy падает, но метки показывают это только на 66-й день.
+    - **Concept drift.** Входы — *те же самые числа*, что и в потоке с недельным циклом, поэтому PSI и KS остаются ровными. Видит только accuracy: она падает с 0,84 до 0,66, и алерт приходит через задержку меток после падения.
+
+    Последний случай — причина, почему одного мониторинга входов никогда не хватает.
+
+# ---------- kinds of shift ----------
+h.shift: { en: "Kinds of shift", ru: "Виды сдвига" }
+shift.body:
+  en: |
+    Write the data as a joint distribution of inputs $x$ and labels $y$. It can be split two ways: $p(x, y) = p(x)\,p(y \mid x) = p(y)\,p(x \mid y)$. Each kind of shift says which part changes and which part stays the same.
+
+    - **Covariate shift:** $p(x)$ changes, $p(y \mid x)$ stays. The inputs move to other regions, but the rule from input to label is the same. Example: a camera model with sharper images; more users from a new country.
+    - **Label shift (prior shift):** $p(y)$ changes, $p(x \mid y)$ stays. The classes appear in new proportions, but each class still looks the same. Example: the share of defective parts on a line doubles; the flu season raises the share of positive tests. Note that $p(y \mid x)$ *does* change here, through Bayes' rule, so predicted probabilities go out of calibration.
+    - **Concept drift:** $p(y \mid x)$ changes. The same input now deserves a different label. Example: fraudsters change tactics, so a pattern that used to be safe is now fraud; a new product makes an old support answer wrong.
+
+    Terms vary between papers. Lu et al. (2018, "Learning under Concept Drift: A Review") call *any* change of $p(x, y)$ over time concept drift. They call a change of $p(x)$ alone *virtual drift* and a change of $p(y \mid x)$ *actual drift*. In an interview, write the distributions; then nobody can misread the words.
+
+    **How a change unfolds in time** (the four types in the same review):
+
+    - **sudden:** a new concept appears within a short time (a launch, a policy change, a bug);
+    - **gradual:** the new concept replaces the old one over a period, with both mixed in between;
+    - **incremental:** the old concept changes step by step into the new one (slow inflation, a slowly ageing sensor);
+    - **recurring:** an old concept comes back (weekends, holidays, seasons). Recurring patterns belong in the reference window, not in the alerts.
+
+    **Upstream breakage vs real change.** Many "drifts" are bugs: a schema change, a unit change (cents vs dollars), a stale feature that stopped updating, a default value filled in when a join fails, a new client or app version, a changed preprocessing library. They are usually *sudden*, hit *a few features* at once, and often line up with a deploy. Real change is usually gradual and shows up in many features and in the outcomes.
+
+    <div class="table-wrap">
+
+    | Kind | Computer vision (defect detector, photo app) | LLM app (support assistant) | Tabular (card fraud) |
+    |---|---|---|---|
+    | covariate shift | a new camera; more night images; a new factory line with other lighting | users start asking about new topics; a new language; longer prompts | a new market with larger amounts; a new merchant type |
+    | label shift | the defect rate rises from 2% to 5%, each defect looks the same | after a price change, far more "cancel my plan" requests | a fraud wave: the fraud rate doubles, the fraud patterns are familiar |
+    | concept drift | a new quality standard: small scratches now count as defects | a product launch: last month's correct answer about plans is now wrong | fraudsters adapt: a pattern that was safe is now fraud |
+    | upstream breakage | images arrive as BGR instead of RGB; a new JPEG quality; a resize step moved | the prompt template lost the system message; the retrieval index stopped updating | amounts in cents instead of dollars; a feature stuck at its default after a failed join |
+
+    </div>
+  ru: |
+    Запишем данные как совместное распределение входов $x$ и меток $y$. Его можно разложить двумя способами: $p(x, y) = p(x)\,p(y \mid x) = p(y)\,p(x \mid y)$. Каждый вид сдвига говорит, какая часть меняется, а какая остаётся прежней.
+
+    - **Сдвиг входов (covariate shift):** меняется $p(x)$, а $p(y \mid x)$ остаётся. Входы уходят в другие области, но правило «вход → метка» прежнее. Пример: камера с более резкими снимками; больше пользователей из новой страны.
+    - **Сдвиг меток (label shift, prior shift):** меняется $p(y)$, а $p(x \mid y)$ остаётся. Классы встречаются в новых пропорциях, но каждый класс выглядит так же. Пример: доля бракованных деталей на линии удвоилась; сезон гриппа поднял долю положительных тестов. Заметьте: $p(y \mid x)$ здесь *меняется* по формуле Байеса, поэтому предсказанные вероятности теряют калибровку.
+    - **Дрейф концепции (concept drift):** меняется $p(y \mid x)$. Тот же самый вход теперь заслуживает другой метки. Пример: мошенники сменили тактику, и безопасный раньше паттерн стал фродом; новый продукт сделал старый ответ поддержки неверным.
+
+    Термины в статьях разные. Lu et al. (2018, «Learning under Concept Drift: A Review») называют concept drift *любое* изменение $p(x, y)$ во времени. Изменение только $p(x)$ они называют *виртуальным дрейфом (virtual drift)*, а изменение $p(y \mid x)$ — *настоящим (actual drift)*. На собеседовании выписывайте распределения — тогда слова никто не поймёт неправильно.
+
+    **Как изменение разворачивается во времени** (четыре типа из того же обзора):
+
+    - **внезапное (sudden):** новая концепция появляется за короткое время (запуск, смена правил, баг);
+    - **постепенное (gradual):** новая концепция вытесняет старую за какой-то период, а между ними они перемешаны;
+    - **пошаговое (incremental):** старая концепция шаг за шагом превращается в новую (медленная инфляция, медленно стареющий датчик);
+    - **повторяющееся (recurring):** старая концепция возвращается (выходные, праздники, сезоны). Повторяющимся паттернам место в референсном окне, а не в алертах.
+
+    **Поломка выше по потоку или настоящее изменение.** Многие «дрейфы» — это баги: изменилась схема, единицы измерения (центы вместо долларов), признак перестал обновляться и устарел, при упавшем join подставилось значение по умолчанию, появился новый клиент или версия приложения, сменилась библиотека предобработки. Обычно такие изменения *внезапные*, задевают *несколько признаков* сразу и часто совпадают с деплоем. Настоящее изменение обычно постепенное и видно во многих признаках и в исходах.
+
+    <div class="table-wrap">
+
+    | Вид | Компьютерное зрение (детектор брака, фотоприложение) | LLM-приложение (ассистент поддержки) | Табличные данные (фрод по картам) |
+    |---|---|---|---|
+    | covariate shift | новая камера; больше ночных снимков; новая линия на заводе с другим светом | пользователи спрашивают о новых темах; новый язык; промпты длиннее | новый рынок с большими суммами; новый тип мерчантов |
+    | label shift | доля брака растёт с 2% до 5%, каждый дефект выглядит так же | после смены цен гораздо больше запросов «отмените подписку» | волна фрода: доля фрода удвоилась, паттерны знакомые |
+    | concept drift | новый стандарт качества: мелкие царапины теперь считаются браком | запуск продукта: прошломесячный правильный ответ о тарифах теперь неверен | мошенники адаптировались: безопасный паттерн стал фродом |
+    | поломка выше по потоку | картинки приходят в BGR вместо RGB; другое качество JPEG; шаг resize переехал | шаблон промпта потерял системное сообщение; индекс поиска перестал обновляться | суммы в центах вместо долларов; признак застрял на значении по умолчанию после упавшего join |
+
+    </div>
+
+survive.teaser: { en: "Which shifts the model survives, which need recalibration, and which need retraining; the label-shift correction in one line.", ru: "Какие сдвиги модель переживает, каким нужна перекалибровка, а каким — переобучение; поправка на сдвиг меток в одну строку." }
+survive.body:
+  en: |
+    Not every shift is harmful. The right response depends on which part of $p(x, y)$ changed.
+
+    - **Covariate shift inside the training range.** The model learned $p(y \mid x)$, and that rule still holds. Its per-example predictions stay right; only the *average* metrics move because the mix changed. In the lab, accuracy even rose. Usually: do nothing except check slices.
+    - **Covariate shift outside the training range** (night images when training had none, a new language). The model extrapolates, and nobody knows how well. Collect and label data from the new region, then retrain.
+    - **Label shift.** The ranking of examples by score is stable when $p(x \mid y)$ is fixed, so AUC holds. But the probabilities and the best threshold are off. Bayes' rule gives the fix:
+
+      $$
+      q(y \mid x) \;\propto\; p(y \mid x)\,\frac{q(y)}{p(y)}
+      $$
+
+      In words: multiply the model's probability for each class by how much more common that class is now, then renormalise. You need the new priors $q(y)$, either from fresh labels or estimated without labels (BBSE, [below](#stats)). Then recalibrate or move the threshold. Retraining is not needed.
+    - **Concept drift.** The rule itself changed, so old labels teach the wrong thing. Retrain on recent labels. Weight recent data more, or drop data from before the change.
+    - **Upstream breakage.** Fix the pipeline and backfill the feature. Never retrain on broken data: the model would learn the bug, and it would break again when the pipeline is fixed.
+
+    Example of the label-shift fix. In training, 10% of cases were positive; now 20% are. The odds multiplier for the positive class is $(0.2/0.8)/(0.1/0.9) = 2.25$. A score of 0.5 (odds 1) becomes odds 2.25, a probability of $2.25/3.25 \approx 0.69$.
+  ru: |
+    Не каждый сдвиг вреден. Правильная реакция зависит от того, какая часть $p(x, y)$ изменилась.
+
+    - **Covariate shift внутри диапазона обучения.** Модель выучила $p(y \mid x)$, и это правило по-прежнему верно. Её предсказания для отдельных примеров остаются правильными; сдвигаются только *средние* метрики, потому что поменялся состав данных. В лаборатории accuracy даже выросла. Обычно: ничего не делать, только проверить срезы.
+    - **Covariate shift за пределами диапазона обучения** (ночные снимки, которых не было в обучении; новый язык). Модель экстраполирует, и никто не знает, насколько хорошо. Соберите и разметьте данные из новой области, потом переобучите.
+    - **Label shift.** Порядок примеров по оценке модели сохраняется, если $p(x \mid y)$ не меняется, поэтому AUC держится. Но вероятности и лучший порог сбиты. Поправку даёт формула Байеса:
+
+      $$
+      q(y \mid x) \;\propto\; p(y \mid x)\,\frac{q(y)}{p(y)}
+      $$
+
+      Словами: умножьте вероятность модели для каждого класса на то, во сколько раз этот класс стал чаще, и снова нормируйте. Нужны новые априорные доли $q(y)$: по свежим меткам или оценённые без меток (BBSE, [ниже](#stats)). Дальше перекалибруйте модель или сдвиньте порог. Переобучать не нужно.
+    - **Concept drift.** Изменилось само правило, поэтому старые метки учат неправильному. Переобучайте на свежих метках. Давайте свежим данным больший вес или выбросьте данные до изменения.
+    - **Поломка выше по потоку.** Почините пайплайн и пересчитайте признак задним числом (backfill). Никогда не переобучайте на сломанных данных: модель выучит баг и снова сломается, когда пайплайн починят.
+
+    Пример поправки на сдвиг меток. В обучении положительных было 10%, сейчас 20%. Множитель шансов (odds) для положительного класса: $(0.2/0.8)/(0.1/0.9) = 2.25$. Оценка 0,5 (шансы 1) превращается в шансы 2,25, то есть вероятность $2.25/3.25 \approx 0.69$.
+
+# ---------- data quality ----------
+h.dq: { en: "Data-quality checks come first", ru: "Сначала проверки качества данных" }
+dq.body:
+  en: |
+    Before any statistics, run simple rules on every batch or every hour of data. They are cheap, exact, easy to explain, and they catch the broken-pipeline cases that make up so many incidents.
+
+    - **Schema:** every expected field is present, with the right type and shape.
+    - **Null and default rates** per feature. A jump from 1% to 30% nulls, or to 30% of one constant, is almost always a bug.
+    - **Ranges:** minimum, maximum and percentiles against the training data. Negative ages, prices a hundred times too large.
+    - **Category sets:** new values that the model never saw ("Prcard" instead of "Credit card"), and expected values that disappeared.
+    - **Volume:** rows per hour per source. A client that stopped sending, or a bot that doubled the traffic.
+    - **Freshness:** the time since each feature was last updated. A streaming feature that lags by a day is "present" but wrong.
+    - **Duplicates and join rates:** the share of requests that found their user in the feature store.
+    - **Training-serving skew:** the same feature computed offline and online must agree. Log the served features and compare them with recomputed ones (see [skew](../model-serving/#skew)).
+
+    Tools such as TensorFlow Data Validation (TFDV) work exactly like this. TFDV infers a *schema* from training statistics (expected features, types, presence, value domains), then flags batches that break it, for example a category value outside the expected domain. It can also compare training and serving statistics; its docs use the L-infinity distance (the largest gap in any category's share) for categorical features and Jensen–Shannon divergence for numeric ones.
+
+    Only after these checks pass do drift statistics make sense. A PSI alert on a feature that is 30% null says nothing new.
+  ru: |
+    До всякой статистики прогоняйте простые правила на каждой порции или каждом часе данных. Они дешёвые, точные, понятные, и ловят те случаи сломанного пайплайна, из которых состоит так много инцидентов.
+
+    - **Схема:** каждое ожидаемое поле на месте, с правильным типом и формой.
+    - **Доля пустых значений и значений по умолчанию** по каждому признаку. Скачок пустых значений с 1% до 30% или 30% одной и той же константы — почти всегда баг.
+    - **Диапазоны:** минимум, максимум и перцентили против обучающих данных. Отрицательный возраст, цены в сто раз больше.
+    - **Наборы категорий:** новые значения, которых модель не видела («Prcard» вместо «Credit card»), и пропавшие ожидаемые значения.
+    - **Объём:** строк в час по каждому источнику. Клиент перестал присылать данные, или бот удвоил трафик.
+    - **Свежесть (freshness):** время с последнего обновления каждого признака. Streaming-признак, отстающий на сутки, формально «есть», но неверен.
+    - **Дубли и доля успешных join:** какая часть запросов нашла своего пользователя в feature store.
+    - **Training-serving skew:** один и тот же признак, посчитанный офлайн и онлайн, должен совпадать. Логируйте поданные в модель признаки и сравнивайте их с пересчитанными (см. [skew](../model-serving/#skew)).
+
+    Так и работают инструменты вроде TensorFlow Data Validation (TFDV). TFDV выводит *схему* из статистик обучающих данных (ожидаемые признаки, типы, присутствие, допустимые значения) и отмечает порции, которые её нарушают, например значение категории вне ожидаемого набора. Ещё он сравнивает статистики обучения и сервинга; в его документации для категориальных признаков используется расстояние L-бесконечность (наибольшая разница доли какой-либо категории), а для числовых — дивергенция Jensen–Shannon.
+
+    Статистики дрейфа имеют смысл только после того, как эти проверки прошли. Алерт PSI на признаке, который на 30% пустой, ничего нового не скажет.
+
+# ---------- drift statistics ----------
+h.stats: { en: "Drift statistics: PSI, KS and friends", ru: "Статистики дрейфа: PSI, KS и другие" }
+stats.body:
+  en: |
+    A drift statistic compares two samples of one feature (or of the model's score): the **reference** (training data, or a healthy past window) and the **current window**.
+
+    **PSI, the population stability index.** Cut the values into $B$ bins. Let $r_i$ be the share of reference values in bin $i$ and $c_i$ the share of current values. Then
+
+    $$
+    \text{PSI} = \sum_{i=1}^{B} (c_i - r_i)\,\ln\frac{c_i}{r_i}
+    $$
+
+    In words: for each bin, take how much its share changed, times the log of how many times it changed. Both factors have the same sign, so every term is positive, and PSI is 0 only when all shares match. PSI is the symmetric (Jeffreys) version of the KL divergence between the two binned distributions.
+
+    A worked example with four bins. The reference has 25% in each bin; the current window has 10%, 20%, 30%, 40%.
+
+    $$
+    (0.10-0.25)\ln 0.4 + (0.20-0.25)\ln 0.8 + (0.30-0.25)\ln 1.2 + (0.40-0.25)\ln 1.6 = 0.137 + 0.011 + 0.009 + 0.071 = 0.228
+    $$
+
+    The details that change the number:
+
+    - **Bins from reference quantiles.** The usual choice is deciles of the reference, so each bin holds 10% of it. Make the outer bins open-ended, (−∞, first edge) and [last edge, +∞), so new extreme values still land in a bin. With many equal values (ties), several quantiles coincide; merge the duplicate edges, which leaves fewer bins.
+    - **The ε for empty bins.** If a current bin is empty, $\ln(0/r)$ is infinite. Floor every share at a small ε, say $10^{-4}$. Then the value depends on ε: one empty bin that held 10% of the reference adds $(0.0001 - 0.1)\ln(0.0001/0.1) \approx 0.69$ on its own. A category that is new in the current data has the same problem; give it an "other" bin.
+    - **The 0.1 / 0.25 thresholds.** "Below 0.1: no real change; 0.1–0.25: some change, investigate; above 0.25: a major change" is an industry rule of thumb from credit scoring. Reviews trace it to E. M. Lewis, *An Introduction to Credit Scoring* (1994), where the term "population stability index" was coined. The constants are not tied to a sample size or to any harm, and several statistics papers criticise them for that.
+    - **Sensitivity to sample size and bins.** Even with no change at all, PSI is positive because of sampling noise. Roughly, it averages $(B-1)(1/n + 1/m)$ for sample sizes $n$ and $m$ (Yurdakul and Naranjo show that a rescaled PSI is asymptotically chi-square with $B - 1$ degrees of freedom). With 10 bins and 200 rows on each side that is $9 \times 0.01 = 0.09$: in our numpy simulation of 5,000 such no-change pairs, 36% were above 0.1. With 1,000 rows each, the noise is 0.018. More bins add noise but also see narrower changes.
+    - **A feeling for the scale.** For a normal feature whose mean moves by $d$ standard deviations, PSI ≈ $d^2$. So 0.1 is about a 0.3σ shift of the mean and 0.25 about 0.5σ (our simulation: 0.098 and 0.239 on 10 bins).
+
+    **Other statistics and what each sees:**
+
+    <div class="table-wrap">
+
+    | Statistic | What it measures | Sees | Misses or pitfalls |
+    |---|---|---|---|
+    | KS (two-sample Kolmogorov–Smirnov) | $D = \max_x \lvert F_{\text{ref}}(x) - F_{\text{cur}}(x) \rvert$, the largest gap between the two cumulative distributions; in [0, 1] | any change of a numeric distribution, no bins needed | most sensitive near the middle, weak in the tails; its p-value becomes tiny for any change when n is large (next section) |
+    | chi-square test | observed vs expected counts per category | categorical features, predicted classes | needs enough counts per cell: scipy's notes give the common rule of at least 5 expected per category; merge rare categories |
+    | Jensen–Shannon divergence | KL of each distribution to their average, averaged | categories or binned numbers; symmetric and bounded, stays finite with empty bins | scipy's `jensenshannon` returns the JS *distance*, the square root of the divergence; know which one your threshold is for |
+    | Wasserstein (earth mover's) distance | how much probability mass must move, and how far: the area between the two CDFs | shifts measured in the feature's own units, tail changes | not bounded, so normalise per feature (for example divide by the reference standard deviation); sensitive to outliers |
+
+    </div>
+
+    Defaults in tools show the same menu. Evidently's docs: for a reference of at most 1,000 rows it uses the KS test for numeric columns and chi-square for categorical ones (drift if p ≤ 0.05); above 1,000 rows it switches to Wasserstein distance and Jensen–Shannon divergence with a threshold of 0.1. Vertex AI Model Monitoring (v1) uses Jensen–Shannon for numeric features and L-infinity for categorical ones, with a default threshold of 0.3.
+
+    **Label shift without labels: BBSE.** Lipton, Wang and Smola (ICML 2018) estimate the new class shares from the model's predictions alone. Assume $p(x \mid y)$ is unchanged. Then the share of each *predicted* class in new data equals the confusion matrix (measured on labelled source data) times the unknown new class shares. Solve that linear system; it works even for an inaccurate or uncalibrated model, as long as its confusion matrix is invertible. The paper then reweights training examples by $w(y) = q(y)/p(y)$ and clips negative weights to 0. In the binary case it is one line: $q(y{=}1) = (\text{predicted positive rate} - \text{FPR}) / (\text{TPR} - \text{FPR})$. Example: TPR 0.8, FPR 0.05, and 20% of new cases flagged, so $q = (0.20 - 0.05)/(0.80 - 0.05) = 0.20$: the true positive rate doubled from 10% to 20%.
+  ru: |
+    Статистика дрейфа сравнивает две выборки одного признака (или оценки модели): **референс** (обучающие данные или здоровое прошлое окно) и **текущее окно**.
+
+    **PSI, индекс стабильности популяции (population stability index).** Разбейте значения на $B$ бинов. Пусть $r_i$ — доля значений референса в бине $i$, а $c_i$ — доля значений текущего окна. Тогда
+
+    $$
+    \text{PSI} = \sum_{i=1}^{B} (c_i - r_i)\,\ln\frac{c_i}{r_i}
+    $$
+
+    Словами: для каждого бина возьмите, насколько изменилась его доля, и умножьте на логарифм того, во сколько раз она изменилась. У обоих множителей один знак, поэтому каждое слагаемое положительно, и PSI равен 0, только когда все доли совпадают. PSI — симметричная версия (дивергенция Джеффриса) KL-дивергенции между двумя распределениями по бинам.
+
+    Разберём пример с четырьмя бинами. В референсе по 25% в каждом бине, в текущем окне — 10%, 20%, 30%, 40%.
+
+    $$
+    (0.10-0.25)\ln 0.4 + (0.20-0.25)\ln 0.8 + (0.30-0.25)\ln 1.2 + (0.40-0.25)\ln 1.6 = 0.137 + 0.011 + 0.009 + 0.071 = 0.228
+    $$
+
+    Детали, которые меняют число:
+
+    - **Бины по квантилям референса.** Обычно берут децили референса, чтобы в каждом бине было 10% его значений. Крайние бины делайте открытыми, (−∞, первая граница) и [последняя граница, +∞), чтобы новые экстремальные значения тоже попадали в бин. Если много одинаковых значений (ties), несколько квантилей совпадают; объедините повторяющиеся границы, и бинов станет меньше.
+    - **ε для пустых бинов.** Если бин текущего окна пуст, $\ln(0/r)$ бесконечен. Ограничьте каждую долю снизу маленьким ε, например $10^{-4}$. Тогда значение зависит от ε: один пустой бин, в котором было 10% референса, сам по себе добавляет $(0.0001 - 0.1)\ln(0.0001/0.1) \approx 0.69$. С категорией, которая появилась только в текущих данных, та же проблема; заведите для неё бин «прочее».
+    - **Пороги 0,1 / 0,25.** «Меньше 0,1 — изменений нет; 0,1–0,25 — есть изменение, разберитесь; больше 0,25 — серьёзное изменение» — это отраслевое эмпирическое правило из кредитного скоринга. Обзоры возводят его к книге E. M. Lewis «An Introduction to Credit Scoring» (1994), где и появился термин «population stability index». Эти константы не привязаны ни к размеру выборки, ни к какому-либо ущербу, и несколько статистических работ критикуют их именно за это.
+    - **Чувствительность к размеру выборки и числу бинов.** Даже без всяких изменений PSI положителен из-за шума выборки. Примерно он в среднем равен $(B-1)(1/n + 1/m)$ для размеров выборок $n$ и $m$ (Yurdakul и Naranjo показывают, что отмасштабированный PSI асимптотически распределён как хи-квадрат с $B - 1$ степенями свободы). При 10 бинах и 200 строках с каждой стороны это $9 \times 0.01 = 0.09$: в нашей симуляции на numpy из 5000 таких пар без изменений 36% оказались выше 0,1. При 1000 строк с каждой стороны шум равен 0,018. Больше бинов — больше шума, но и видно более узкие изменения.
+    - **Чувство масштаба.** Для нормального признака, среднее которого сдвинулось на $d$ стандартных отклонений, PSI ≈ $d^2$. То есть 0,1 — это сдвиг среднего примерно на 0,3σ, а 0,25 — примерно на 0,5σ (наша симуляция: 0,098 и 0,239 на 10 бинах).
+
+    **Другие статистики и что каждая видит:**
+
+    <div class="table-wrap">
+
+    | Статистика | Что измеряет | Видит | Не видит или подводные камни |
+    |---|---|---|---|
+    | KS (двухвыборочный критерий Колмогорова–Смирнова) | $D = \max_x \lvert F_{\text{ref}}(x) - F_{\text{cur}}(x) \rvert$, наибольший разрыв между двумя функциями распределения; в [0, 1] | любое изменение числового распределения, бины не нужны | чувствительнее всего в середине, слаб на хвостах; при большом n его p-value становится крошечным для любого изменения (следующий раздел) |
+    | критерий хи-квадрат | наблюдаемые и ожидаемые количества по категориям | категориальные признаки, предсказанные классы | нужно достаточно наблюдений в ячейке: в заметках scipy приведено частое правило — не меньше 5 ожидаемых на категорию; редкие категории объединяйте |
+    | дивергенция Jensen–Shannon | KL каждого распределения до их среднего, усреднённая | категории или числа по бинам; симметрична и ограничена, остаётся конечной при пустых бинах | `jensenshannon` в scipy возвращает *расстояние* JS — квадратный корень из дивергенции; знайте, для чего из них ваш порог |
+    | расстояние Вассерштейна (earth mover's distance) | сколько массы вероятности надо перенести и как далеко: площадь между двумя функциями распределения | сдвиги в собственных единицах признака, изменения хвостов | не ограничено, поэтому нормируйте по признаку (например, делите на стандартное отклонение референса); чувствительно к выбросам |
+
+    </div>
+
+    Значения по умолчанию в инструментах показывают то же меню. Документация Evidently: для референса не больше 1000 строк — тест KS для числовых столбцов и хи-квадрат для категориальных (дрейф, если p ≤ 0,05); больше 1000 строк — расстояние Вассерштейна и дивергенция Jensen–Shannon с порогом 0,1. Vertex AI Model Monitoring (v1) использует Jensen–Shannon для числовых признаков и L-бесконечность для категориальных, с порогом по умолчанию 0,3.
+
+    **Сдвиг меток без меток: BBSE.** Lipton, Wang и Smola (ICML 2018) оценивают новые доли классов только по предсказаниям модели. Предположим, что $p(x \mid y)$ не изменилось. Тогда доля каждого *предсказанного* класса в новых данных равна матрице ошибок (confusion matrix), измеренной на размеченных исходных данных, умноженной на неизвестные новые доли классов. Решите эту линейную систему; это работает даже для неточной или некалиброванной модели, лишь бы её матрица ошибок была обратима. Дальше статья перевзвешивает обучающие примеры весами $w(y) = q(y)/p(y)$ и обрезает отрицательные веса до 0. В бинарном случае всё укладывается в одну строку: $q(y{=}1) = (\text{predicted positive rate} - \text{FPR}) / (\text{TPR} - \text{FPR})$. Пример: TPR 0,8, FPR 0,05, и модель отмечает 20% новых случаев, значит $q = (0.20 - 0.05)/(0.80 - 0.05) = 0.20$: настоящая доля положительных удвоилась с 10% до 20%.
+
+largen.teaser: { en: "Why every test is significant on a million rows, what to use instead, and how to watch hundreds of features without drowning in false alarms.", ru: "Почему на миллионе строк значим любой тест, что использовать вместо этого и как следить за сотнями признаков, не утонув в ложных тревогах." }
+largen.body:
+  en: |
+    **The large-n problem.** A hypothesis test answers "could this difference be pure chance?". With enough data the answer is "no" for *any* difference, even a harmless one. In a numpy run with a million rows on each side, a mean shift of 0.01 standard deviations gave KS $D = 0.005$ and $p \approx 3 \times 10^{-13}$. At that size the KS test rejects at α = 0.05 once $D$ passes about 0.0019. The shift is real, but no model cares about it.
+
+    So at production volumes:
+
+    - **Alert on effect sizes, not p-values:** PSI, the KS $D$ itself, a Wasserstein distance divided by the reference standard deviation, the change of the mean in σ units.
+    - **Learn thresholds from history.** Compute the statistic on many past windows when nothing was wrong, for example the last 90 days, and put the alert above the usual range (a high percentile, or the maximum plus a margin). Then the threshold already includes the normal weekly and seasonal movement.
+    - **Pick the reference on purpose.** Training data shows "are we still in the training distribution?". A recent healthy window (last week, or the same weekday) shows "did something change suddenly?". Many teams watch both.
+
+    The [code below](#code) shows the other side of the same effect: KS flags a drift whose window mean is only 0.06σ off, while PSI is still at 0.004.
+
+    **Many features.** A model with 200 features, each tested every day at α = 0.01, gives about 2 false alarms a day on average. The chance of at least one false alarm per day is $1 - 0.99^{200} \approx 87\%$. Ways out:
+
+    - Correct for multiple tests. Bonferroni (test each feature at α/K) is the simple, conservative choice; Failing Loudly used it to combine per-dimension KS tests.
+    - **Rank by importance-weighted drift:** multiply each feature's drift score by its importance to the model (for example its share of the mean absolute SHAP value), and alert on the top of that list. A big drift in a feature the model ignores matters little.
+    - **Watch the model's output too.** The score distribution and the prediction rate summarise all inputs, weighted by what the model actually uses. But they stay flat under concept drift, exactly like the inputs.
+    - Group alerts: twenty features from one upstream table drifting together is one incident, not twenty.
+  ru: |
+    **Проблема больших выборок.** Статистический тест отвечает на вопрос «может ли эта разница быть чистой случайностью?». При достаточном количестве данных ответ «нет» для *любой* разницы, даже безвредной. В прогоне на numpy с миллионом строк с каждой стороны сдвиг среднего на 0,01 стандартного отклонения дал KS $D = 0.005$ и $p \approx 3 \times 10^{-13}$. При таком размере тест KS отвергает гипотезу на α = 0,05, как только $D$ превышает примерно 0,0019. Сдвиг настоящий, но ни одной модели до него нет дела.
+
+    Поэтому на продакшен-объёмах:
+
+    - **Ставьте алерты по размеру эффекта, а не по p-value:** PSI, сам KS $D$, расстояние Вассерштейна, делённое на стандартное отклонение референса, изменение среднего в единицах σ.
+    - **Учите пороги по истории.** Посчитайте статистику на многих прошлых окнах, когда всё было в порядке, например за последние 90 дней, и поставьте алерт выше обычного диапазона (высокий перцентиль или максимум плюс запас). Тогда порог уже учитывает обычные недельные и сезонные колебания.
+    - **Выбирайте референс осознанно.** Обучающие данные отвечают на вопрос «мы всё ещё в распределении обучения?». Недавнее здоровое окно (прошлая неделя или тот же день недели) отвечает на вопрос «что-то резко изменилось?». Многие команды следят за обоими.
+
+    [Код ниже](#code) показывает другую сторону того же эффекта: KS отмечает дрейф, при котором среднее окна сдвинуто всего на 0,06σ, а PSI при этом 0,004.
+
+    **Много признаков.** Модель с 200 признаками, каждый проверяется каждый день на α = 0,01, в среднем даёт около 2 ложных тревог в день. Вероятность хотя бы одной ложной тревоги за день $1 - 0.99^{200} \approx 87\%$. Что делать:
+
+    - Делайте поправку на множественные проверки. Бонферрони (проверять каждый признак на α/K) — простой консервативный вариант; в Failing Loudly так объединяли KS-тесты по отдельным измерениям.
+    - **Ранжируйте по дрейфу, взвешенному на важность:** умножьте оценку дрейфа каждого признака на его важность для модели (например, долю в среднем модуле SHAP) и ставьте алерт на верх этого списка. Большой дрейф признака, который модель игнорирует, мало что значит.
+    - **Следите и за выходом модели.** Распределение оценок и доля срабатываний обобщают все входы с весами по тому, что модель реально использует. Но при concept drift они остаются ровными, как и входы.
+    - Группируйте алерты: двадцать признаков из одной таблицы выше по потоку, которые дрейфуют вместе, — это один инцидент, а не двадцать.
+
+multi.teaser: { en: "Drift in images, text and embeddings: MMD, domain classifiers, what 'Failing Loudly' (Rabanser et al., 2019) found, and why correlations can shift while every single feature looks fine.", ru: "Дрейф картинок, текста и эмбеддингов: MMD, доменный классификатор, что нашла работа «Failing Loudly» (Rabanser et al., 2019) и почему корреляции могут сдвинуться, хотя каждый признак по отдельности выглядит нормально." }
+multi.body:
+  en: |
+    Per-feature tests look at one column at a time. Two things escape them. First, a change in *how features move together*: each marginal stays the same, but the joint distribution changes (for example age and income stop being related in a new market). Second, images, audio and text have no meaningful single columns at all.
+
+    **Drift on embeddings.** Map every input to a vector with a fixed encoder: a pretrained image or text model, or your own model's last hidden layer. Reduce the vectors to a few dozen dimensions (PCA is common) and test those. Keep the encoder version fixed, or the "drift" is just a new encoder.
+
+    **MMD (maximum mean discrepancy).** Gretton et al. (JMLR 2012, "A Kernel Two-Sample Test") compare the *mean embeddings* of two samples in a kernel space. With a Gaussian kernel it is a multivariate test that sees any difference given enough data. Get the p-value by a permutation test: shuffle the "reference" and "current" labels many times and see how often the statistic is as large. The cost is quadratic in the sample size, so subsample, or use the paper's linear-time version.
+
+    **A domain classifier.** Label reference rows 0 and current rows 1, train a classifier to tell them apart, and measure its AUC on held-out rows. AUC ≈ 0.5 means the two windows look alike. A high AUC means they differ, and the classifier shows *where*: its important features, and the current examples it is most sure about. This is the same trick as [adversarial validation](../data-splits-leakage/#detect), used over time. Evidently uses it for text columns: with more than 1,000 reference rows it reports drift when the ROC AUC is above 0.55.
+
+    **What "Failing Loudly" compared.** Rabanser, Günnemann and Lipton (NeurIPS 2019) built a two-step pipeline: reduce the dimension, then run a two-sample test. They tried no reduction, PCA, sparse random projections, trained and untrained autoencoders, the softmax outputs of a label classifier (BBSDs), its hard predictions (BBSDh, with a chi-square test), and a domain classifier (with a binomial test). The tests were MMD, or one KS test per dimension combined with Bonferroni. They simulated shifts on MNIST and CIFAR-10 (Gaussian noise, rotations and zoom, adversarial examples, removing part of a class) and used 10 to 10,000 target samples. Their findings:
+
+    - the best overall was **BBSDs: the trained model's softmax outputs, with a KS test per class and Bonferroni**;
+    - despite the heavy correction, many univariate tests did about as well as the multivariate MMD;
+    - the domain classifier did badly with 100 samples or fewer, caught up with more data, and was the most useful for *describing* a shift and judging whether it hurts.
+
+    Good news for practice: the model you already have is a strong drift detector for its own inputs. Keep in mind that this was measured on simulated shifts of two image datasets.
+  ru: |
+    Тесты по признакам смотрят на один столбец за раз. Две вещи от них ускользают. Первая — изменение того, *как признаки меняются вместе*: каждое маргинальное распределение прежнее, а совместное изменилось (например, на новом рынке возраст и доход перестали быть связаны). Вторая — у картинок, звука и текста вообще нет осмысленных отдельных столбцов.
+
+    **Дрейф эмбеддингов.** Переведите каждый вход в вектор фиксированным энкодером: предобученной моделью для картинок или текста или последним скрытым слоем вашей же модели. Сожмите векторы до нескольких десятков измерений (часто через PCA) и проверяйте их. Версию энкодера держите фиксированной, иначе «дрейф» окажется просто новым энкодером.
+
+    **MMD (maximum mean discrepancy).** Gretton et al. (JMLR 2012, «A Kernel Two-Sample Test») сравнивают *средние эмбеддинги* двух выборок в пространстве ядра. С гауссовым ядром это многомерный тест, который при достаточном количестве данных видит любую разницу. P-value получают перестановочным тестом: много раз перемешивают метки «референс» и «текущее окно» и смотрят, как часто статистика получается не меньше наблюдаемой. Стоимость квадратична по размеру выборки, поэтому берут подвыборку или линейную по времени версию из статьи.
+
+    **Доменный классификатор.** Пометьте строки референса 0, строки текущего окна 1, обучите классификатор их различать и измерьте AUC на отложенных строках. AUC ≈ 0,5 значит, что окна похожи. Высокий AUC значит, что они различаются, и классификатор показывает, *где*: его важные признаки и примеры текущего окна, в которых он увереннее всего. Это тот же приём, что [adversarial validation](../data-splits-leakage/#detect), только во времени. Evidently использует его для текстовых столбцов: при референсе больше 1000 строк он сообщает о дрейфе, когда ROC AUC выше 0,55.
+
+    **Что сравнивала работа «Failing Loudly».** Rabanser, Günnemann и Lipton (NeurIPS 2019) построили двухшаговый пайплайн: уменьшить размерность, затем запустить двухвыборочный тест. Они пробовали: без уменьшения, PCA, разреженные случайные проекции, обученные и необученные автоэнкодеры, softmax-выходы классификатора меток (BBSDs), его жёсткие предсказания (BBSDh, с тестом хи-квадрат) и доменный классификатор (с биномиальным тестом). Тесты — MMD или отдельный тест KS на каждое измерение, объединённые поправкой Бонферрони. Они моделировали сдвиги на MNIST и CIFAR-10 (гауссов шум, повороты и масштаб, adversarial-примеры, удаление части класса) и брали от 10 до 10 000 примеров из нового распределения. Их выводы:
+
+    - лучшим в целом оказался **BBSDs: softmax-выходы обученной модели, тест KS по каждому классу и поправка Бонферрони**;
+    - несмотря на жёсткую поправку, набор одномерных тестов работал примерно так же, как многомерный MMD;
+    - доменный классификатор плохо работал на 100 примерах и меньше, догонял с ростом данных и был полезнее всего для *описания* сдвига и оценки, вредит ли он.
+
+    Хорошая новость для практики: модель, которая у вас уже есть, — сильный детектор дрейфа своих же входов. Помните, что это измерено на смоделированных сдвигах двух датасетов картинок.
+
+# ---------- quality without labels ----------
+h.nolabels: { en: "Is the model still good? Quality without labels", ru: "Модель всё ещё хорошая? Качество без меток" }
+nolabels.body:
+  en: |
+    The true metric needs labels, and labels are late or missing. A loan is repaid or not after months. A fraud label comes with the chargeback, weeks later. An LLM answer may never get a label at all. So you combine several weaker signals.
+
+    - **Proxy metrics** that arrive fast: clicks, complaints, manual overrides by operators, refunds, the share of cases sent to a human. They move with quality, but not exactly.
+    - **Delayed labels with backfill.** Join the labels to the logged predictions when they arrive, recompute the metric, and show the date from which each number is final (see [metrics in production](../metrics/#design)). For slowly maturing labels, compare cohorts at the same age: "fraud rate at 30 days" for every week.
+    - **The output distribution:** the score histogram and the share flagged at the current threshold. If the flag rate doubles overnight, something changed upstream.
+    - **Human review samples.** Every week, label a small random sample by hand. Stratify it: include low-score examples, or you will never see what the model misses. It is slow, but it is the only unbiased check when labels are selective.
+    - **For LLM applications:**
+      - grade a random sample of real traffic with an LLM judge or human raters (see [LLM-as-a-judge](../../llm/llm-evaluation/#judge) and [online evaluation](../../llm/llm-evaluation/#online));
+      - cluster the prompts by topic (embed them, cluster, track the share of each cluster and new clusters) to see what users ask now;
+      - watch the refusal rate, the fallback rate ("I don't know", hand-off to a human), regenerations, tool-call errors, and for [RAG](../../llm/rag/) the share of queries where retrieval found nothing relevant.
+  ru: |
+    Настоящей метрике нужны метки, а метки опаздывают или их нет вовсе. Кредит вернут или не вернут через месяцы. Метка фрода приходит с чарджбэком, через недели. У ответа LLM метки может не быть никогда. Поэтому сочетают несколько более слабых сигналов.
+
+    - **Прокси-метрики**, которые приходят быстро: клики, жалобы, ручные исправления операторов, возвраты, доля случаев, переданных человеку. Они движутся вместе с качеством, но не точно.
+    - **Отложенные метки с дозаполнением (backfill).** Присоединяйте метки к залогированным предсказаниям, когда они приходят, пересчитывайте метрику и показывайте дату, начиная с которой каждое число окончательное (см. [метрики в продакшене](../metrics/#design)). Для медленно «созревающих» меток сравнивайте когорты одного возраста: «доля фрода через 30 дней» для каждой недели.
+    - **Распределение выходов:** гистограмма оценок и доля отмеченных при текущем пороге. Если доля срабатываний за ночь удвоилась, что-то изменилось выше по потоку.
+    - **Выборки для ручной проверки.** Каждую неделю размечайте вручную небольшую случайную выборку. Стратифицируйте её: включайте примеры с низкой оценкой, иначе вы никогда не увидите, что модель пропускает. Это медленно, но это единственная несмещённая проверка, когда метки приходят выборочно.
+    - **Для LLM-приложений:**
+      - оценивайте случайную выборку реального трафика LLM-судьёй или людьми (см. [LLM-as-a-judge](../../llm/llm-evaluation/#judge) и [онлайн-оценку](../../llm/llm-evaluation/#online));
+      - кластеризуйте промпты по темам (эмбеддинги, кластеризация, доля каждого кластера и новые кластеры), чтобы видеть, о чём спрашивают сейчас;
+      - следите за долей отказов, долей запасных ответов («не знаю», передача человеку), перегенерациями, ошибками вызовов инструментов, а для [RAG](../../llm/rag/) — за долей запросов, где поиск не нашёл ничего релевантного.
+
+estimate.teaser: { en: "Estimating accuracy from the model's own confidence (NannyML's CBPE, Garg et al.'s ATC), and why every such method fails under concept drift.", ru: "Оценка accuracy по уверенности самой модели (CBPE из NannyML, ATC из Garg et al.) и почему любой такой метод ломается при concept drift." }
+estimate.body:
+  en: |
+    Can you estimate accuracy from the predictions alone? Sometimes, under assumptions.
+
+    **Confidence-based performance estimation (CBPE)**, as NannyML's documentation describes it: treat each calibrated score as the probability that the prediction is right, add these up into an *expected* confusion matrix (expected true and false positives and negatives), and compute accuracy, precision, recall or ROC AUC from it. No labels needed. The docs list the assumptions: the model returns well-calibrated probabilities (NannyML can recalibrate on reference data), there is no covariate shift to regions the model has not seen, and there is no concept drift. They say plainly that CBPE will not work under concept drift. For regression NannyML offers DLE (direct loss estimation): a second model learns to predict the first model's error.
+
+    **Average thresholded confidence (ATC)**, Garg et al. (ICLR 2022). On labelled source validation data, find a confidence threshold *t* such that the share of examples with confidence above *t* equals the validation accuracy. On the new, unlabelled data, predict accuracy as the share of examples above *t*. The score can be the maximum softmax probability or the negative entropy. Across their shifts and datasets ATC estimated target accuracy 2–4 times more accurately than earlier methods. The same paper proves the limit: without assumptions about the shift, target accuracy cannot be identified at all, because $p(y \mid x)$ may change arbitrarily; and no single method can be right under both covariate shift and label shift.
+
+    **Why they fail under concept drift.** All these methods read the model's *own* confidence. Under concept drift the inputs look familiar, so the model is as confident as ever, and it is confidently wrong. In the lab's concept-drift stream the inputs and the scores are identical to the healthy stream, so any confidence-based estimate would keep reporting about 0.84 while the real accuracy falls to 0.66. Use these estimates as an early signal under covariate shift, and keep real labels (even a small reviewed sample) as the ground truth.
+  ru: |
+    Можно ли оценить accuracy только по предсказаниям? Иногда, при допущениях.
+
+    **Оценка качества по уверенности (CBPE, confidence-based performance estimation)**, как её описывает документация NannyML: считайте каждую калиброванную оценку вероятностью того, что предсказание верно, сложите их в *ожидаемую* матрицу ошибок (ожидаемые истинно и ложно положительные и отрицательные) и посчитайте по ней accuracy, precision, recall или ROC AUC. Метки не нужны. Документация перечисляет допущения: модель выдаёт хорошо калиброванные вероятности (NannyML может перекалибровать её на референсе), нет сдвига входов в области, которых модель не видела, и нет concept drift. Там прямо сказано, что при concept drift CBPE работать не будет. Для регрессии в NannyML есть DLE (direct loss estimation): вторая модель учится предсказывать ошибку первой.
+
+    **Средняя уверенность выше порога (ATC, average thresholded confidence)**, Garg et al. (ICLR 2022). На размеченной валидации исходного распределения найдите порог уверенности *t*, при котором доля примеров с уверенностью выше *t* равна accuracy на валидации. На новых неразмеченных данных оцените accuracy как долю примеров выше *t*. Оценкой может быть максимальная вероятность softmax или отрицательная энтропия. На их сдвигах и датасетах ATC оценивал accuracy в 2–4 раза точнее прежних методов. Та же статья доказывает предел: без допущений о сдвиге accuracy на новом распределении вообще нельзя определить, потому что $p(y \mid x)$ может измениться как угодно; и ни один метод не может быть прав одновременно при covariate shift и при label shift.
+
+    **Почему они ломаются при concept drift.** Все эти методы читают *собственную* уверенность модели. При concept drift входы выглядят знакомо, поэтому модель уверена, как всегда, — и уверенно ошибается. В потоке с concept drift из лаборатории входы и оценки те же, что в здоровом потоке, поэтому любая оценка по уверенности продолжала бы показывать около 0,84, а настоящая accuracy падает до 0,66. Используйте такие оценки как ранний сигнал при covariate shift, а истиной считайте настоящие метки (хотя бы небольшую проверенную вручную выборку).
+
+# ---------- alerting ----------
+h.alerts: { en: "Alerts that people trust", ru: "Алерты, которым верят" }
+alerts.teaser: { en: "Thresholds from history and seasonality, window sizes (detection delay vs false alarms), severity, owners and runbooks, alert fatigue, and sequential change detection.", ru: "Пороги по истории и сезонности, размер окна (задержка обнаружения против ложных тревог), уровни важности, владельцы и runbook, усталость от алертов и последовательное обнаружение изменений." }
+alerts.body:
+  en: |
+    An alert that fires every week for nothing teaches the team to ignore it. Then it misses the real incident. So design alerts for trust first.
+
+    - **Thresholds from historical variation.** Replay the statistic over past healthy months and set the threshold above its normal range. Compare like with like: a Monday with past Mondays, December with last December, or use a reference window of whole weeks (in the lab, a 4-week reference and a 7-day window cancel the weekly pattern).
+    - **Window size is a trade-off between detection delay and false alarms.** A short window reacts fast but is noisy; a long one is stable but slow. In the lab's default run: with a 1-day window PSI catches the upstream bug on its first day but raises 8 false alarms before it; with 7 days it alerts 2 days after the bug with none; with 14 days, 5 days after. Pick the window from the cost of a late alert against the cost of a false one.
+    - **Severity levels with owners and runbooks.** *Page* someone only for things that need action now and have a clear first step: a broken schema, a jump in null rate, a doubled prediction rate, a rising fallback rate, an SLO burning fast (see [SLOs](../model-serving/#release)). Send slower drifts to a *ticket* or a daily report. Every alert names an owner and links a runbook: what to check first, how to roll back, whom to call.
+    - **Alert fatigue.** Track how many alerts led to real action. Delete, retune or merge the ones that never do. Review the list every month.
+    - **Dashboards vs pages.** Dashboards are for looking when you have a question; pages are for waking someone up. Most drift statistics belong on dashboards. A page must be rare, actionable and almost always right.
+
+    **Sequential change detection.** A per-day threshold looks at each day alone. A *CUSUM* chart keeps a running sum of deviations from the target, so a small shift that persists builds up until it crosses a limit. The NIST/SEMATECH e-Handbook notes that CUSUM charts are more efficient than Shewhart (per-point) charts for small shifts, about 2σ or less, and gives rules of thumb: subtract a reference value *k* of about half the shift you want to detect, and signal when the sum passes *h* ≈ 4–5 (in σ units).
+  ru: |
+    Алерт, который каждую неделю срабатывает впустую, учит команду его игнорировать. А потом пропускает настоящий инцидент. Поэтому алерты проектируют прежде всего ради доверия.
+
+    - **Пороги по историческим колебаниям.** Прогоните статистику по прошлым здоровым месяцам и поставьте порог выше её обычного диапазона. Сравнивайте сопоставимое: понедельник с прошлыми понедельниками, декабрь с прошлым декабрём — или берите референсное окно из целых недель (в лаборатории 4-недельный референс и 7-дневное окно гасят недельный цикл).
+    - **Размер окна — компромисс между задержкой обнаружения и ложными тревогами.** Короткое окно реагирует быстро, но шумит; длинное стабильно, но медленно. В прогоне лаборатории по умолчанию: с окном в 1 день PSI ловит поломку выше по потоку в первый же день, но до неё даёт 8 ложных тревог; с окном в 7 дней срабатывает через 2 дня после поломки без ложных; с 14 днями — через 5 дней. Выбирайте окно, сравнивая цену позднего алерта с ценой ложного.
+    - **Уровни важности с владельцами и runbook.** *Будите* человека (page) только по тому, что требует действий сейчас и имеет понятный первый шаг: сломанная схема, скачок доли пустых значений, удвоившаяся доля срабатываний, растущая доля запасных ответов, быстро сгорающий SLO (см. [SLO](../model-serving/#release)). Медленный дрейф отправляйте в тикет или ежедневный отчёт. У каждого алерта есть владелец и ссылка на runbook: что проверить первым, как откатить, кому звонить.
+    - **Усталость от алертов (alert fatigue).** Считайте, сколько алертов привели к реальным действиям. Удаляйте, перенастраивайте или объединяйте те, что не приводят никогда. Пересматривайте список каждый месяц.
+    - **Дашборды против вызовов.** Дашборды нужны, чтобы посмотреть, когда есть вопрос; вызовы (pages) — чтобы разбудить человека. Большинству статистик дрейфа место на дашбордах. Вызов должен быть редким, требовать действия и почти всегда быть правым.
+
+    **Последовательное обнаружение изменений.** Порог на каждый день смотрит на каждый день отдельно. Карта *CUSUM* ведёт накопленную сумму отклонений от целевого значения, поэтому небольшой, но устойчивый сдвиг копится, пока не пересечёт предел. Справочник NIST/SEMATECH e-Handbook отмечает, что карты CUSUM эффективнее карт Шухарта (по отдельным точкам) для небольших сдвигов, примерно 2σ и меньше, и даёт эмпирические правила: вычитайте опорное значение *k*, равное примерно половине сдвига, который хотите поймать, и сигнализируйте, когда сумма превысит *h* ≈ 4–5 (в единицах σ).
+
+# ---------- retraining ----------
+h.retrain: { en: "Retraining policy", ru: "Политика переобучения" }
+retrain.body:
+  en: |
+    When should a model be retrained? Three policies:
+
+    - **Scheduled:** every night, week or month. Simple to run and to staff. It wastes compute when nothing changed and reacts slowly when something did.
+    - **Triggered:** retrain when a monitor says so: quality on fresh labels below a floor, or a large drift in important features. It reacts to change, but it needs monitors you trust, and a trigger on a broken pipeline retrains on the bug.
+    - **Continuous (online learning):** update the model on every new batch or event. Fastest to adapt, common in ads and recommendations. It is the hardest to keep safe: one bad batch moves the model at once, and there is no fixed version to test.
+
+    **Measure how fast the model goes stale** before you pick a cadence. Run a backtest: train on data up to period *t*, then test on period *t + k* for several *k* (1, 2, 4, 8, 12 weeks). Plot the metric against the model's age. Repeat for several starting points *t*, because one period can be unusual. If quality drops 2 points in the first week and then flattens, daily retraining may pay off. If it is flat for three months, a monthly schedule is enough. Compare the gain with the cost of each retrain: compute, evaluation, review and the risk of a bad release.
+
+    **Champion–challenger gates.** A retrained model is a new release. It must beat the current model (the champion) on the same recent test data and on important slices, pass latency and memory checks, and go through shadow and canary steps (see [release policy](../model-serving/#release) and [deployment strategies](../model-serving/#deploy)). Automate the gates for routine retrains; let humans review new features and new architectures.
+  ru: |
+    Когда переобучать модель? Три политики:
+
+    - **По расписанию:** каждую ночь, неделю или месяц. Просто запускать и обслуживать. Тратит вычисления впустую, когда ничего не изменилось, и медленно реагирует, когда изменилось.
+    - **По триггеру:** переобучать, когда об этом говорит монитор: качество на свежих метках ниже порога или большой дрейф важных признаков. Реагирует на изменения, но нужны мониторы, которым вы верите, а триггер на сломанном пайплайне переобучит модель на баге.
+    - **Непрерывно (online learning):** обновлять модель на каждой новой порции или событии. Быстрее всего подстраивается, часто встречается в рекламе и рекомендациях. Сложнее всего удержать в безопасности: одна плохая порция сразу сдвигает модель, и нет фиксированной версии, которую можно проверить.
+
+    **Измерьте, как быстро модель устаревает**, прежде чем выбирать частоту. Сделайте бэктест: обучите на данных до периода *t* и проверьте на периоде *t + k* для нескольких *k* (1, 2, 4, 8, 12 недель). Постройте график метрики от возраста модели. Повторите для нескольких стартовых точек *t*, потому что один период может оказаться необычным. Если за первую неделю качество падает на 2 пункта, а потом выходит на плато, ежедневное переобучение может окупиться. Если три месяца всё ровно, хватит ежемесячного расписания. Сравните выигрыш с ценой каждого переобучения: вычисления, оценка, ревью и риск плохого релиза.
+
+    **Проверки champion–challenger.** Переобученная модель — это новый релиз. Она должна обойти текущую модель (champion) на одних и тех же свежих тестовых данных и на важных срезах, пройти проверки задержки и памяти, затем шаги shadow и canary (см. [политику релизов](../model-serving/#release) и [стратегии выкатки](../model-serving/#deploy)). Для рутинных переобучений автоматизируйте проверки; новые признаки и новые архитектуры пусть смотрят люди.
+
+retraindeep.teaser: { en: "What to do under each kind of shift, and feedback loops: the model changes the data it is later trained on. Holdout traffic and exploration.", ru: "Что делать при каждом виде сдвига, и петли обратной связи: модель меняет данные, на которых её потом учат. Контрольный трафик без модели и исследование (exploration)." }
+retraindeep.body:
+  en: |
+    **Match the response to the shift** (details in [kinds of shift](#shift)):
+
+    - label shift: re-estimate the class shares, then recalibrate or move the threshold; no retraining needed;
+    - concept drift: retrain on recent labels, weight recent data more or drop data from before the change;
+    - covariate shift inside the training range: usually nothing; outside it, collect and label data there first;
+    - a broken pipeline: fix and backfill; do not retrain.
+
+    **Feedback loops.** A deployed model changes the data you will train the next model on.
+
+    - A fraud model blocks a payment, so you never learn whether it was fraud. The next model is trained only on payments the old model let through.
+    - A recommender shows some items and not others. Clicks exist only for shown items, so the next model learns the old model's taste (see [offline vs online](../data-splits-leakage/#online)).
+    - A credit model rejects applicants, who then never get a "repaid" label.
+
+    Over time the model can lock itself in: it is never shown the cases where it was wrong.
+
+    **Fixes:**
+
+    - **A holdout that the model does not act on.** Send a small random share of traffic, say 1%, to a default policy (no model, or a simple rule), and keep it for months. It gives unbiased labels for the whole population and a fixed baseline for the model's value. It costs real money (the fraud you did not block in that 1%), so size it on purpose and get it approved.
+    - **Exploration.** With a small probability, take a random action (show a random item, let a borderline payment through) and log the probability of each action. These logs allow off-policy estimates such as inverse propensity weighting (see [offline vs online](../data-splits-leakage/#online)).
+    - Log what the model *decided* and what it *could* have decided, so the training set can be corrected later.
+  ru: |
+    **Подбирайте реакцию под сдвиг** (подробности в [видах сдвига](#shift)):
+
+    - label shift: заново оцените доли классов, потом перекалибруйте модель или сдвиньте порог; переобучать не нужно;
+    - concept drift: переобучайте на свежих метках, давайте свежим данным больший вес или выбросьте данные до изменения;
+    - covariate shift внутри диапазона обучения: обычно ничего; за его пределами — сначала соберите и разметьте данные там;
+    - сломанный пайплайн: почините и пересчитайте задним числом; не переобучайте.
+
+    **Петли обратной связи (feedback loops).** Выкаченная модель меняет данные, на которых вы будете учить следующую модель.
+
+    - Модель фрода блокирует платёж — и вы никогда не узнаете, был ли это фрод. Следующую модель учат только на платежах, которые пропустила старая.
+    - Рекомендательная система показывает одни товары и не показывает другие. Клики есть только у показанных, поэтому следующая модель выучивает вкус старой (см. [офлайн против онлайна](../data-splits-leakage/#online)).
+    - Кредитная модель отказывает заявителям, и они никогда не получат метку «вернул».
+
+    Со временем модель может запереть сама себя: ей никогда не показывают случаи, где она ошибалась.
+
+    **Что делать:**
+
+    - **Контрольная группа, на которую модель не влияет (holdout).** Отправляйте небольшую случайную долю трафика, скажем 1%, в политику по умолчанию (без модели или с простым правилом) и держите её месяцами. Она даёт несмещённые метки для всей популяции и постоянный базовый уровень, чтобы мерить пользу модели. Это стоит реальных денег (фрод, который вы не заблокировали в этом 1%), поэтому задавайте её размер осознанно и согласовывайте.
+    - **Исследование (exploration).** С небольшой вероятностью делайте случайное действие (покажите случайный товар, пропустите пограничный платёж) и логируйте вероятность каждого действия. Такие логи позволяют делать off-policy оценки, например inverse propensity weighting (см. [офлайн против онлайна](../data-splits-leakage/#online)).
+    - Логируйте, что модель *решила* и что *могла бы* решить, чтобы обучающую выборку можно было потом поправить.
+
+# ---------- A/B tests ----------
+h.ab: { en: "A/B tests: design", ru: "A/B-тесты: дизайн" }
+ab.body:
+  en: |
+    An **online controlled experiment** (A/B test) splits users at random into a control group (the current system, A) and a treatment group (the change, B), runs both at the same time, and compares a metric. Randomisation is what makes it causal: the groups differ only by the change, so seasonality, campaigns and news hit both equally. A before/after comparison has none of that protection.
+
+    The standard references are Kohavi, Tang and Xu, *Trustworthy Online Controlled Experiments* (2020), and the earlier survey by Kohavi, Longbotham, Sommerfield and Henne, "Controlled experiments on the web: survey and practical guide" (Data Mining and Knowledge Discovery, 2009). The points below with a citation come from the papers named.
+
+    **The randomisation unit.** What gets assigned to A or B: a user (most common), a session, a single request or page view, or a larger cluster (a company account, a city).
+
+    - Users usually must see one version consistently. If a user flips between two rankers on every request, you measure a mix, and users notice.
+    - Request-level randomisation gives more units and more power, but only for changes a user cannot notice across requests (for example, back-end latency).
+    - **The analysis unit must match the randomisation unit, or the variance must account for the difference.** Suppose you randomise by user but measure click-through rate as clicks / page views. Page views of one user are correlated, so the usual formula that treats page views as independent gives too small a variance and too many "significant" results. Crook et al. (KDD 2009, "Seven Pitfalls…") list this as pitfall 3: "using standard statistical formulas for computations of variance and power". The fix is the **delta method** (Deng, Knoblich and Lu, 2018, "Applying the Delta Method in Metric Analytics"): write the metric as a ratio of two per-user averages, $\bar Y = \bar S / \bar N$ (mean clicks per user over mean page views per user), and use
+
+      $$
+      \operatorname{Var}(\bar Y) \approx \frac{1}{K\,\mu_N^2}\left(\sigma_S^2 - 2\,\frac{\mu_S}{\mu_N}\,\sigma_{SN} + \frac{\mu_S^2}{\mu_N^2}\,\sigma_N^2\right)
+      $$
+
+      where $K$ is the number of users, $S$ and $N$ are one user's clicks and page views, and $\mu$, $\sigma^2$, $\sigma_{SN}$ are their means, variances and covariance across users. In words: compute the variance at the level where randomness happens (users), including how much the number of page views per user varies.
+
+    **Metrics: primary, guardrails, OEC.**
+
+    - One **primary metric** decides the test, chosen before it starts.
+    - **Guardrail metrics** must not get worse: latency, errors, crashes, revenue, unsubscribes, complaints (see [north-star and guardrails](../metrics/#design)). Add *trust* guardrails that check the experiment itself, such as the sample ratio below.
+    - Kohavi et al. (2009) define the **OEC (overall evaluation criterion)** as "a quantitative measure of the experiment's objective" and recommend a single metric, possibly a weighted combination of objectives, that includes factors predicting long-term goals rather than short-term ones like clicks.
+  ru: |
+    **Онлайн-контролируемый эксперимент (online controlled experiment, A/B-тест)** случайно делит пользователей на контрольную группу (текущая система, A) и тестовую (изменение, B), запускает обе одновременно и сравнивает метрику. Причинность даёт именно случайное разбиение: группы отличаются только изменением, поэтому сезонность, рекламные кампании и новости действуют на обе одинаково. Сравнение «до/после» такой защиты не имеет.
+
+    Стандартные источники: книга Kohavi, Tang и Xu «Trustworthy Online Controlled Experiments» (2020) и более ранний обзор Kohavi, Longbotham, Sommerfield и Henne «Controlled experiments on the web: survey and practical guide» (Data Mining and Knowledge Discovery, 2009). Пункты ниже со ссылкой взяты из названных работ.
+
+    **Единица рандомизации (randomisation unit).** То, что попадает в A или B: пользователь (чаще всего), сессия, отдельный запрос или просмотр страницы, или более крупный кластер (аккаунт компании, город).
+
+    - Обычно пользователь должен стабильно видеть одну версию. Если на каждом запросе он перескакивает между двумя ранкерами, вы измеряете смесь, и пользователи это замечают.
+    - Рандомизация по запросам даёт больше единиц и больше мощности, но только для изменений, которые пользователь не заметит между запросами (например, задержка бэкенда).
+    - **Единица анализа должна совпадать с единицей рандомизации, иначе дисперсия должна учитывать разницу.** Допустим, вы рандомизируете по пользователям, а меряете CTR как клики / просмотры страниц. Просмотры одного пользователя коррелированы, поэтому обычная формула, которая считает просмотры независимыми, даёт слишком маленькую дисперсию и слишком много «значимых» результатов. Crook et al. (KDD 2009, «Seven Pitfalls…») называют это ловушкой 3: «использовать стандартные статистические формулы для дисперсии и мощности». Исправление — **дельта-метод (delta method)** (Deng, Knoblich и Lu, 2018, «Applying the Delta Method in Metric Analytics»): запишите метрику как отношение двух средних по пользователям, $\bar Y = \bar S / \bar N$ (среднее число кликов на пользователя, делённое на среднее число просмотров), и используйте
+
+      $$
+      \operatorname{Var}(\bar Y) \approx \frac{1}{K\,\mu_N^2}\left(\sigma_S^2 - 2\,\frac{\mu_S}{\mu_N}\,\sigma_{SN} + \frac{\mu_S^2}{\mu_N^2}\,\sigma_N^2\right)
+      $$
+
+      где $K$ — число пользователей, $S$ и $N$ — клики и просмотры одного пользователя, а $\mu$, $\sigma^2$, $\sigma_{SN}$ — их средние, дисперсии и ковариация по пользователям. Словами: считайте дисперсию на том уровне, где живёт случайность (пользователи), с учётом того, насколько меняется число просмотров на пользователя.
+
+    **Метрики: основная, guardrails, OEC.**
+
+    - Одна **основная метрика (primary metric)** решает исход теста; её выбирают до старта.
+    - **Защитные метрики (guardrail metrics)** не должны ухудшиться: задержка, ошибки, падения, выручка, отписки, жалобы (см. [north-star и guardrails](../metrics/#design)). Добавьте guardrails *доверия*, которые проверяют сам эксперимент, например соотношение размеров групп ниже.
+    - Kohavi et al. (2009) определяют **OEC (overall evaluation criterion)** как «количественную меру цели эксперимента» и советуют одну метрику, возможно взвешенную комбинацию целей, которая включает факторы, предсказывающие долгосрочные цели, а не краткосрочные вроде кликов.
+
+h.size: { en: "Sample size, MDE and test length", ru: "Размер выборки, MDE и длительность теста" }
+size.body:
+  en: |
+    Before the test, decide the smallest effect worth detecting and compute how many users that needs.
+
+    - **MDE (minimum detectable effect):** the smallest true effect the test will detect with the chosen power. Smaller effects may exist, but the test will usually miss them.
+    - **α (significance level):** the false-positive rate when there is no effect, usually 0.05, two-sided.
+    - **Power (1 − β):** the chance to detect a true effect of size MDE, usually 0.8. So one in five real effects of exactly that size is missed.
+
+    **For a mean** with per-user standard deviation σ and an effect δ, the users per arm are
+
+    $$
+    n \approx \frac{2\,(z_{1-\alpha/2} + z_{1-\beta})^2\,\sigma^2}{\delta^2}
+    $$
+
+    In words: the difference between the arms must be about $z_{1-\alpha/2} + z_{1-\beta} = 1.96 + 0.84 \approx 2.8$ standard errors, and the standard error of a difference of two means is $\sigma\sqrt{2/n}$. With α = 0.05 and 80% power, $2 \times 2.8^2 \approx 15.7$, so $n \approx 16\,\sigma^2/\delta^2$. That is the rule of thumb in Kohavi et al. (2009), who add: replace 16 by 21 for 90% power.
+
+    **For a conversion rate** from $p_1$ to $p_2$, each arm has its own variance $p(1-p)$:
+
+    $$
+    n \approx \frac{(z_{1-\alpha/2} + z_{1-\beta})^2\,\big[p_1(1-p_1) + p_2(1-p_2)\big]}{(p_2 - p_1)^2}
+    $$
+
+    **Worked example.** Baseline conversion 5%. You want to detect a 5% relative lift, so $p_2 = 5.25\%$ and $\delta = 0.0025$.
+
+    $$
+    n \approx \frac{7.849 \times (0.0475 + 0.0497)}{0.0025^2} = \frac{7.849 \times 0.0972}{6.25 \times 10^{-6}} \approx 122{,}100 \text{ users per arm}
+    $$
+
+    Kohavi's shortcut gives $16 \times 0.0475 / 0.0025^2 = 121{,}600$, almost the same. With 20,000 new users per arm per day that is 6.1 days; run 7, a full week. Kohavi et al. recommend at least a week or two, continuing in whole weeks, so that day-of-week effects even out.
+
+    **What moves n:**
+
+    - $n \propto 1/\delta^2$: halving the MDE to 2.5% relative needs about 4 times the users, ≈ 483,000 per arm.
+    - Rare conversions need more users: the relative noise $\sqrt{p(1-p)}/p$ grows as $p$ falls.
+    - **Unequal splits cost time.** Kohavi et al. (2009) give the running-time multiplier relative to 50/50 as $1/(4p(1-p))$ when the treatment gets a share $p$: a 99/1 split runs about 25 times longer.
+
+    **How this relates to a canary.** The [canary page](../model-serving/#canary) asks "did the error rate get worse?" with a *one-sided* test against a baseline that is known almost exactly (it has 99% of traffic). For 1% → 1.2% errors it needs about 16,300 canary requests. The same change as an equal-split, two-sided A/B test needs about 42,700 users *per arm*. The A/B test is bigger because it is two-sided (1.96 instead of 1.645) and because both arms are noisy. A canary is a safety check during a ramp; an A/B test is a fixed-horizon measurement of value.
+  ru: |
+    До старта теста решите, какой наименьший эффект стоит обнаруживать, и посчитайте, сколько для этого нужно пользователей.
+
+    - **MDE (minimum detectable effect, минимальный обнаруживаемый эффект):** наименьший настоящий эффект, который тест обнаружит с выбранной мощностью. Эффекты меньше могут существовать, но тест обычно их пропустит.
+    - **α (уровень значимости):** доля ложных срабатываний, когда эффекта нет, обычно 0,05, двусторонний тест.
+    - **Мощность (power, 1 − β):** вероятность обнаружить настоящий эффект размера MDE, обычно 0,8. То есть каждый пятый настоящий эффект ровно такого размера пропускается.
+
+    **Для среднего** со стандартным отклонением σ на пользователя и эффектом δ нужно пользователей на группу:
+
+    $$
+    n \approx \frac{2\,(z_{1-\alpha/2} + z_{1-\beta})^2\,\sigma^2}{\delta^2}
+    $$
+
+    Словами: разница между группами должна быть примерно $z_{1-\alpha/2} + z_{1-\beta} = 1.96 + 0.84 \approx 2.8$ стандартной ошибки, а стандартная ошибка разности двух средних равна $\sigma\sqrt{2/n}$. При α = 0,05 и мощности 80% $2 \times 2.8^2 \approx 15.7$, поэтому $n \approx 16\,\sigma^2/\delta^2$. Это эмпирическое правило из Kohavi et al. (2009); там же сказано: для мощности 90% замените 16 на 21.
+
+    **Для конверсии** из $p_1$ в $p_2$ у каждой группы своя дисперсия $p(1-p)$:
+
+    $$
+    n \approx \frac{(z_{1-\alpha/2} + z_{1-\beta})^2\,\big[p_1(1-p_1) + p_2(1-p_2)\big]}{(p_2 - p_1)^2}
+    $$
+
+    **Пример.** Базовая конверсия 5%. Вы хотите поймать относительный рост на 5%, то есть $p_2 = 5.25\%$ и $\delta = 0.0025$.
+
+    $$
+    n \approx \frac{7.849 \times (0.0475 + 0.0497)}{0.0025^2} = \frac{7.849 \times 0.0972}{6.25 \times 10^{-6}} \approx 122{,}100 \text{ users per arm}
+    $$
+
+    Сокращённое правило Kohavi даёт $16 \times 0.0475 / 0.0025^2 = 121{,}600$, почти то же самое. При 20 000 новых пользователей на группу в день это 6,1 дня; запускайте на 7, полную неделю. Kohavi et al. советуют минимум неделю-две и продлевать целыми неделями, чтобы эффекты дня недели усреднились.
+
+    **Что двигает n:**
+
+    - $n \propto 1/\delta^2$: если уменьшить MDE вдвое, до 2,5% относительных, нужно примерно в 4 раза больше пользователей, ≈ 483 000 на группу.
+    - Редким конверсиям нужно больше пользователей: относительный шум $\sqrt{p(1-p)}/p$ растёт, когда $p$ падает.
+    - **Неравное разбиение стоит времени.** Kohavi et al. (2009) дают множитель длительности относительно 50/50: $1/(4p(1-p))$, когда тестовая группа получает долю $p$. Разбиение 99/1 идёт примерно в 25 раз дольше.
+
+    **Как это связано с canary.** [Страница про canary](../model-serving/#canary) спрашивает «стала ли доля ошибок хуже?» *односторонним* тестом против базового уровня, известного почти точно (у него 99% трафика). Для 1% → 1,2% ошибок ей нужно около 16 300 запросов в canary. То же изменение в A/B-тесте с равными группами и двусторонним тестом требует около 42 700 пользователей *на группу*. A/B-тест больше, потому что он двусторонний (1,96 вместо 1,645) и потому что шумят обе группы. Canary — проверка безопасности во время раскатки; A/B-тест — измерение пользы с фиксированным горизонтом.
+size.after:
+  en: |
+    The A/A simulation uses the normal approximation: each day adds the same amount of data to both arms, and the running z-score is a scaled random walk. Under that approximation the false-positive rate of peeking depends only on the number of looks, not on the traffic. That is why the daily-users slider changes the test length (and so the number of looks), but not the shape of the curve.
+  ru: |
+    Симуляция A/A использует нормальное приближение: каждый день добавляет в обе группы одинаковое количество данных, а текущая z-оценка — отмасштабированное случайное блуждание. В этом приближении доля ложных срабатываний при подглядывании зависит только от числа взглядов, а не от трафика. Поэтому ползунок пользователей в день меняет длительность теста (а значит, число взглядов), но не форму кривой.
+
+h.pitfalls: { en: "A/B pitfalls: sample ratio mismatch, peeking, many metrics", ru: "Ловушки A/B: несовпадение долей групп, подглядывание, много метрик" }
+pitfalls.body:
+  en: |
+    **Sample ratio mismatch (SRM).** You planned a 50/50 split and got 50,500 vs 49,500 users. Chance? Use a chi-square test with one degree of freedom against the planned ratio:
+
+    $$
+    \chi^2 = \sum \frac{(O - E)^2}{E} = \frac{500^2}{50{,}000} + \frac{500^2}{50{,}000} = 10, \qquad p = \operatorname{erfc}\!\big(\sqrt{\chi^2/2}\big) = \operatorname{erfc}(\sqrt{5}) \approx 0.0016
+    $$
+
+    In words: a 1% imbalance on 100,000 users happens by chance about once in 640 tests. The check runs on every experiment, so use a strict threshold (for example 0.001) to avoid stopping good tests; a value like 0.0016 is a reason to investigate before trusting the result. Fabijan et al. (KDD 2019, "Diagnosing Sample Ratio Mismatch in Online Controlled Experiments") give the scale: a 50.2/49.8 split (821,588 vs 815,482 users) has a chance probability below 1 in 500,000; about 6% of experiments at Microsoft had an SRM; and an SRM "in most cases completely invalidates experiment results". Their taxonomy, by where the users were lost:
+
+    - **assignment:** a bug in the assignment service, or hash seeds correlated with another experiment;
+    - **execution:** the treatment crashes or loads more slowly, so some users never log an exposure;
+    - **log processing:** in their example, a bot filter removed the *most engaged* treatment users, because the new feature made them click so much that they looked like bots. Accounting for it flipped the result;
+    - **analysis:** a wrong trigger or filter condition, missing logging for control;
+    - **interference:** a marketing link pointed straight at one variant.
+
+    Find the cause. Do not just reweight the groups: the lost users are rarely random.
+
+    **Peeking.** Checking the p-value every day and stopping at the first p < 0.05 is many tests in a row, and each look gives noise one more chance to cross the line. In a simulation of A/A tests (no real effect) with 14 daily looks at α = 0.05, about 22% of tests "win" at some point, against the planned 5% (the lab below lets you vary the number of looks). Johari, Pekelis and Walsh ("Always Valid Inference", 2015/2019) write that with continuous monitoring, "even with 10,000 samples", the false-positive rate can easily grow fivefold. Fixes:
+
+    - **Fixed horizon.** Compute n and the length before the test, and read the result once at the end. Dashboards during the test are for health (SRM, crashes, guardrails), not for the decision.
+    - **Group sequential designs.** Plan a few interim looks in advance, each with a stricter threshold, so the total false-positive rate stays at α. *Alpha spending* (Lan and DeMets, 1983) spreads α over the looks as a function of the share of data collected. Spotify's experimentation platform uses this, and in its comparison such tests had the highest power when the maximum sample size could be estimated.
+    - **Always-valid inference.** Johari et al. build p-values and confidence intervals that stay valid at *any* stopping time, from the mixture sequential probability ratio test (mSPRT): stop the first time a mixture of likelihood ratios of the alternative to the null crosses a threshold. You may look as often as you like; you pay with some power compared with a well-planned fixed or group sequential test.
+
+    **Many metrics and many variants.** With 20 independent metrics each tested at 5%, a useless change "wins" on at least one with probability $1 - 0.95^{20} \approx 64\%$. Pick one primary metric in advance, treat the rest as guardrails and diagnostics, and correct for multiple tests (Bonferroni, or false-discovery-rate control such as Benjamini–Hochberg). Several variants against one control add comparisons too, and the variant with the best observed result is usually luckier than it is good: expect its effect to shrink when you re-test.
+  ru: |
+    **Несовпадение долей групп (SRM, sample ratio mismatch).** Планировали 50/50, получили 50 500 против 49 500 пользователей. Случайность? Примените хи-квадрат с одной степенью свободы против запланированного соотношения:
+
+    $$
+    \chi^2 = \sum \frac{(O - E)^2}{E} = \frac{500^2}{50{,}000} + \frac{500^2}{50{,}000} = 10, \qquad p = \operatorname{erfc}\!\big(\sqrt{\chi^2/2}\big) = \operatorname{erfc}(\sqrt{5}) \approx 0.0016
+    $$
+
+    Словами: перекос на 1% на 100 000 пользователей случайно бывает примерно раз на 640 тестов. Проверка идёт на каждом эксперименте, поэтому берите строгий порог (например, 0,001), чтобы не останавливать хорошие тесты; значение вроде 0,0016 — повод разобраться, прежде чем верить результату. Fabijan et al. (KDD 2019, «Diagnosing Sample Ratio Mismatch in Online Controlled Experiments») дают масштаб: у разбиения 50,2/49,8 (821 588 против 815 482 пользователей) вероятность случайности меньше 1 на 500 000; примерно в 6% экспериментов в Microsoft был SRM; и SRM «в большинстве случаев полностью обесценивает результаты эксперимента». Их классификация — по тому, где потерялись пользователи:
+
+    - **назначение (assignment):** баг в сервисе назначения групп или хэш-сиды, коррелированные с другим экспериментом;
+    - **исполнение (execution):** тестовая версия падает или грузится медленнее, и часть пользователей так и не логирует показ;
+    - **обработка логов (log processing):** в их примере фильтр ботов удалил *самых активных* пользователей тестовой группы, потому что новая функция заставляла их кликать так много, что они стали похожи на ботов. Учёт этого перевернул результат;
+    - **анализ (analysis):** неверное условие триггера или фильтра, нет логирования в контрольной группе;
+    - **вмешательство (interference):** рекламная ссылка вела прямо на один вариант.
+
+    Найдите причину. Не перевзвешивайте группы: потерянные пользователи редко бывают случайными.
+
+    **Подглядывание (peeking).** Проверять p-value каждый день и останавливаться на первом p < 0,05 — это много тестов подряд, и каждый взгляд даёт шуму ещё один шанс пересечь черту. В симуляции A/A-тестов (настоящего эффекта нет) с 14 ежедневными взглядами при α = 0,05 примерно 22% тестов в какой-то момент «выигрывают» вместо запланированных 5% (в лаборатории ниже число взглядов можно менять). Johari, Pekelis и Walsh («Always Valid Inference», 2015/2019) пишут, что при непрерывном наблюдении «даже при 10 000 наблюдений» доля ложных срабатываний легко растёт в пять раз. Что делать:
+
+    - **Фиксированный горизонт.** Посчитайте n и длительность до теста и прочитайте результат один раз в конце. Дашборды во время теста — для здоровья (SRM, падения, guardrails), а не для решения.
+    - **Групповые последовательные дизайны (group sequential).** Заранее запланируйте несколько промежуточных взглядов, каждый с более строгим порогом, чтобы общая доля ложных срабатываний осталась α. *Alpha spending* (Lan и DeMets, 1983) распределяет α по взглядам в зависимости от доли собранных данных. Так работает платформа экспериментов Spotify, и в её сравнении такие тесты давали наибольшую мощность, когда максимальный размер выборки можно было оценить.
+    - **Всегда корректный вывод (always-valid inference).** Johari et al. строят p-value и доверительные интервалы, которые корректны при *любом* моменте остановки, на основе mSPRT (mixture sequential probability ratio test): остановитесь, когда смесь отношений правдоподобия альтернативы к нулевой гипотезе впервые пересечёт порог. Смотреть можно сколько угодно часто; платите немного мощностью по сравнению с хорошо спланированным фиксированным или групповым последовательным тестом.
+
+    **Много метрик и много вариантов.** При 20 независимых метриках, каждая на уровне 5%, бесполезное изменение «выигрывает» хотя бы по одной с вероятностью $1 - 0.95^{20} \approx 64\%$. Заранее выберите одну основную метрику, остальные считайте guardrails и диагностикой и делайте поправку на множественные проверки (Бонферрони или контроль доли ложных открытий, например Benjamini–Hochberg). Несколько вариантов против одного контроля тоже добавляют сравнений, а вариант с лучшим наблюдаемым результатом обычно скорее удачлив, чем хорош: ждите, что при повторной проверке его эффект уменьшится.
+
+cuped.teaser: { en: "CUPED (Deng, Xu, Kohavi & Walker, 2013): subtract what pre-experiment data already predicts. θ = cov(Y, X)/var(X), variance × (1 − ρ²), with worked numbers.", ru: "CUPED (Deng, Xu, Kohavi и Walker, 2013): вычесть то, что уже предсказывают данные до эксперимента. θ = cov(Y, X)/var(X), дисперсия × (1 − ρ²), с разобранными числами." }
+cuped.body:
+  en: |
+    Much of the noise in a per-user metric comes from *who the user is*: heavy users have many sessions in both arms. If you know each user's value before the test, you can remove that part.
+
+    **CUPED** (Controlled-experiment Using Pre-Experiment Data), Deng, Xu, Kohavi and Walker (WSDM 2013). Let $Y$ be the metric during the test and $X$ a covariate from before it, usually the same metric over a pre-period. Use
+
+    $$
+    Y_{\text{cv}} = Y - \theta\,(X - \bar X), \qquad \theta = \frac{\operatorname{cov}(Y, X)}{\operatorname{var}(X)}, \qquad \operatorname{var}(Y_{\text{cv}}) = \operatorname{var}(Y)\,(1 - \rho^2)
+    $$
+
+    In words: predict each user's test value from their pre-period value with a straight line, and analyse what is left over. $\rho$ is the correlation between $X$ and $Y$. The best $\theta$ is the ordinary least-squares slope.
+
+    **Why the effect keeps its meaning.** $X$ was measured before anyone saw the treatment, so randomisation makes its mean the same in both arms. Subtracting $\theta(X - \bar X)$ with the *same* θ in both arms (the paper estimates it on the pooled data) changes the difference of the means by zero on average. The estimate is still the treatment effect on $Y$, in $Y$'s units; only its noise is smaller.
+
+    **Worked numbers.**
+
+    - One user: $\theta = 0.8$, the pre-period mean is $\bar X = 4$ sessions, this user had $X = 10$ and $Y = 12$. Adjusted value: $12 - 0.8 \times (10 - 4) = 7.2$. A heavy user no longer dominates the noise.
+    - Power: with $\rho = 0.7$, the variance keeps $1 - 0.49 = 0.51$ of its size. The example above needed 122,100 users per arm; CUPED needs about $0.51 \times 122{,}100 \approx 62{,}300$. Or, keeping the 7 days, the MDE shrinks by $\sqrt{0.51} \approx 0.71$: from 0.25 to about 0.18 percentage points.
+    - On Bing the paper reports a variance reduction of about 50%, "the same statistical power with only half of the users, or half the duration".
+
+    **Practical rules from the paper:**
+
+    - the same metric from the pre-period was consistently the best covariate;
+    - a longer pre-period tended to give a larger reduction, while a longer experiment did not necessarily help;
+    - new users have no pre-period data: add an indicator "appeared in the pre-period" and set the missing $X$ to a constant;
+    - never use a covariate that the treatment can change. Their example: if the treatment makes pages faster and you use in-experiment clicks as $X$, the estimate becomes biased.
+
+    CUPED helps little for metrics with no history, such as the conversion of first-time visitors.
+  ru: |
+    Большая часть шума в метрике на пользователя идёт от того, *кто этот пользователь*: у активных пользователей много сессий в обеих группах. Если вы знаете значение каждого пользователя до теста, эту часть можно убрать.
+
+    **CUPED** (Controlled-experiment Using Pre-Experiment Data), Deng, Xu, Kohavi и Walker (WSDM 2013). Пусть $Y$ — метрика во время теста, а $X$ — ковариата до него, обычно та же метрика за предпериод. Используйте
+
+    $$
+    Y_{\text{cv}} = Y - \theta\,(X - \bar X), \qquad \theta = \frac{\operatorname{cov}(Y, X)}{\operatorname{var}(X)}, \qquad \operatorname{var}(Y_{\text{cv}}) = \operatorname{var}(Y)\,(1 - \rho^2)
+    $$
+
+    Словами: предскажите значение каждого пользователя в тесте по его значению в предпериоде прямой линией и анализируйте остаток. $\rho$ — корреляция между $X$ и $Y$. Лучшее $\theta$ — наклон обычной регрессии методом наименьших квадратов.
+
+    **Почему эффект не меняет смысла.** $X$ измерен до того, как кто-то увидел изменение, поэтому из-за рандомизации его среднее в обеих группах одинаково. Вычитание $\theta(X - \bar X)$ с *одним и тем же* θ в обеих группах (в статье его оценивают по объединённым данным) в среднем меняет разность средних на ноль. Оценка — по-прежнему эффект изменения на $Y$, в единицах $Y$; меньше становится только её шум.
+
+    **Разберём числа.**
+
+    - Один пользователь: $\theta = 0.8$, среднее предпериода $\bar X = 4$ сессии, у этого пользователя $X = 10$ и $Y = 12$. Скорректированное значение: $12 - 0.8 \times (10 - 4) = 7.2$. Активный пользователь больше не доминирует в шуме.
+    - Мощность: при $\rho = 0.7$ от дисперсии остаётся $1 - 0.49 = 0.51$. В примере выше нужно было 122 100 пользователей на группу; с CUPED — около $0.51 \times 122{,}100 \approx 62{,}300$. Или, если оставить 7 дней, MDE уменьшается в $\sqrt{0.51} \approx 0.71$ раза: с 0,25 примерно до 0,18 процентного пункта.
+    - На Bing статья сообщает о снижении дисперсии примерно на 50%: «та же статистическая мощность при вдвое меньшем числе пользователей или вдвое меньшей длительности».
+
+    **Практические правила из статьи:**
+
+    - та же метрика за предпериод стабильно была лучшей ковариатой;
+    - более длинный предпериод, как правило, давал большее снижение, а более длинный эксперимент — не обязательно;
+    - у новых пользователей нет данных за предпериод: добавьте индикатор «был в предпериоде» и поставьте пропущенный $X$ в константу;
+    - никогда не используйте ковариату, которую может изменить само воздействие. Их пример: если изменение ускоряет страницы, а в качестве $X$ взяты клики во время эксперимента, оценка становится смещённой.
+
+    Для метрик без истории, например конверсии новых посетителей, CUPED почти не помогает.
+
+abdeep.teaser: { en: "Novelty and primacy, long-term holdouts, ramp-ups and Simpson's paradox, interference in marketplaces and social networks (cluster and switchback designs), interleaving, and what to do when you cannot run an A/B test.", ru: "Эффекты новизны и привыкания, долгосрочные holdout-группы, раскатка и парадокс Симпсона, интерференция в маркетплейсах и соцсетях (кластерные и switchback-дизайны), interleaving и что делать, если A/B-тест провести нельзя." }
+abdeep.body:
+  en: |
+    **Novelty and primacy.** Kohavi et al. (2009) describe two opposite effects. *Primacy*: experienced users are slower with a new navigation until they get used to it, which favours the control at first. *Newness* (novelty): users explore a new feature and click everywhere, which favours the treatment at first. Both mean some tests must run for several weeks. One check they suggest: compute the metric for new users only, who are affected by neither. Also plot the daily effect: a lift that shrinks day after day is probably novelty.
+
+    **Long-term holdouts.** A short test measures short-term effects, and many launches together can add up to something no single test saw. A common practice is to keep a small share of users (for example 1–5%) on the old experience for months after a launch, or after a quarter of launches, and compare. It costs the value those users miss, so agree on it in advance.
+
+    **Ramp-ups and Simpson's paradox.** Ramping up is good practice: Kohavi et al. (2009) suggest going from 0.1% to 0.5%, 2.5%, 10% and 50% of users, with checks at each step. But do not pool the data across steps with different shares. Crook et al. (2009) give the example: on Friday the treatment gets 1% of traffic and converts better (2.30% vs 2.02%); on Saturday it gets 50% and converts better again (1.20% vs 1.00%); pooled over both days it looks *worse* (1.20% vs 1.68%), because Saturday is a worse day and weighs more in the treatment. Their simplest fix: drop the ramp-up period from the analysis.
+
+    **Interference between units.** The A/B formulas assume that one user's group does not affect another user's outcome. Marketplaces and social networks break this.
+
+    - A ride-hailing pricing change in treatment draws drivers away from control riders, so the measured difference overstates the real effect of a full launch.
+    - A new sharing feature in a social network reaches control users through their treated friends.
+    - **Cluster randomisation:** assign whole groups (cities, or clusters of a social graph) together. Ugander et al. (2013, "Graph cluster randomization") show that clustering the graph well keeps the variance of the network-effect estimate under control.
+    - **Switchback designs:** switch a whole market between treatment and control over time windows. Bojinov, Simchi-Levi and Zhao ("Design and Analysis of Switchback Experiments") derive how to choose the switching schedule when the effect carries over into later windows.
+    - Both designs have far fewer independent units than a user split, so they need longer tests.
+
+    **Interleaving for ranking.** To compare two rankers, mix their results in one list and count which ranker's items get the clicks. It often needs much less traffic than an A/B test to pick the better ranker (see [metrics](../metrics/#design)). It says which is preferred, not by how much the business metric moves.
+
+    **When you cannot A/B test** (legal limits, one big customer, a change that cannot be split):
+
+    - **shadow mode** for safety and output comparisons (see [deployment strategies](../model-serving/#deploy));
+    - **before/after with controls:** compare the change in the treated region or period with the change in a similar untreated one, over the same time, so seasonality cancels out;
+    - **off-policy evaluation** from logged data with known action probabilities (see [offline vs online](../data-splits-leakage/#online)).
+
+    Each of these rests on assumptions that randomisation would have made unnecessary. Say so in the report.
+  ru: |
+    **Эффекты новизны и привыкания.** Kohavi et al. (2009) описывают два противоположных эффекта. *Привыкание (primacy)*: опытные пользователи работают с новой навигацией медленнее, пока не привыкнут, и поначалу это в пользу контроля. *Новизна (newness, novelty)*: пользователи исследуют новую функцию и кликают везде, и поначалу это в пользу тестовой версии. Из-за обоих эффектов некоторые тесты должны идти несколько недель. Одна проверка, которую они предлагают: посчитайте метрику только для новых пользователей, на которых не действует ни то, ни другое. Ещё постройте эффект по дням: прирост, который уменьшается день ото дня, скорее всего новизна.
+
+    **Долгосрочные holdout-группы.** Короткий тест меряет краткосрочные эффекты, а много запусков вместе могут сложиться во что-то, чего не видел ни один отдельный тест. Частая практика — держать небольшую долю пользователей (например, 1–5%) на старой версии месяцами после запуска или после квартала запусков и сравнивать. Это стоит той пользы, которую теряют эти пользователи, поэтому договоритесь об этом заранее.
+
+    **Раскатка и парадокс Симпсона.** Постепенная раскатка (ramp-up) — хорошая практика: Kohavi et al. (2009) предлагают идти от 0,1% к 0,5%, 2,5%, 10% и 50% пользователей с проверками на каждом шаге. Но не объединяйте данные шагов с разными долями. Crook et al. (2009) приводят пример: в пятницу тестовая версия получает 1% трафика и конвертирует лучше (2,30% против 2,02%); в субботу получает 50% и снова конвертирует лучше (1,20% против 1,00%); а в сумме за два дня выглядит *хуже* (1,20% против 1,68%), потому что суббота — день похуже и в тестовой группе весит больше. Их самое простое исправление: выбросить период раскатки из анализа.
+
+    **Интерференция между единицами.** Формулы A/B предполагают, что группа одного пользователя не влияет на исход другого. Маркетплейсы и соцсети это нарушают.
+
+    - Изменение цен в такси в тестовой группе уводит водителей от пассажиров контрольной, поэтому измеренная разница завышает настоящий эффект полного запуска.
+    - Новая функция «поделиться» в соцсети доходит до контрольных пользователей через их друзей из тестовой группы.
+    - **Кластерная рандомизация:** назначайте целые группы вместе (города или кластеры социального графа). Ugander et al. (2013, «Graph cluster randomization») показывают, что хорошая кластеризация графа держит дисперсию оценки сетевого эффекта под контролем.
+    - **Switchback-дизайны:** переключайте весь рынок между тестом и контролем по временным окнам. Bojinov, Simchi-Levi и Zhao («Design and Analysis of Switchback Experiments») выводят, как выбрать расписание переключений, когда эффект переносится на следующие окна.
+    - В обоих дизайнах независимых единиц гораздо меньше, чем при разбиении по пользователям, поэтому тесты нужны длиннее.
+
+    **Interleaving для ранжирования.** Чтобы сравнить два ранкера, смешайте их выдачи в один список и считайте, чьи результаты кликают. Часто это требует гораздо меньше трафика, чем A/B-тест, чтобы выбрать лучший ранкер (см. [метрики](../metrics/#design)). Оно говорит, какой ранкер предпочтительнее, но не насколько сдвинется бизнес-метрика.
+
+    **Когда A/B-тест провести нельзя** (юридические ограничения, один крупный клиент, изменение нельзя разделить):
+
+    - **shadow-режим** для безопасности и сравнения выходов (см. [стратегии выкатки](../model-serving/#deploy));
+    - **до/после с контролем:** сравните изменение в регионе или периоде с воздействием с изменением в похожем регионе без воздействия за то же время, чтобы сезонность сократилась;
+    - **off-policy оценка** по залогированным данным с известными вероятностями действий (см. [офлайн против онлайна](../data-splits-leakage/#online)).
+
+    Каждый из этих способов держится на допущениях, которые рандомизация сделала бы ненужными. Пишите об этом в отчёте.
+
+# ---------- code ----------
+h.code: { en: "Code: a daily drift monitor, a sample-size function and CUPED", ru: "Код: ежедневный монитор дрейфа, функция размера выборки и CUPED" }
+code.body:
+  en: |
+    numpy and scipy only (`scipy.stats.ks_2samp`). The printed numbers are from a run with numpy's `default_rng(0)`.
+
+    ```python
+    import numpy as np
+    from scipy import stats
+    from statistics import NormalDist
+
+
+    def psi(ref, cur, n_bins=10, eps=1e-4):
+        """PSI on quantile bins of the reference; outer bins are open-ended."""
+        inner = np.unique(np.quantile(ref, np.linspace(0, 1, n_bins + 1))[1:-1])
+        r = np.bincount(np.searchsorted(inner, ref, side="right"), minlength=len(inner) + 1) / len(ref)
+        c = np.bincount(np.searchsorted(inner, cur, side="right"), minlength=len(inner) + 1) / len(cur)
+        r, c = np.maximum(r, eps), np.maximum(c, eps)
+        return float(np.sum((c - r) * np.log(c / r)))
+
+
+    def daily_monitor(ref, days, window=7, psi_alert=0.1, ks_alpha=0.01):
+        """days: list of 1-D arrays, one per day. Compares the last `window` days with the reference."""
+        rows = []
+        for d in range(window - 1, len(days)):
+            cur = np.concatenate(days[d - window + 1 : d + 1])
+            p = psi(ref, cur)
+            ks = stats.ks_2samp(ref, cur)
+            rows.append((d + 1, round(p, 3), round(float(ks.statistic), 3), bool(p > psi_alert or ks.pvalue < ks_alpha)))
+        return rows
+
+
+    def n_per_arm(p, mde_abs, alpha=0.05, power=0.8):
+        """Two-sided test of two proportions, normal approximation, unpooled variance."""
+        z = NormalDist().inv_cdf(1 - alpha / 2) + NormalDist().inv_cdf(power)
+        p2 = p + mde_abs
+        return int(np.ceil(z**2 * (p * (1 - p) + p2 * (1 - p2)) / mde_abs**2))
+
+
+    def cuped(y, x):
+        """y: metric during the test, x: the same metric before it. Same theta for both arms."""
+        theta = np.cov(y, x)[0, 1] / np.var(x, ddof=1)
+        return y - theta * (x - x.mean()), theta
+
+
+    rng = np.random.default_rng(0)
+    ref = rng.normal(0, 1, 28_000)                                           # 4 weeks x 1,000 rows
+    days = [rng.normal(0.02 * max(0, d - 14), 1, 1_000) for d in range(28)]  # drift starts on day 15
+    rows = daily_monitor(ref, days)
+    print(rows[0], rows[-1])       # (7, 0.001, 0.012, False) (28, 0.037, 0.079, True)
+    print("first alert on day", next(r[0] for r in rows if r[3]))  # 21: KS, while PSI is 0.004
+
+    print(n_per_arm(0.05, 0.0025))  # 5% -> 5.25%: 122121 users per arm
+
+    x = rng.gamma(2.0, 2.0, 100_000)             # sessions in the 2 weeks before the test
+    y = 0.8 * x + rng.gamma(2.0, 1.0, 100_000)   # sessions during the test
+    y_adj, theta = cuped(y, x)
+    rho = np.corrcoef(y, x)[0, 1]
+    print(round(theta, 3), round(rho, 3), round(y_adj.var() / y.var(), 3), round(1 - rho**2, 3))
+    # 0.801 0.847 0.283 0.283: the variance keeps exactly 1 - rho^2
+    print(round(y.mean(), 3), round(y_adj.mean(), 3))  # 5.206 5.206: the mean does not move
+    ```
+
+    Three things to notice:
+
+    - On day 21 the window (days 15–21) has drifted by only 0.06σ on average. KS already alerts at p < 0.01 with 7,000 vs 28,000 rows, while PSI is 0.004, far below 0.1. On day 28 PSI is still 0.037. Which one is "right" depends on whether a 0.1σ shift matters for your model.
+    - `np.unique` merges duplicate quantile edges, so a feature with many ties gets fewer bins instead of empty ones.
+    - The CUPED variance ratio equals $1 - \rho^2$ to the last digit: in-sample this is an identity for the least-squares θ.
+  ru: |
+    Только numpy и scipy (`scipy.stats.ks_2samp`). Напечатанные числа получены при `default_rng(0)` в numpy.
+
+    ```python
+    import numpy as np
+    from scipy import stats
+    from statistics import NormalDist
+
+
+    def psi(ref, cur, n_bins=10, eps=1e-4):
+        """PSI on quantile bins of the reference; outer bins are open-ended."""
+        inner = np.unique(np.quantile(ref, np.linspace(0, 1, n_bins + 1))[1:-1])
+        r = np.bincount(np.searchsorted(inner, ref, side="right"), minlength=len(inner) + 1) / len(ref)
+        c = np.bincount(np.searchsorted(inner, cur, side="right"), minlength=len(inner) + 1) / len(cur)
+        r, c = np.maximum(r, eps), np.maximum(c, eps)
+        return float(np.sum((c - r) * np.log(c / r)))
+
+
+    def daily_monitor(ref, days, window=7, psi_alert=0.1, ks_alpha=0.01):
+        """days: list of 1-D arrays, one per day. Compares the last `window` days with the reference."""
+        rows = []
+        for d in range(window - 1, len(days)):
+            cur = np.concatenate(days[d - window + 1 : d + 1])
+            p = psi(ref, cur)
+            ks = stats.ks_2samp(ref, cur)
+            rows.append((d + 1, round(p, 3), round(float(ks.statistic), 3), bool(p > psi_alert or ks.pvalue < ks_alpha)))
+        return rows
+
+
+    def n_per_arm(p, mde_abs, alpha=0.05, power=0.8):
+        """Two-sided test of two proportions, normal approximation, unpooled variance."""
+        z = NormalDist().inv_cdf(1 - alpha / 2) + NormalDist().inv_cdf(power)
+        p2 = p + mde_abs
+        return int(np.ceil(z**2 * (p * (1 - p) + p2 * (1 - p2)) / mde_abs**2))
+
+
+    def cuped(y, x):
+        """y: metric during the test, x: the same metric before it. Same theta for both arms."""
+        theta = np.cov(y, x)[0, 1] / np.var(x, ddof=1)
+        return y - theta * (x - x.mean()), theta
+
+
+    rng = np.random.default_rng(0)
+    ref = rng.normal(0, 1, 28_000)                                           # 4 weeks x 1,000 rows
+    days = [rng.normal(0.02 * max(0, d - 14), 1, 1_000) for d in range(28)]  # drift starts on day 15
+    rows = daily_monitor(ref, days)
+    print(rows[0], rows[-1])       # (7, 0.001, 0.012, False) (28, 0.037, 0.079, True)
+    print("first alert on day", next(r[0] for r in rows if r[3]))  # 21: KS, while PSI is 0.004
+
+    print(n_per_arm(0.05, 0.0025))  # 5% -> 5.25%: 122121 users per arm
+
+    x = rng.gamma(2.0, 2.0, 100_000)             # sessions in the 2 weeks before the test
+    y = 0.8 * x + rng.gamma(2.0, 1.0, 100_000)   # sessions during the test
+    y_adj, theta = cuped(y, x)
+    rho = np.corrcoef(y, x)[0, 1]
+    print(round(theta, 3), round(rho, 3), round(y_adj.var() / y.var(), 3), round(1 - rho**2, 3))
+    # 0.801 0.847 0.283 0.283: the variance keeps exactly 1 - rho^2
+    print(round(y.mean(), 3), round(y_adj.mean(), 3))  # 5.206 5.206: the mean does not move
+    ```
+
+    На что обратить внимание:
+
+    - На 21-й день окно (дни 15–21) в среднем сдвинуто всего на 0,06σ. KS уже срабатывает при p < 0,01 на 7000 против 28 000 строк, а PSI равен 0,004, гораздо ниже 0,1. На 28-й день PSI всё ещё 0,037. Кто из них «прав», зависит от того, важен ли для вашей модели сдвиг на 0,1σ.
+    - `np.unique` объединяет повторяющиеся квантильные границы, поэтому признак с множеством одинаковых значений получает меньше бинов, а не пустые бины.
+    - Отношение дисперсий у CUPED совпадает с $1 - \rho^2$ до последней цифры: на самой выборке для θ из метода наименьших квадратов это тождество.
+
+# ---------- Lead: platform ----------
+h.platform: { en: "A monitoring platform: what to centralise, build vs buy, cost and privacy", ru: "Платформа мониторинга: что централизовать, делать или покупать, стоимость и приватность" }
+platform.teaser: { en: "What every model team should get for free, which tools say what in their docs, how much logging costs, and how long to keep data.", ru: "Что каждая команда моделей должна получать бесплатно, что инструменты пишут о себе в документации, сколько стоит логирование и сколько хранить данные." }
+platform.body:
+  en: |
+    With one model, a notebook and a cron job are enough. With fifty models and ten teams, each team builds its own half-working monitor. A Lead decides what becomes shared.
+
+    **Centralise:**
+
+    - **Prediction logging:** request id, model version, the features as served, the output, latency. One schema for every model, so labels can be joined later (see [logging](../model-serving/#monitor)).
+    - **Reference profiles:** per model version, the training and validation statistics (histograms, category sets, quantiles) stored with the model in the registry.
+    - **Standard checks:** schema, null and default rates, ranges, volume, freshness, PSI / KS / JS per feature, the prediction distribution and rate. Teams add their own on top.
+    - **Label joins and backfill:** one job that joins late labels to predictions and recomputes quality by cohort.
+    - **Alert routing:** every alert has an owner, a severity and a runbook; pages go to the owning team's on-call.
+    - **For LLM apps:** traces of each request (prompt, retrieved documents, tool calls, output), a sampled judge or human grade, topic clusters.
+
+    **Build vs buy.** Open-source libraries cover the statistics. Evidently's docs describe its default drift methods (KS and chi-square for small references, Wasserstein and Jensen–Shannon above 1,000 rows, a domain classifier for text). NannyML's docs describe performance estimation without labels (CBPE for classification, DLE for regression). Cloud services bundle logging, scheduling and alerts: Vertex AI Model Monitoring watches training-serving skew and drift of inputs and predictions (v2 is in Preview at the time of writing), and Amazon SageMaker Model Monitor offers data quality, model quality, bias drift and feature attribution drift, although AWS's docs now say it is no longer open to new customers. The hard part is rarely the statistics. It is the logging pipeline, the label joins, the ownership and the alert hygiene, and those you own whichever tool you pick.
+
+    **Cost of logging** (assumptions, not a quote). 50 million predictions a day × 2 KB per fully logged row = 100 GB a day, about 3 TB a month before compression. Ways to cut it: log ids, outputs and the model version for 100% of traffic, and full features for a random sample (for example 5–10%); keep aggregated statistics instead of raw rows for drift. A histogram of 200 features × 50 bins × 8 bytes is 80 KB per window.
+
+    **Privacy and retention.** Prediction logs hold personal data more often than people think: text, images, locations. Drop or hash direct identifiers before logging, restrict access, and set retention limits: raw rows for weeks, aggregates for much longer. Human review samples need the same rules. Write down which logs can be used to train future models, since consent and legal terms may differ from "monitoring only".
+  ru: |
+    Для одной модели хватит ноутбука и cron-задачи. При пятидесяти моделях и десяти командах каждая команда строит свой наполовину работающий монитор. Lead решает, что станет общим.
+
+    **Что централизовать:**
+
+    - **Логирование предсказаний:** id запроса, версия модели, признаки в том виде, в каком их подали в модель, выход, задержка. Одна схема для всех моделей, чтобы потом можно было присоединить метки (см. [логирование](../model-serving/#monitor)).
+    - **Референсные профили:** для каждой версии модели — статистики обучения и валидации (гистограммы, наборы категорий, квантили), хранятся вместе с моделью в registry.
+    - **Стандартные проверки:** схема, доля пустых значений и значений по умолчанию, диапазоны, объём, свежесть, PSI / KS / JS по признакам, распределение предсказаний и доля срабатываний. Команды добавляют свои поверх.
+    - **Присоединение меток и backfill:** одна задача, которая присоединяет запоздавшие метки к предсказаниям и пересчитывает качество по когортам.
+    - **Маршрутизация алертов:** у каждого алерта есть владелец, уровень важности и runbook; вызовы идут дежурному команды-владельца.
+    - **Для LLM-приложений:** трейсы каждого запроса (промпт, найденные документы, вызовы инструментов, выход), выборочная оценка судьёй или человеком, тематические кластеры.
+
+    **Делать или покупать.** Статистику покрывают open-source библиотеки. Документация Evidently описывает методы дрейфа по умолчанию (KS и хи-квадрат для маленьких референсов, Вассерштейн и Jensen–Shannon при больше 1000 строк, доменный классификатор для текста). Документация NannyML описывает оценку качества без меток (CBPE для классификации, DLE для регрессии). Облачные сервисы объединяют логирование, расписание и алерты: Vertex AI Model Monitoring следит за training-serving skew и дрейфом входов и предсказаний (v2 на момент написания в Preview), а Amazon SageMaker Model Monitor предлагает качество данных, качество модели, дрейф смещения (bias drift) и дрейф атрибуций признаков, хотя документация AWS теперь говорит, что новых клиентов он больше не принимает. Сложная часть — редко статистика. Это пайплайн логирования, присоединение меток, ответственность и гигиена алертов, и всё это остаётся на вас, какой бы инструмент вы ни выбрали.
+
+    **Стоимость логирования** (допущения, а не цена). 50 млн предсказаний в день × 2 КБ на полностью залогированную строку = 100 ГБ в день, около 3 ТБ в месяц до сжатия. Как сократить: для 100% трафика логируйте id, выходы и версию модели, а полные признаки — для случайной выборки (например, 5–10%); для дрейфа храните агрегированные статистики вместо сырых строк. Гистограмма 200 признаков × 50 бинов × 8 байт — это 80 КБ на окно.
+
+    **Приватность и хранение.** В логах предсказаний персональные данные встречаются чаще, чем кажется: тексты, картинки, геопозиции. Удаляйте или хэшируйте прямые идентификаторы до логирования, ограничивайте доступ и задайте сроки хранения: сырые строки — недели, агрегаты — гораздо дольше. Для выборок на ручную проверку те же правила. Запишите, какие логи можно использовать для обучения будущих моделей: согласие пользователей и юридические условия могут отличаться от «только для мониторинга».
+
+# ---------- Lead: experimentation culture ----------
+h.culture: { en: "Experimentation culture", ru: "Культура экспериментов" }
+culture.teaser: { en: "A decision policy written before the test, who may ship on a guardrail regression, the launch log, and the experiment platform as shared infrastructure.", ru: "Правило решения, записанное до теста, кто может выкатывать при регрессии guardrail, журнал запусков и платформа экспериментов как общая инфраструктура." }
+culture.body:
+  en: |
+    Statistics fail less often than people do. A Lead makes the honest path the easy one.
+
+    - **Write the decision policy before the test.** The primary metric, the guardrails with their allowed margins ("p99 latency no worse than +5 ms", "revenue per user no worse than −0.5%"), the MDE, the length, and what each outcome means: ship, do not ship, or run longer. Then nobody argues after the fact about which metric "really" counts.
+    - **Name who may ship on a guardrail regression.** Sometimes a launch is worth a small loss (a legal requirement, a strategic feature). That decision has a named owner, is written down with the reason, and is reviewed later. Without this rule, every guardrail becomes negotiable.
+    - **Keep the launch log.** For every launch, record the offline result and the online result side by side (see [linking offline to online](../metrics/#design)). After a year you know how often your offline metric predicts the online direction, and whether to trust it as a filter.
+    - **Treat the experiment platform as shared infrastructure.** One assignment service, one metric library with versioned definitions, automatic SRM checks, variance reduction such as CUPED by default, and a sequential method if teams are allowed to look early. Kohavi et al. (2009) recommend running A/A tests continuously to check that users split as planned, that the data match the system of record, and that results are non-significant about 95% of the time.
+    - **Reward learning, not wins.** Many well-run tests show no effect. If teams are judged on "wins", they peek, slice until something is significant, and stop early. Celebrate clean negative results that saved a bad launch.
+  ru: |
+    Статистика подводит реже, чем люди. Lead делает честный путь самым простым.
+
+    - **Запишите правило решения до теста.** Основная метрика, guardrails с допустимыми отклонениями («p99 задержки не хуже +5 мс», «выручка на пользователя не хуже −0,5%»), MDE, длительность и что значит каждый исход: выкатываем, не выкатываем или продлеваем. Тогда никто не спорит задним числом, какая метрика «на самом деле» важна.
+    - **Назовите, кто может выкатывать при регрессии guardrail.** Иногда запуск стоит небольшой потери (требование закона, стратегическая функция). У такого решения есть конкретный владелец, оно записано с причиной и позже пересматривается. Без этого правила любой guardrail становится предметом торга.
+    - **Ведите журнал запусков.** Для каждого запуска записывайте офлайн-результат и онлайн-результат рядом (см. [связь офлайна с онлайном](../metrics/#design)). Через год вы знаете, как часто офлайн-метрика угадывает направление онлайн-результата и можно ли доверять ей как фильтру.
+    - **Считайте платформу экспериментов общей инфраструктурой.** Один сервис назначения групп, одна библиотека метрик с версионированными определениями, автоматические проверки SRM, снижение дисперсии вроде CUPED по умолчанию и последовательный метод, если командам разрешено смотреть рано. Kohavi et al. (2009) советуют постоянно гонять A/A-тесты: проверять, что пользователи делятся как задумано, что данные сходятся с системой учёта и что результаты незначимы примерно в 95% случаев.
+    - **Награждайте за знание, а не за победы.** Многие хорошо проведённые тесты не показывают эффекта. Если команды оценивают по «победам», они подглядывают, режут данные на срезы, пока что-то не станет значимым, и останавливаются рано. Отмечайте чистые отрицательные результаты, которые уберегли от плохого запуска.
+
+# ---------- Lead: incident review ----------
+h.incident: { en: "Incident review: conversion fell 3% after the model update", ru: "Разбор инцидента: конверсия упала на 3% после обновления модели" }
+incident.teaser: { en: "A worked scenario with the order of checks: is it real, where, what changed, is the model serving correctly, and how to prove cause.", ru: "Разобранный сценарий с порядком проверок: настоящее ли падение, где, что изменилось, правильно ли работает модель и как доказать причину." }
+incident.body:
+  en: |
+    **The scenario.** A new ranking model went to 100% of traffic on Tuesday. On Wednesday the dashboard shows conversion down 3% (relative) against Tuesday. The product manager asks: "Is it the model? Roll it back?"
+
+    **1. Is the drop real?** Assume (labelled assumptions) 200,000 sessions a day at 5% conversion. The binomial standard error of one day's rate is $\sqrt{0.05 \times 0.95 / 200{,}000} \approx 0.049$ percentage points; a 3% relative drop is 0.15 points, about 3 standard errors. That looks large, but day-to-day variation (weekday, campaigns, weather) is usually much larger than binomial noise. Compare with the same weekday in past weeks and with the normal day-to-day range. Check the calendar: a holiday, a marketing campaign ending, a competitor's sale. Check the metric itself: did tracking or the conversion definition change?
+
+    **2. Where is it?** Split by platform, app version, country, new vs returning users, traffic source, and hour. A drop only on one app version points to a client release. A drop that starts at the exact deploy hour points to the deploy.
+
+    **3. What changed?** List every change in the window: the model, its features and their pipelines, serving code, configs, other experiments and UI launches. A model release is the usual suspect, but often not the only change.
+
+    **4. Is the model serving correctly?** Errors, latency and timeouts (slow ranking also lowers conversion), the fallback rate, the prediction distribution compared with Tuesday, the null and default rates of its features, and a skew check of served features against recomputed ones. This is where the upstream bug from the [lab](#see) would show.
+
+    **5. Prove the cause.** With 100% rollout there is no control group, so a before/after comparison cannot separate the model from everything else that changed on Wednesday. Options: if a long-term holdout exists, compare with it; otherwise roll back for a random half of users, which turns the rollback into an A/B test. If the old model wins clearly, finish the rollback.
+
+    **6. Mitigate first if the evidence is strong or the rollback is cheap;** debug after. Then write a blameless post-mortem: timeline, impact, root cause, why the canary or the A/B test did not catch it (the canary stage was too short for a 3% effect? the launch skipped the A/B test?), and action items with owners.
+
+    In an interview, the order matters more than the details: confirm, localise, list changes, check serving, then prove cause with a randomised comparison.
+  ru: |
+    **Сценарий.** Во вторник новая модель ранжирования выкатилась на 100% трафика. В среду дашборд показывает конверсию на 3% (относительных) ниже, чем во вторник. Продакт спрашивает: «Это модель? Откатываем?»
+
+    **1. Падение настоящее?** Допустим (это допущения) 200 000 сессий в день при конверсии 5%. Биномиальная стандартная ошибка доли за один день $\sqrt{0.05 \times 0.95 / 200{,}000} \approx 0.049$ процентного пункта; падение на 3% относительных — это 0,15 пункта, около 3 стандартных ошибок. Выглядит много, но колебания от дня к дню (день недели, кампании, погода) обычно гораздо больше биномиального шума. Сравните с тем же днём недели в прошлые недели и с обычным разбросом день ко дню. Проверьте календарь: праздник, закончившаяся рекламная кампания, распродажа у конкурента. Проверьте саму метрику: не поменялись ли трекинг или определение конверсии?
+
+    **2. Где именно?** Разрежьте по платформе, версии приложения, стране, новым и вернувшимся пользователям, источнику трафика и часу. Падение только на одной версии приложения указывает на релиз клиента. Падение, которое начинается ровно в час деплоя, указывает на деплой.
+
+    **3. Что изменилось?** Перечислите все изменения в этом окне: модель, её признаки и их пайплайны, код сервинга, конфиги, другие эксперименты и запуски интерфейса. Релиз модели — обычный подозреваемый, но часто не единственное изменение.
+
+    **4. Модель работает правильно?** Ошибки, задержка и таймауты (медленное ранжирование тоже снижает конверсию), доля запасных ответов, распределение предсказаний по сравнению со вторником, доля пустых значений и значений по умолчанию в её признаках и проверка skew поданных признаков против пересчитанных. Именно здесь проявилась бы поломка выше по потоку из [лаборатории](#see).
+
+    **5. Докажите причину.** При выкатке на 100% контрольной группы нет, поэтому сравнение «до/после» не отделит модель от всего остального, что изменилось в среду. Варианты: если есть долгосрочная holdout-группа, сравните с ней; иначе откатите для случайной половины пользователей — так откат превращается в A/B-тест. Если старая модель явно выигрывает, доведите откат до конца.
+
+    **6. Сначала смягчите ущерб, если доказательства сильные или откат дешёвый;** разбирайтесь потом. Затем напишите разбор без поиска виноватых (blameless post-mortem): хронология, ущерб, первопричина, почему canary или A/B-тест это не поймали (стадия canary была слишком короткой для эффекта в 3%? запуск прошёл без A/B-теста?) и задачи с владельцами.
+
+    На собеседовании порядок важнее деталей: подтвердить, локализовать, перечислить изменения, проверить сервинг, а потом доказать причину рандомизированным сравнением.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "A drift alert fired, so retrain the model." First check whether it is a broken pipeline (retraining would learn the bug) and whether quality actually fell; covariate shift inside the training range often does no harm.
+    - "PSI is below 0.1, so the model is fine." PSI looks at inputs, one at a time; concept drift and changed correlations leave it flat, and with small windows the noise alone can reach 0.1.
+    - "The KS test is significant on a million rows, so there is real drift." At that size any harmless difference is significant; judge the effect size against thresholds learned from history.
+    - "The A/B test hit p < 0.05 on day 3, ship it." Stopping at the first significant look inflates false positives (about 22% with 14 daily looks); use the planned horizon or a sequential method built for peeking.
+    - "The randomisation unit does not matter." Randomising by user but analysing page views as independent understates the variance; use the delta method, and keep one user in one arm.
+    - "CUPED changes what the effect means." It estimates the same difference in means of the same metric, with less variance, as long as the covariate comes from before the test and the same θ is used in both arms.
+    - "Accuracy on recent labelled data is enough." Recent labels are late and selective (only approved loans get repayment labels); combine proxies, backfilled labels and a stratified human-review sample.
+    - "Monitoring the input features is enough." Concept drift changes p(y | x) while p(x) stays the same; only labels, or a holdout, show it.
+  ru: |
+    - «Сработал алерт дрейфа — переобучаем модель». Сначала проверьте, не сломан ли пайплайн (переобучение выучит баг), и правда ли упало качество; covariate shift внутри диапазона обучения часто ничему не вредит.
+    - «PSI меньше 0,1 — значит, с моделью всё в порядке». PSI смотрит на входы, по одному; concept drift и изменившиеся корреляции оставляют его ровным, а на маленьких окнах один только шум может дойти до 0,1.
+    - «Тест KS значим на миллионе строк — значит, дрейф настоящий». При таком размере значима любая безвредная разница; оценивайте размер эффекта против порогов, выученных по истории.
+    - «A/B-тест достиг p < 0,05 на третий день — выкатываем». Остановка на первом значимом взгляде раздувает ложные срабатывания (около 22% при 14 ежедневных взглядах); дождитесь запланированного горизонта или используйте последовательный метод, рассчитанный на подглядывание.
+    - «Единица рандомизации не важна». Если рандомизировать по пользователям, а просмотры страниц анализировать как независимые, дисперсия получится заниженной; используйте дельта-метод и держите одного пользователя в одной группе.
+    - «CUPED меняет смысл эффекта». Он оценивает ту же разность средних той же метрики, только с меньшей дисперсией, если ковариата взята до теста и θ один и тот же в обеих группах.
+    - «Хватит accuracy на свежих размеченных данных». Свежие метки опаздывают и выборочны (метку возврата получают только одобренные кредиты); сочетайте прокси, дозаполненные метки и стратифицированную выборку для ручной проверки.
+    - «Достаточно мониторить входные признаки». Concept drift меняет p(y | x), а p(x) остаётся прежним; увидеть это можно только по меткам или по holdout-группе.
