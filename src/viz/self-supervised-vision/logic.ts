@@ -157,9 +157,9 @@ export type CollapseMode = "pos" | "var" | "vic" | "sg" | "nosg";
 export const COL_MODES: CollapseMode[] = ["pos", "var", "vic", "sg", "nosg"];
 /** Loss weights (λ invariance, μ variance, ν covariance) and learning rate per mode. "sg"/"nosg" use the cosine loss. */
 export const COL_CFG: Record<CollapseMode, { lam: number; mu: number; nu: number; lr: number }> = {
-  pos: { lam: 1, mu: 0, nu: 0, lr: 0.15 },
-  var: { lam: COL.lam, mu: COL.mu, nu: 0, lr: 0.005 },
-  vic: { lam: COL.lam, mu: COL.mu, nu: COL.nu, lr: 0.005 },
+  pos: { lam: 1, mu: 0, nu: 0, lr: 0.6 },
+  var: { lam: COL.lam, mu: COL.mu, nu: 0, lr: 0.02 },
+  vic: { lam: COL.lam, mu: COL.mu, nu: COL.nu, lr: 0.02 },
   sg: { lam: 0, mu: 0, nu: 0, lr: 0.5 },
   nosg: { lam: 0, mu: 0, nu: 0, lr: 0.5 },
 };
@@ -186,7 +186,8 @@ export function collapseData(seed: number = COL.dataSeed): ColData {
 /**
  * VICReg loss of two embedding batches and its gradients (Bardes et al. 2022):
  * ℓ = λ·s(Z, Z′) + μ·[v(Z) + v(Z′)] + ν·[c(Z) + c(Z′)],
- * s = (1/n) Σ‖z_i − z′_i‖², v = (1/d) Σ_j max(0, γ − sqrt(Var(z^j) + ε)), c = (1/d) Σ_{i≠j} C_ij², C the covariance (n − 1).
+ * s = (1/(n·d)) Σ‖z_i − z′_i‖² (the official code and the paper's pseudocode use mse_loss, a mean over all n·d entries; eq. 5 prints 1/n),
+ * v = (1/d) Σ_j max(0, γ − sqrt(Var(z^j) + ε)), c = (1/d) Σ_{i≠j} C_ij², C the covariance (n − 1).
  */
 export function vicreg(Za: Mat, Zb: Mat, lam: number, mu: number, nu: number, gamma: number = COL.gamma, eps: number = COL.eps) {
   const n = Za.r, d = Za.c;
@@ -195,9 +196,9 @@ export function vicreg(Za: Mat, Zb: Mat, lam: number, mu: number, nu: number, ga
   for (let k = 0; k < n * d; k++) {
     const diff = Za.a[k] - Zb.a[k];
     inv += diff * diff;
-    Ga.a[k] = (lam * 2 * diff) / n; Gb.a[k] = -Ga.a[k];
+    Ga.a[k] = (lam * 2 * diff) / (n * d); Gb.a[k] = -Ga.a[k];
   }
-  inv /= n;
+  inv /= n * d;
   let vTerm = 0, cTerm = 0;
   for (const [Z, G] of [[Za, Ga], [Zb, Gb]] as const) {
     const Zc = centre(Z);

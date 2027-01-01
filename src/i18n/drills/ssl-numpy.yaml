@@ -1,0 +1,80 @@
+# Text of the ssl-numpy drill. Code and tests: src/content/drills/ssl-numpy/.
+# test.<function name> = the label shown for each hidden test.
+
+title: { en: "Self-supervised vision in numpy: the DINO loss, centre and EMA, VICReg, MAE masking, effective rank and weighted k-NN", ru: "Self-supervised зрение на numpy: лосс DINO, центр и EMA, VICReg, маскирование MAE, эффективный ранг и взвешенный k-NN" }
+body:
+  en: |
+    Write the small pieces that self-supervised vision is built from and evaluated with, using **numpy only**. Interviewers ask for exactly these: the DINO loss with its view pairing, the centre and the teacher average, the VICReg terms, MAE's masking indices, a collapse meter and the k-NN probe.
+
+    Work in float64. Return **new** arrays and do not change the inputs.
+
+    1. `dino_loss(student_logits, teacher_logits, center, tau_s=0.1, tau_t=0.04)` → a float.
+       - `student_logits` has shape `(V_s, B, K)`: $V_s$ views of the same $B$ images. The first $V_t$ views are the global crops. `teacher_logits` has shape `(V_t, B, K)`: the teacher sees only the global crops.
+       - Teacher target: $P_t = \mathrm{softmax}\big((t - c)/\tau_t\big)$. Student: $\log P_s = \mathrm{log\_softmax}(s/\tau_s)$.
+       - For every teacher view $i$ and every student view $v \ne i$, one term: the batch mean of $-\sum_k P_t^{(i)} \log P_s^{(v)}$. **Skip $v = i$**: a view is never compared with itself. Return the mean over all terms.
+       - Check: with 2 global and 8 local crops there are $2 \times 10 - 2 = 18$ terms.
+    2. `update_center(center, teacher_logits, m=0.9)`: $c \leftarrow m\,c + (1 - m)\cdot\text{mean of all teacher rows}$. `teacher_logits` may have any shape `(..., K)`. Check: $c = [1, 0]$, rows $[3, 1]$ and $[1, 3]$, $m = 0.9$ → $[1.1, 0.2]$.
+    3. `ema_update(teacher, student, m=0.996)`: dicts of arrays with the same keys. Return a **new** dict with $m \cdot \text{teacher} + (1 - m) \cdot \text{student}$ for every tensor.
+    4. `vicreg_loss(z_a, z_b, lam=25.0, mu=25.0, nu=1.0, eps=1e-4, gamma=1.0)` → a float, with the paper's defaults.
+       - Invariance: the mean over all $n \cdot d$ entries of $(z_a - z_b)^2$. This is `F.mse_loss`, as in the official code and the paper's pseudocode. Equation 5 in the paper prints $1/n$ without the $1/d$.
+       - Variance, per view: the mean over the $d$ dimensions of $\max\big(0, \gamma - \sqrt{\mathrm{Var}(z^j) + \varepsilon}\big)$, with `ddof=1`.
+       - Covariance, per view: $C = \frac{1}{n-1}(Z - \bar Z)^\top (Z - \bar Z)$, then the sum of squared **off-diagonal** entries divided by $d$.
+       - Total: $\lambda\, s + \mu\,[v(Z_a) + v(Z_b)] + \nu\,[c(Z_a) + c(Z_b)]$.
+       - Check: $z_a = [[0], [2]]$, $z_b = [[0], [1]]$ → $25 \cdot 0.5 + 25 \cdot (1 - \sqrt{0.5001}) = 19.82$.
+    5. `random_masking(n_patches, ratio, rng)` → `ids_keep, mask, ids_restore`, MAE's recipe for one image.
+       - Keep $\lfloor n (1 - \text{ratio}) \rfloor$ patches, computed as `int(n_patches * (1 - ratio))`. A ratio outside $[0, 1)$ raises `ValueError`.
+       - `noise = rng.random(n_patches)`, called once. `ids_shuffle = argsort(noise)`, `ids_restore = argsort(ids_shuffle)`, `ids_keep = ids_shuffle[:len_keep]`.
+       - `mask` is in the **original** patch order, with 0 = keep and 1 = removed.
+       - Check: 196 patches at 0.75 → 49 kept.
+    6. `effective_rank(Z, eps=1e-12)`, the RankMe formula. Take the singular values $\sigma$ of the **raw** matrix (not centred), set $p_k = \sigma_k / \sum \sigma + \varepsilon$ and return $\exp(-\sum p_k \log p_k)$. Check: the identity matrix $6 \times 6$ → 6; a rank-1 matrix → about 1.
+    7. `knn_predict(train_feats, train_labels, test_feats, k=20, T=0.07, n_classes=None)`, DINO's weighted k-NN.
+       - L2-normalise train and test rows and use cosine similarity. Take the $k$ most similar train rows. $k < 1$ or $k$ larger than the train set raises `ValueError`.
+       - Each neighbour votes for its label with weight $\exp(\text{sim}/T)$. Predict the class with the largest sum.
+       - **Ties:** the lowest class index wins (`argmax` does this). `n_classes=None` means `max(train_labels) + 1`.
+
+    **Check by hand:** train $[1, 0]$ is class 0, $[0.6, 0.8]$ and $[0.6, -0.8]$ are class 1, test $[1, 0]$, $k = 3$. At $T = 0.07$ class 0 wins: $e^{1/0.07} \approx 1.6 \times 10^6$ against $2 e^{0.6/0.07} \approx 1.1 \times 10^4$. At $T = 1$ the majority wins: $2e^{0.6} = 3.64$ against $e = 2.72$.
+  ru: |
+    Напишите маленькие детали, из которых собирают и которыми оценивают self-supervised модели зрения, **только на numpy**. На собеседованиях просят именно их: лосс DINO с его парами видов, центр и усреднение учителя, слагаемые VICReg, индексы маскирования MAE, измеритель коллапса и k-NN-пробу.
+
+    Работайте во float64. Возвращайте **новые** массивы и не меняйте входные.
+
+    1. `dino_loss(student_logits, teacher_logits, center, tau_s=0.1, tau_t=0.04)` → число.
+       - У `student_logits` форма `(V_s, B, K)`: $V_s$ видов одних и тех же $B$ изображений. Первые $V_t$ видов являются глобальными кропами. У `teacher_logits` форма `(V_t, B, K)`: учитель видит только глобальные кропы.
+       - Цель учителя: $P_t = \mathrm{softmax}\big((t - c)/\tau_t\big)$. Ученик: $\log P_s = \mathrm{log\_softmax}(s/\tau_s)$.
+       - Для каждого вида учителя $i$ и каждого вида ученика $v \ne i$ одно слагаемое: среднее по батчу от $-\sum_k P_t^{(i)} \log P_s^{(v)}$. **Пропускайте $v = i$**: вид никогда не сравнивают с самим собой. Верните среднее по всем слагаемым.
+       - Проверка: при 2 глобальных и 8 локальных кропах слагаемых $2 \times 10 - 2 = 18$.
+    2. `update_center(center, teacher_logits, m=0.9)`: $c \leftarrow m\,c + (1 - m)\cdot$ среднее по всем строкам учителя. Форма `teacher_logits` может быть любой `(..., K)`. Проверка: $c = [1, 0]$, строки $[3, 1]$ и $[1, 3]$, $m = 0.9$ → $[1.1, 0.2]$.
+    3. `ema_update(teacher, student, m=0.996)`: словари массивов с одинаковыми ключами. Верните **новый** словарь, где каждый тензор равен $m \cdot \text{teacher} + (1 - m) \cdot \text{student}$.
+    4. `vicreg_loss(z_a, z_b, lam=25.0, mu=25.0, nu=1.0, eps=1e-4, gamma=1.0)` → число, со значениями по умолчанию из статьи.
+       - Инвариантность: среднее по всем $n \cdot d$ элементам от $(z_a - z_b)^2$. Это `F.mse_loss`, как в официальном коде и псевдокоде статьи. В формуле 5 статьи напечатано $1/n$ без $1/d$.
+       - Дисперсия, для каждого вида: среднее по $d$ измерениям от $\max\big(0, \gamma - \sqrt{\mathrm{Var}(z^j) + \varepsilon}\big)$, с `ddof=1`.
+       - Ковариация, для каждого вида: $C = \frac{1}{n-1}(Z - \bar Z)^\top (Z - \bar Z)$, затем сумма квадратов **внедиагональных** элементов, делённая на $d$.
+       - Итог: $\lambda\, s + \mu\,[v(Z_a) + v(Z_b)] + \nu\,[c(Z_a) + c(Z_b)]$.
+       - Проверка: $z_a = [[0], [2]]$, $z_b = [[0], [1]]$ → $25 \cdot 0.5 + 25 \cdot (1 - \sqrt{0.5001}) = 19.82$.
+    5. `random_masking(n_patches, ratio, rng)` → `ids_keep, mask, ids_restore`, рецепт MAE для одного изображения.
+       - Оставьте $\lfloor n (1 - \text{ratio}) \rfloor$ патчей, вычисляя это как `int(n_patches * (1 - ratio))`. Доля вне $[0, 1)$ даёт `ValueError`.
+       - `noise = rng.random(n_patches)`, один вызов. `ids_shuffle = argsort(noise)`, `ids_restore = argsort(ids_shuffle)`, `ids_keep = ids_shuffle[:len_keep]`.
+       - `mask` идёт в **исходном** порядке патчей: 0 = оставлен, 1 = убран.
+       - Проверка: 196 патчей при 0.75 → остаётся 49.
+    6. `effective_rank(Z, eps=1e-12)`, формула RankMe. Возьмите сингулярные числа $\sigma$ **сырой** матрицы (без центрирования), положите $p_k = \sigma_k / \sum \sigma + \varepsilon$ и верните $\exp(-\sum p_k \log p_k)$. Проверка: единичная матрица $6 \times 6$ → 6; матрица ранга 1 → около 1.
+    7. `knn_predict(train_feats, train_labels, test_feats, k=20, T=0.07, n_classes=None)`, взвешенный k-NN из DINO.
+       - Нормируйте строки train и test по L2 и используйте косинусную близость. Возьмите $k$ самых близких строк train. $k < 1$ или $k$ больше размера train даёт `ValueError`.
+       - Каждый сосед голосует за свою метку с весом $\exp(\text{sim}/T)$. Предсказание: класс с наибольшей суммой.
+       - **Равенства:** побеждает класс с меньшим индексом (`argmax` так и делает). `n_classes=None` означает `max(train_labels) + 1`.
+
+    **Проверка вручную:** в train $[1, 0]$ имеет класс 0, $[0.6, 0.8]$ и $[0.6, -0.8]$ имеют класс 1, test $[1, 0]$, $k = 3$. При $T = 0.07$ побеждает класс 0: $e^{1/0.07} \approx 1.6 \times 10^6$ против $2 e^{0.6/0.07} \approx 1.1 \times 10^4$. При $T = 1$ побеждает большинство: $2e^{0.6} = 3.64$ против $e = 2.72$.
+
+test.test_dino_by_hand: { en: "dino_loss by hand: 2 views, 1 image, K = 2, τ_s = τ_t = 1; pair (teacher 0, student 1) → entropy of (0.75, 0.25) = 0.5623, pair (teacher 1, student 0) → ln 2 = 0.6931; mean 0.6277", ru: "dino_loss вручную: 2 вида, 1 изображение, K = 2, τ_s = τ_t = 1; пара (учитель 0, ученик 1) → энтропия (0.75, 0.25) = 0.5623, пара (учитель 1, ученик 0) → ln 2 = 0.6931; среднее 0.6277" }
+test.test_dino_identical_is_entropy: { en: "identical distributions: when every student view equals the teacher's output, the loss equals the teacher's entropy", ru: "одинаковые распределения: если каждый вид ученика совпадает с выходом учителя, лосс равен энтропии учителя" }
+test.test_dino_pairs_skip_same_view: { en: "pairs: every global view against every other student view, the same view skipped; 2 global + 8 local crops → 18 terms; matches a reference", ru: "пары: каждый глобальный вид против каждого другого вида ученика, тот же вид пропущен; 2 глобальных + 8 локальных кропов → 18 слагаемых; совпадает с эталоном" }
+test.test_dino_centre_and_temperature: { en: "the centre is subtracted before the teacher softmax (a constant shift of it changes nothing); τ_t = 0.07 matches a reference", ru: "центр вычитается до softmax учителя (сдвиг на константу ничего не меняет); τ_t = 0.07 совпадает с эталоном" }
+test.test_update_center: { en: "update_center: [1, 0], rows [3, 1] and [1, 3], m = 0.9 → [1.1, 0.2]; (V, B, K) input; m = 0 gives the batch mean", ru: "update_center: [1, 0], строки [3, 1] и [1, 3], m = 0.9 → [1.1, 0.2]; вход (V, B, K); m = 0 даёт среднее по батчу" }
+test.test_ema_update: { en: "ema_update: m·teacher + (1 − m)·student for every tensor; m = 1 keeps the teacher, m = 0 copies the student; inputs unchanged", ru: "ema_update: m·учитель + (1 − m)·ученик для каждого тензора; m = 1 оставляет учителя, m = 0 копирует ученика; входы не меняются" }
+test.test_vicreg_by_hand: { en: "vicreg_loss by hand: z_a = [[0], [2]], z_b = [[0], [1]] → 25 · 0.5 + 25 · (1 − √0.5001) = 19.82", ru: "vicreg_loss вручную: z_a = [[0], [2]], z_b = [[0], [1]] → 25 · 0.5 + 25 · (1 − √0.5001) = 19.82" }
+test.test_vicreg_variance_zero: { en: "the variance term is 0 when every dimension has std ≥ γ; collapsed embeddings give 2 · (γ − √ε)", ru: "слагаемое дисперсии равно 0, когда у каждого измерения std ≥ γ; сколлапсировавшие эмбеддинги дают 2 · (γ − √ε)" }
+test.test_vicreg_covariance_and_reference: { en: "covariance term: 0 for uncorrelated columns, > 0 for copies of one column; the defaults (25, 25, 1) on a random pair match a reference", ru: "слагаемое ковариации: 0 для некоррелированных столбцов, > 0 для копий одного столбца; значения по умолчанию (25, 25, 1) на случайной паре совпадают с эталоном" }
+test.test_masking_keep_count: { en: "random_masking keeps int(n · (1 − ratio)): 196 at 0.75 → 49, 196 at 0.5 → 98, 10 at 0.6 → 4; mask 0 = keep; a ratio outside [0, 1) raises ValueError", ru: "random_masking оставляет int(n · (1 − ratio)): 196 при 0.75 → 49, 196 при 0.5 → 98, 10 при 0.6 → 4; mask 0 = оставлен; доля вне [0, 1) — ValueError" }
+test.test_masking_restore_inverse: { en: "ids_restore undoes the shuffle: kept tokens return to their own positions and mask tokens land where mask = 1; same seed → same patches as argsort(rng.random(n))", ru: "ids_restore отменяет перемешивание: оставленные токены встают на свои места, маск-токены туда, где mask = 1; тот же seed → те же патчи, что argsort(rng.random(n))" }
+test.test_effective_rank: { en: "effective_rank: identity 6 × 6 → 6; rank-1 matrix → ≈ 1; two equal directions → 2; unchanged when Z is scaled", ru: "effective_rank: единичная 6 × 6 → 6; матрица ранга 1 → ≈ 1; два равных направления → 2; не меняется при масштабировании Z" }
+test.test_knn_by_hand: { en: "knn_predict by hand, k = 3: T = 0.07 → the one very close neighbour wins (class 0); T = 1 → the majority wins (class 1); an exact tie goes to the lower class index", ru: "knn_predict вручную, k = 3: T = 0.07 → побеждает один очень близкий сосед (класс 0); T = 1 → побеждает большинство (класс 1); точное равенство уходит к меньшему индексу класса" }
+test.test_knn_clusters_and_norm: { en: "4 separated clusters, k = 20, T = 0.07 → 100% accuracy; scaling a test vector changes nothing (L2 normalisation); k larger than the train set raises ValueError", ru: "4 разделённых кластера, k = 20, T = 0.07 → точность 100%; масштаб тестового вектора ничего не меняет (L2-нормировка); k больше размера train — ValueError" }
