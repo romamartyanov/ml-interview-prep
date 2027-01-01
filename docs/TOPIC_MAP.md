@@ -142,8 +142,8 @@ This is the area with the least coverage and the one Senior and Lead interviews 
 | Data pipelines and labelling | Data versioning, labelling workflows and QA, weak supervision, synthetic data, dataset cards | Senior | New idea |
 | Training infrastructure | Experiment tracking, checkpointing and resuming, reproducibility, hyperparameter search | Senior | New idea |
 | Model serving patterns | Batch vs online, latency budgets, autoscaling, model registry, canary and shadow deploys | Senior | Published (`model-serving`, 2026-12-31) |
-| Monitoring and drift | Data and concept drift, feedback loops, alerts, when to retrain | Senior | Taken (Mac, 2026-12-31; one page with A/B testing: `monitoring-drift`) |
-| A/B testing | Experiment design, sample size, guardrail metrics, novelty effects, offline-online gaps | Senior | Taken (Mac, 2026-12-31; a section of `monitoring-drift`) |
+| Monitoring and drift | Data and concept drift, feedback loops, alerts, when to retrain | Senior | Published (`monitoring-drift`, 2027-01-01; one page with A/B testing) |
+| A/B testing | Experiment design, sample size, guardrail metrics, novelty effects, offline-online gaps | Senior | Published (a section of `monitoring-drift`, 2027-01-01) |
 | Cost estimation | GPU-hours, cost per token or per image, VRAM sizing, build vs buy vs API | Lead | Part of a page |
 | Privacy, licensing and responsible AI | PII handling, data and model licences, fairness checks, EU AI Act basics | Lead | New idea |
 | Custom GPU kernels | Triton and CUDA basics, tiling and memory access, when writing a kernel pays off | Lead | New idea |
