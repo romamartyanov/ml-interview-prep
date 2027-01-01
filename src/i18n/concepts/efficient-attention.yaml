@@ -21,7 +21,7 @@ idea.body:
 
     The fixes fall into five groups:
 
-    - **Same maths, cheaper:** FlashAttention computes exact attention in small tiles in fast on-chip memory. It removes the memory traffic of problem 1. It does not change the FLOPs or the KV cache.
+    - **Same maths, cheaper:** FlashAttention computes exact attention in small tiles in fast on-chip memory. It removes the memory traffic of problem 1. It does not reduce the FLOPs (the backward pass even adds some) or the KV cache.
     - **A smaller cache:** fewer key/value heads (GQA, MQA) or a compressed cache (MLA, multi-head latent attention). This shrinks problem 2. The [self-attention page](../self-attention/#variants) has the table.
     - **Attend to fewer tokens:** a sliding window, fixed sparse patterns, or learned sparse attention that picks the important blocks.
     - **No growing cache at all:** linear attention and its relatives (RWKV, xLSTM) and state-space models (Mamba). They keep a fixed-size state instead of a cache. Long-convolution models (Hyena) attack the compute side instead.
@@ -33,7 +33,7 @@ idea.body:
 
     | Method | Same output as full attention? | What it saves | Main risk |
     |---|---|---|---|
-    | FlashAttention | yes, exact | memory traffic and the $n \times n$ memory; FLOPs stay | none for quality; needs a supported GPU and shape |
+    | FlashAttention | yes, exact | memory traffic and the $n \times n$ memory; FLOPs do not fall | none for quality; needs a supported GPU and shape |
     | GQA / MQA | different model (trained in) | KV cache and the bytes read per new token | MQA can lose quality |
     | MLA | different model (trained in) | KV cache, more than GQA | more complex kernels; RoPE needs a workaround |
     | Sliding window, local + global | different model | attention FLOPs and cache, capped at the window | far tokens reach you only through several layers |
@@ -53,7 +53,7 @@ idea.body:
 
     Решения делятся на пять групп:
 
-    - **Та же математика, дешевле:** FlashAttention считает точный attention маленькими плитками в быстрой памяти на чипе. Он убирает обмен с памятью из проблемы 1. FLOPs и KV cache он не меняет.
+    - **Та же математика, дешевле:** FlashAttention считает точный attention маленькими плитками в быстрой памяти на чипе. Он убирает обмен с памятью из проблемы 1. FLOPs он не уменьшает (обратный проход их даже добавляет), KV cache тоже.
     - **Кэш меньше:** меньше голов keys/values (GQA, MQA) или сжатый кэш (MLA, multi-head latent attention). Это уменьшает проблему 2. Таблица — на [странице про self-attention](../self-attention/#variants).
     - **Смотреть на меньшее число токенов:** скользящее окно (sliding window), фиксированные разреженные шаблоны или обучаемый разреженный attention, который выбирает важные блоки.
     - **Совсем без растущего кэша:** линейный attention и его родственники (RWKV, xLSTM) и state-space модели (Mamba). Вместо кэша у них состояние фиксированного размера. Модели с длинными свёртками (Hyena) бьют по вычислениям.
@@ -65,7 +65,7 @@ idea.body:
 
     | Метод | Тот же выход, что у полного attention? | Что экономит | Главный риск |
     |---|---|---|---|
-    | FlashAttention | да, точно | обмен с памятью и память под $n \times n$; FLOPs те же | для качества никакого; нужна поддерживаемая GPU и форма |
+    | FlashAttention | да, точно | обмен с памятью и память под $n \times n$; FLOPs не падают | для качества никакого; нужна поддерживаемая GPU и форма |
     | GQA / MQA | другая модель (заложено в обучении) | KV cache и байты на новый токен | MQA может терять качество |
     | MLA | другая модель (заложено в обучении) | KV cache, сильнее, чем GQA | сложнее kernels; для RoPE нужен обходной путь |
     | Sliding window, local + global | другая модель | FLOPs attention и кэш, ограниченные окном | дальние токены доходят только через несколько слоёв |
@@ -272,7 +272,7 @@ code.body:
 
     What the PyTorch docs say, and what bites people:
 
-    - The backends are `FLASH_ATTENTION` (FlashAttention-2 on CUDA), `EFFICIENT_ATTENTION` (memory-efficient attention), `CUDNN_ATTENTION`, `MATH` (the plain reference) and `OVERRIDEABLE`. If a fused backend cannot take your inputs, PyTorch warns and says why.
+    - The backends are `FLASH_ATTENTION` (FlashAttention-2 on CUDA), `EFFICIENT_ATTENTION` (memory-efficient attention), `CUDNN_ATTENTION`, `MATH` (the plain reference) and `OVERRIDEABLE`. If a fused backend cannot take your inputs, PyTorch quietly moves on to the next one (math last). It warns with the reasons only when every allowed backend is ruled out, for example inside `sdpa_kernel(SDPBackend.FLASH_ATTENTION)`, and then raises an error.
     - `is_causal=True` builds an **upper-left** causal mask. That is right when queries and keys have the same length. When they differ (one new query against a cached prefix, or chunked prefill), an upper-left mask hides almost the whole cache. Pass an explicit mask there.
     - A boolean `attn_mask` means **True = may attend**. Passing both `attn_mask` and `is_causal=True` is an error.
     - `dropout_p` is applied whenever it is above 0, also in eval mode. Set it to 0 for inference.
@@ -340,7 +340,7 @@ code.body:
 
     Что пишет документация PyTorch и на чём спотыкаются:
 
-    - Backends: `FLASH_ATTENTION` (FlashAttention-2 на CUDA), `EFFICIENT_ATTENTION` (memory-efficient attention), `CUDNN_ATTENTION`, `MATH` (простой эталон) и `OVERRIDEABLE`. Если слитый backend не может взять ваши входы, PyTorch выдаёт предупреждение с причиной.
+    - Backends: `FLASH_ATTENTION` (FlashAttention-2 на CUDA), `EFFICIENT_ATTENTION` (memory-efficient attention), `CUDNN_ATTENTION`, `MATH` (простой эталон) и `OVERRIDEABLE`. Если слитый backend не может взять ваши входы, PyTorch молча переходит к следующему (math — последний). Предупреждения с причинами он выдаёт, только когда отпали все разрешённые backends, например внутри `sdpa_kernel(SDPBackend.FLASH_ATTENTION)`, и тогда падает с ошибкой.
     - `is_causal=True` строит causal маску, **выровненную по левому верхнему углу**. Это верно, когда у queries и keys одна длина. Когда длины разные (один новый query против кэшированного префикса или chunked prefill), такая маска прячет почти весь кэш. Там передавайте маску явно.
     - Булева `attn_mask` значит **True = можно смотреть**. Передать одновременно `attn_mask` и `is_causal=True` — ошибка.
     - `dropout_p` применяется всегда, когда он больше 0, и в режиме eval тоже. Для inference ставьте 0.
@@ -549,7 +549,7 @@ sparse.body:
   en: |
     **Sliding window.** Each token attends only to the last $W$ tokens. Cost per token and the cache are capped at $W$. Mistral 7B uses $W$ = 4,096 in every layer; Gemma 3 puts 5 local layers (window 1,024) before each global layer (see the [transformer page](../transformer/#faster)).
 
-    **The limit: information has to hop.** A token outside the window is not lost, but it cannot be read directly. After one layer, position $t$ has seen tokens back to $t - W$. Those tokens had themselves seen $W$ further back in the layer below. So after $k$ layers information can move up to about $k \times W$ positions. The Mistral paper gives the numbers: 32 layers × 4,096 ≈ 131K tokens of theoretical reach. Each hop squeezes the far past into the hidden state of a nearer token, so exact recall of far-away text gets weaker. That is why Gemma 3 keeps global layers. Its report says the local/global mix cut the KV-cache memory overhead from about 60% to under 15% (at 32k context).
+    **The limit: information has to hop.** A token outside the window is not lost, but it cannot be read directly. After one layer, position $t$ has seen tokens back to $t - W$. Those tokens had themselves seen $W$ further back in the layer below. So after $k$ layers information can move up to about $k \times W$ positions. The Mistral paper gives the numbers: 32 layers × 4,096 ≈ 131K tokens of theoretical reach. Each hop squeezes the far past into the hidden state of a nearer token, so exact recall of far-away text gets weaker. That is why Gemma 3 keeps global layers. Its report's ablation at 32k context shows the KV-cache memory overhead falling from about 60% with global attention only to under 15% with mostly local layers (window 1,024).
 
     **Attention sinks (StreamingLLM, Xiao et al. 2023).** Take a model trained with full attention and keep only a window of recent tokens in its cache. Quality collapses as soon as the first tokens drop out. The paper explains why. Softmax weights must sum to 1, so when a query has nothing relevant to look at, the extra weight has to go somewhere. Models learn to park it on the first tokens, which every later token can see. Keeping those first tokens (4 were enough; 1 or 2 were not) plus the recent window keeps generation stable. The paper ran Llama-2, MPT, Falcon and Pythia on up to 4 million tokens this way, and was up to 22.2× faster than a sliding window that recomputes the cache. Two limits, from the paper itself: this does not make the context window longer, and it does not improve the model's memory. Tokens that fell out are simply gone. The paper also suggests training with a dedicated, learnable sink token.
 
@@ -557,7 +557,7 @@ sparse.body:
   ru: |
     **Скользящее окно.** Каждый токен смотрит только на последние $W$ токенов. Цена на токен и кэш ограничены $W$. Mistral 7B использует $W$ = 4 096 во всех слоях; Gemma 3 ставит 5 локальных слоёв (окно 1 024) перед каждым глобальным (см. [страницу про трансформер](../transformer/#faster)).
 
-    **Предел: информации приходится прыгать.** Токен за пределами окна не потерян, но прочитать его напрямую нельзя. После одного слоя позиция $t$ видела токены до $t - W$. Те, в свою очередь, видели ещё на $W$ назад в слое ниже. Значит, за $k$ слоёв информация может пройти примерно $k \times W$ позиций. В статье Mistral есть числа: 32 слоя × 4 096 ≈ 131K токенов теоретической досягаемости. Каждый прыжок сжимает далёкое прошлое в скрытое состояние более близкого токена, поэтому точный recall далёкого текста слабеет. Поэтому в Gemma 3 оставили глобальные слои. Её отчёт говорит, что смесь локальных и глобальных слоёв снизила накладные расходы памяти на KV cache примерно с 60% до менее чем 15% (на контексте 32k).
+    **Предел: информации приходится прыгать.** Токен за пределами окна не потерян, но прочитать его напрямую нельзя. После одного слоя позиция $t$ видела токены до $t - W$. Те, в свою очередь, видели ещё на $W$ назад в слое ниже. Значит, за $k$ слоёв информация может пройти примерно $k \times W$ позиций. В статье Mistral есть числа: 32 слоя × 4 096 ≈ 131K токенов теоретической досягаемости. Каждый прыжок сжимает далёкое прошлое в скрытое состояние более близкого токена, поэтому точный recall далёкого текста слабеет. Поэтому в Gemma 3 оставили глобальные слои. Абляция в её отчёте на контексте 32k показывает, что накладные расходы памяти на KV cache падают примерно с 60% при одних глобальных слоях до менее чем 15% при преимущественно локальных слоях (окно 1 024).
 
     **Attention sinks (StreamingLLM, Xiao и др., 2023).** Возьмите модель, обученную с полным attention, и оставьте в кэше только окно последних токенов. Качество рушится, как только из кэша уходят первые токены. Статья объясняет почему. Веса softmax обязаны давать в сумме 1, и когда query не на что смотреть, лишний вес надо куда-то деть. Модели учатся сбрасывать его на первые токены, которые видны всем последующим. Если оставить эти первые токены (хватило 4; 1 или 2 — нет) плюс окно последних, генерация остаётся стабильной. В статье так гоняли Llama-2, MPT, Falcon и Pythia на последовательностях до 4 миллионов токенов, и это было до 22,2× быстрее скользящего окна с пересчётом кэша. Два ограничения из самой статьи: окно контекста от этого не становится длиннее, и память модели не улучшается. Выпавшие токены просто пропадают. Статья также предлагает обучать модель с отдельным обучаемым sink-токеном.
 
@@ -576,9 +576,9 @@ sparsedeep.body:
 
     It is "hardware-aligned": a whole GQA group selects the same blocks, so a kernel loads each block once for all heads in the group. It is "native": the model is trained with it from the start. The paper's 27B model (3B active, MoE) matched or beat full attention on its benchmarks and found the needle at all positions in 64k. Speed, on 8 A100s with Triton kernels at 64k context: forward 9.0× and backward 6.0× faster than FlashAttention-2 (also Triton). The decode figure, 11.6×, is an expected speed-up computed from memory access: 5,632 tokens read instead of 65,536.
 
-    **MoBA (Moonshot AI, 2025).** Mixture of Block Attention treats blocks of keys like MoE experts. A gate scores each block by the dot product of the query with the block's mean-pooled key and keeps the top-$k$ blocks. The current block is always included, with a causal mask, and future blocks are never chosen. Its Llama-8B-1M variant uses blocks of 4,096 and top-12, which is 95.31% sparsity at 1M tokens. It keeps the last 3 layers on full attention, and uses MoBA only for prefill (generation stays full attention). On RULER at 128k (where the sparsity is 1 − 4,096 × 12 / 128K = 62.5%) it scored 0.7818 against 0.7849 for full attention. Prefill of 1M tokens was up to 6.5× faster. The paper says MoBA is deployed for Kimi's long-context requests.
+    **MoBA (Moonshot AI, 2025).** Mixture of Block Attention treats blocks of keys like MoE experts. A gate scores each block by the dot product of the query with the block's mean-pooled key and keeps the top-$k$ blocks. The current block is always included, with a causal mask, and future blocks are never chosen. Its Llama-8B-1M variant uses blocks of 4,096 and top-12, which is 95.31% sparsity at 1M tokens. It keeps the last 3 layers on full attention, and uses MoBA only for prefill (generation stays full attention). On RULER at 128k (where the sparsity is 1 − 4,096 × 12 / 128K = 62.5%) it scored 0.7818 against 0.7849 for full attention. The attention layers' forward pass when prefilling 1M tokens was up to 6.5× faster than full attention with FlashAttention (the other layers are unchanged). The paper says MoBA is deployed for Kimi's long-context requests.
 
-    **DeepSeek Sparse Attention (DSA, DeepSeek-V3.2, 2025).** A small **lightning indexer** scores every earlier token for each query, with a few heads, a ReLU and FP8: $I_{t,s} = \sum_j w_{t,j}\,\text{ReLU}(q_{t,j} \cdot k_s)$. Then only the top 2,048 tokens go into the main attention, which runs on MLA in its MQA (absorbed) mode. The main attention drops from $O(L^2)$ to $O(L \cdot k)$. The indexer is still $O(L^2)$, but much cheaper per pair. Training started from DeepSeek-V3.1-Terminus at 128k context: a dense warm-up that trains only the indexer to match the main attention (1,000 steps, 2.1B tokens), then sparse training of the whole model (15,000 steps, 943.7B tokens). The report plots the cost per million tokens against the token's position, measured on its H800 service at \$2 per GPU-hour. For both prefill and decode, V3.2's cost grows much more slowly with position than V3.1-Terminus's. For short prompts the service uses a masked MHA mode instead, which is faster there.
+    **DeepSeek Sparse Attention (DSA, DeepSeek-V3.2, 2025).** A small **lightning indexer** scores every earlier token for each query, with a few heads, a ReLU and FP8: $I_{t,s} = \sum_j w_{t,j}\,\text{ReLU}(q_{t,j} \cdot k_s)$. Then only the top 2,048 tokens go into the main attention, which runs on MLA in its MQA (absorbed) mode. The main attention drops from $O(L^2)$ to $O(L \cdot k)$. The indexer is still $O(L^2)$, but much cheaper per pair. Training started from DeepSeek-V3.1-Terminus at 128k context: a dense warm-up that trains only the indexer to match the main attention (1,000 steps, 2.1B tokens), then sparse training of the whole model (15,000 steps, 943.7B tokens). The report plots the cost per million tokens against the token's position, measured on its H800 service at \$2 per GPU-hour. For both prefill and decode, V3.2's cost grows much more slowly with position than V3.1-Terminus's. For prefill of short sequences the service uses a masked MHA mode instead, which is faster there.
 
     **Training vs inference sparsity.**
 
@@ -597,9 +597,9 @@ sparsedeep.body:
 
     Он «согласован с железом» (hardware-aligned): вся группа GQA выбирает одни и те же блоки, поэтому kernel загружает каждый блок один раз на все головы группы. И он «нативный»: модель обучается с ним с самого начала. Модель из статьи на 27B (3B активных, MoE) сравнялась с полным attention или обошла его на своих бенчмарках и нашла иголку на всех позициях в 64k. Скорость на 8 A100 с kernels на Triton при контексте 64k: прямой проход в 9,0× и обратный в 6,0× быстрее FlashAttention-2 (тоже на Triton). Число для decode, 11,6×, — это ожидаемое ускорение, посчитанное по обращениям к памяти: 5 632 прочитанных токена вместо 65 536.
 
-    **MoBA (Moonshot AI, 2025).** Mixture of Block Attention обращается с блоками keys как с экспертами в MoE. Гейт оценивает каждый блок скалярным произведением query со средним key блока (mean pooling) и оставляет top-$k$ блоков. Текущий блок включается всегда, с causal маской, а будущие блоки не выбираются никогда. Вариант Llama-8B-1M использует блоки по 4 096 и top-12 — это разреженность 95,31% на 1M токенов. Последние 3 слоя остаются на полном attention, а MoBA используется только для prefill (генерация идёт с полным attention). На RULER при 128k (там разреженность 1 − 4 096 × 12 / 128K = 62,5%) он набрал 0,7818 против 0,7849 у полного attention. Prefill на 1M токенов был до 6,5× быстрее. Статья пишет, что MoBA работает в продакшене для длинных запросов Kimi.
+    **MoBA (Moonshot AI, 2025).** Mixture of Block Attention обращается с блоками keys как с экспертами в MoE. Гейт оценивает каждый блок скалярным произведением query со средним key блока (mean pooling) и оставляет top-$k$ блоков. Текущий блок включается всегда, с causal маской, а будущие блоки не выбираются никогда. Вариант Llama-8B-1M использует блоки по 4 096 и top-12 — это разреженность 95,31% на 1M токенов. Последние 3 слоя остаются на полном attention, а MoBA используется только для prefill (генерация идёт с полным attention). На RULER при 128k (там разреженность 1 − 4 096 × 12 / 128K = 62,5%) он набрал 0,7818 против 0,7849 у полного attention. Прямой проход слоёв attention при prefill 1M токенов был до 6,5× быстрее полного attention на FlashAttention (остальные слои не меняются). Статья пишет, что MoBA работает в продакшене для длинных запросов Kimi.
 
-    **DeepSeek Sparse Attention (DSA, DeepSeek-V3.2, 2025).** Маленький **lightning indexer** оценивает для каждого query все предыдущие токены — несколькими головами, с ReLU и в FP8: $I_{t,s} = \sum_j w_{t,j}\,\text{ReLU}(q_{t,j} \cdot k_s)$. Затем в основной attention идут только top-2 048 токенов, и он работает на MLA в режиме MQA (с поглощением). Основной attention падает с $O(L^2)$ до $O(L \cdot k)$. Indexer по-прежнему $O(L^2)$, но гораздо дешевле на пару. Обучение стартовало с DeepSeek-V3.1-Terminus на контексте 128k: сначала плотный разогрев, где обучается только indexer, чтобы повторять основной attention (1 000 шагов, 2,1B токенов), затем разреженное обучение всей модели (15 000 шагов, 943,7B токенов). Отчёт рисует цену за миллион токенов в зависимости от позиции токена, измеренную на их сервисе на H800 при \$2 за GPU-час. И для prefill, и для decode цена V3.2 растёт с позицией гораздо медленнее, чем у V3.1-Terminus. Для коротких промптов сервис использует маскированный режим MHA, там он быстрее.
+    **DeepSeek Sparse Attention (DSA, DeepSeek-V3.2, 2025).** Маленький **lightning indexer** оценивает для каждого query все предыдущие токены — несколькими головами, с ReLU и в FP8: $I_{t,s} = \sum_j w_{t,j}\,\text{ReLU}(q_{t,j} \cdot k_s)$. Затем в основной attention идут только top-2 048 токенов, и он работает на MLA в режиме MQA (с поглощением). Основной attention падает с $O(L^2)$ до $O(L \cdot k)$. Indexer по-прежнему $O(L^2)$, но гораздо дешевле на пару. Обучение стартовало с DeepSeek-V3.1-Terminus на контексте 128k: сначала плотный разогрев, где обучается только indexer, чтобы повторять основной attention (1 000 шагов, 2,1B токенов), затем разреженное обучение всей модели (15 000 шагов, 943,7B токенов). Отчёт рисует цену за миллион токенов в зависимости от позиции токена, измеренную на их сервисе на H800 при \$2 за GPU-час. И для prefill, и для decode цена V3.2 растёт с позицией гораздо медленнее, чем у V3.1-Terminus. Для prefill коротких последовательностей сервис использует маскированный режим MHA, там он быстрее.
 
     **Разреженность в обучении и в инференсе.**
 
@@ -722,7 +722,7 @@ lineardeep.body:
     - **sLSTM** keeps a scalar memory per cell and recurrent connections between cells (memory mixing). That mixing makes it a true nonlinear RNN, so it cannot be trained in parallel over the sequence. The authors wrote a fast CUDA kernel, typically less than 2× slower than mLSTM.
     - **mLSTM** has a **matrix memory** $C_t = f_t C_{t-1} + i_t\, v_t k_t^\top$ (the paper calls this the covariance update rule), a normaliser $n_t = f_t n_{t-1} + i_t k_t$, and the output $C_t q_t / \max(|n_t^\top q_t|, 1)$. This is linear attention with a forget gate and an input gate. It has no memory mixing, so it trains in parallel like GLA.
 
-    The paper names models like xLSTM[7:1]: 7 mLSTM blocks for each sLSTM block. On its multi-query associative recall test, xLSTM[1:1] was the best of the non-transformer models, but the transformer (Llama) stayed the gold standard. The later xLSTM 7B (2025) uses only mLSTM blocks, trained on 2.3T tokens at 8k context. Its report claims the fastest generation among the 7B models it measured, about 50% faster than Mamba at batch size 1.
+    The paper names models like xLSTM[7:1]: 7 mLSTM blocks for each sLSTM block. On its multi-query associative recall test, xLSTM[1:1] was the best of the non-transformer models, but the transformer (Llama) stayed the gold standard. The later xLSTM 7B (2025) uses only mLSTM blocks, trained on 2.3T tokens at 8k context. Its report claims the fastest generation among the 7B models it measured, about 50% faster than Mamba at batch size 1 (one H100, Hugging Face implementations with torch.compile and CUDA graphs).
 
     **The delta rule: overwrite instead of add.** DeltaNet (Yang et al., 2024) treats the state as a key → value memory and corrects it. Before writing, it reads what the state currently returns for $k_t$ and moves that towards $v_t$:
 
@@ -730,7 +730,7 @@ lineardeep.body:
     S_t = S_{t-1} - \beta_t\,(S_{t-1} k_t - v_t)\,k_t^\top
     $$
 
-    With $\beta_t = 1$ the old value under $k_t$ is replaced by $v_t$. Gated DeltaNet (Yang et al., ICLR 2025) adds a decay gate: $S_t = S_{t-1}\,\alpha_t\,(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$. The paper puts it as gating for fast erasure plus the delta rule for targeted updates. Qwen3-Next uses Gated DeltaNet layers (hybrids section). The DeltaNet paper also found that hybrids with sliding-window or 2 global attention layers beat its transformer baselines.
+    With $\beta_t = 1$ and a unit-length key (DeltaNet L2-normalises keys) the old value under $k_t$ is replaced by $v_t$. Gated DeltaNet (Yang et al., ICLR 2025) adds a decay gate: $S_t = S_{t-1}\,\alpha_t\,(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$. The paper puts it as gating for fast erasure plus the delta rule for targeted updates. Qwen3-Next uses Gated DeltaNet layers (hybrids section). The DeltaNet paper also found that hybrids with sliding-window or 2 global attention layers beat its transformer baselines.
 
     <div class="table-wrap">
 
@@ -771,7 +771,7 @@ lineardeep.body:
     - **sLSTM** хранит скалярную память на ячейку и рекуррентные связи между ячейками (memory mixing). Из-за этого смешивания это настоящая нелинейная RNN, и её нельзя обучать параллельно по последовательности. Авторы написали быстрый CUDA kernel, обычно менее чем в 2× медленнее mLSTM.
     - **mLSTM** имеет **матричную память** $C_t = f_t C_{t-1} + i_t\, v_t k_t^\top$ (статья называет это covariance update rule), нормировщик $n_t = f_t n_{t-1} + i_t k_t$ и выход $C_t q_t / \max(|n_t^\top q_t|, 1)$. Это линейный attention с гейтом забывания и входным гейтом. Memory mixing у неё нет, поэтому она обучается параллельно, как GLA.
 
-    Статья называет модели вроде xLSTM[7:1]: 7 блоков mLSTM на каждый блок sLSTM. В её тесте multi-query associative recall лучшей из не-трансформерных моделей была xLSTM[1:1], но трансформер (Llama) остался эталоном. Более поздняя xLSTM 7B (2025) использует только блоки mLSTM и обучена на 2,3T токенов с контекстом 8k. Её отчёт заявляет самую быструю генерацию среди измеренных моделей 7B, примерно на 50% быстрее Mamba при batch size 1.
+    Статья называет модели вроде xLSTM[7:1]: 7 блоков mLSTM на каждый блок sLSTM. В её тесте multi-query associative recall лучшей из не-трансформерных моделей была xLSTM[1:1], но трансформер (Llama) остался эталоном. Более поздняя xLSTM 7B (2025) использует только блоки mLSTM и обучена на 2,3T токенов с контекстом 8k. Её отчёт заявляет самую быструю генерацию среди измеренных моделей 7B, примерно на 50% быстрее Mamba при batch size 1 (одна H100, реализации Hugging Face с torch.compile и CUDA graphs).
 
     **Delta rule: перезаписывать, а не добавлять.** DeltaNet (Yang и др., 2024) рассматривает состояние как память key → value и исправляет её. Перед записью она читает, что состояние сейчас возвращает для $k_t$, и сдвигает это к $v_t$:
 
@@ -779,7 +779,7 @@ lineardeep.body:
     S_t = S_{t-1} - \beta_t\,(S_{t-1} k_t - v_t)\,k_t^\top
     $$
 
-    При $\beta_t = 1$ старое значение под $k_t$ заменяется на $v_t$. Gated DeltaNet (Yang и др., ICLR 2025) добавляет гейт затухания: $S_t = S_{t-1}\,\alpha_t\,(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$. Статья формулирует так: гейтинг — для быстрого стирания, delta rule — для точечных обновлений. Qwen3-Next использует слои Gated DeltaNet (раздел про гибриды). Статья про DeltaNet также нашла, что гибриды со скользящим окном или 2 глобальными слоями attention обходят её трансформерные baselines.
+    При $\beta_t = 1$ и key единичной длины (DeltaNet нормирует keys по L2) старое значение под $k_t$ заменяется на $v_t$. Gated DeltaNet (Yang и др., ICLR 2025) добавляет гейт затухания: $S_t = S_{t-1}\,\alpha_t\,(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$. Статья формулирует так: гейтинг — для быстрого стирания, delta rule — для точечных обновлений. Qwen3-Next использует слои Gated DeltaNet (раздел про гибриды). Статья про DeltaNet также нашла, что гибриды со скользящим окном или 2 глобальными слоями attention обходят её трансформерные baselines.
 
     <div class="table-wrap">
 
@@ -852,7 +852,7 @@ ssmdeep.body:
 
     - **Mamba-1:** $d_\text{inner} \times d_\text{state}$, plus a short convolution state. Jamba's Mamba layers have $d_\text{inner}$ = 8,192 and $d_\text{state}$ = 16: 131,072 numbers.
     - **Mamba-2:** heads × head size × $d_\text{state}$. In Nemotron-H-8B that is 128 × 64 × 128 = 1,048,576 numbers, about 2 MiB in BF16 per layer, plus the convolution state (the last 3 inputs of each channel with a kernel of 4).
-    - Bigger states recall better but cost more per sequence. Even so, 2 MiB is what one GQA layer of the 8B shape spends on about 527 tokens.
+    - Bigger states recall better but cost more per sequence. Even so, one such layer (about 2.06 MiB with the convolution state) is what one GQA layer of the 8B shape spends on about 527 tokens.
 
     **Serving a recurrent state.**
 
@@ -870,7 +870,7 @@ ssmdeep.body:
 
     - **Mamba-1:** $d_\text{inner} \times d_\text{state}$ плюс короткое состояние свёртки. У слоёв Mamba в Jamba $d_\text{inner}$ = 8 192 и $d_\text{state}$ = 16: 131 072 числа.
     - **Mamba-2:** головы × размер головы × $d_\text{state}$. В Nemotron-H-8B это 128 × 64 × 128 = 1 048 576 чисел, около 2 MiB в BF16 на слой, плюс состояние свёртки (последние 3 входа каждого канала при ядре 4).
-    - Большее состояние лучше вспоминает, но дороже на последовательность. И всё же 2 MiB — это столько, сколько один слой GQA в форме 8B тратит примерно на 527 токенов.
+    - Большее состояние лучше вспоминает, но дороже на последовательность. И всё же один такой слой (около 2,06 MiB вместе с состоянием свёртки) — это столько, сколько один слой GQA в форме 8B тратит примерно на 527 токенов.
 
     **Сервинг рекуррентного состояния.**
 
@@ -889,7 +889,7 @@ hybrid.body:
 
     **Zoology (Arora et al., 2023).** The authors trained 17 models from 70M to 1.4B parameters, attention and "gated convolution" models (H3, Hyena, RWKV, RetNet and others). The gated-convolution models were up to 2.1 perplexity points worse on the Pile. **82% of that gap** came from one skill: associative recall, that is, recalling what followed a token earlier in the same text. A 70M attention model did better on these tokens than a 1.4B Hyena model, 20 times its size. They introduced the **MQAR** task (multi-query associative recall: many key–value pairs in the context, then many queries) and showed that, for gated convolutions, the model width needed to solve it grows with the sequence length, while attention's does not. Adding a little input-dependent sparse attention closed 97.4% of the gap.
 
-    **Repeat After Me (Jelassi et al., ICML 2024).** A theory and an experiment on copying. A two-layer transformer can copy strings whose length is exponential in its size. A generalised state-space model cannot, because its state has a fixed size and it must squeeze the whole input into it. In practice, Pythia transformers (410M, 1.4B, 2.8B) beat Mamba models of similar sizes at looking up a number in a phone book given in the context, even though the Mamba models had lower perplexity on the Pile. Perplexity hides this weakness.
+    **Repeat After Me (Jelassi et al., ICML 2024).** A theory and an experiment on copying. A two-layer transformer can copy strings whose length is exponential in its number of heads. A generalised state-space model cannot, because its state has a fixed size and it must squeeze the whole input into it. In practice, Pythia transformers (410M, 1.4B, 2.8B) beat Mamba models of similar sizes at looking up a number in a phone book given in the context, even though the Mamba models had lower perplexity on the Pile. Perplexity hides this weakness.
 
     **So hybrids.** Keep a few attention layers for exact lookup, and use cheap layers everywhere else. The ratios, as each report states them:
 
@@ -897,11 +897,11 @@ hybrid.body:
 
     | Model | Mix | Size | Notes from the report or model card |
     |---|---|---|---|
-    | Jamba (AI21, 2024) | 1 attention : 7 Mamba layers, MoE every 2nd layer (16 experts, top-2) | 52B total, 12B active | 256K context; KV cache at 256K in 16-bit: 4 GB vs 32 GB for Mixtral; fits on one 80 GB GPU; 3× Mixtral's throughput at long context |
+    | Jamba (AI21, 2024) | 1 attention : 7 Mamba layers, MoE every 2nd layer (16 experts, top-2) | 52B total, 12B active | 256K context; KV cache at 256K in 16-bit: 4 GB vs 32 GB for Mixtral; the model fits on one 80 GB GPU with int8 weights (about 2× Mixtral's context there); 3× Mixtral's throughput at 128K (batch 1, 4 A100s) |
     | Samba (Microsoft, ICLR 2025) | Mamba, sliding-window attention (window 2,048) and MLP layers; no full attention | 3.8B, 3.2T tokens | trained at 4K; after 500 steps of 4K fine-tuning, perfect passkey retrieval up to 256K; 3.73× throughput vs GQA transformers on 128K prompts |
     | Nemotron-H (NVIDIA, 2025) | about 8% attention: 4 of 52 layers (8B), 10 of 118 (56B); the rest Mamba-2 and FFN | 8B, 56B | up to 3× faster inference than similar transformers (65,536 input and 1,024 output tokens) |
     | MiniMax-01 (2025) | 1 softmax attention layer after every 7 lightning-attention layers | 456B total, 45.9B active | trained to 1M context, 4M at inference; the report says pure lightning attention had limited retrieval, hence the hybrid |
-    | Qwen3-Next-80B-A3B (2025) | 3 Gated DeltaNet : 1 gated attention, 48 layers, MoE in every layer | 80B total, 3B active | 262,144 native context; the Base model has over 10× the throughput of Qwen3-32B-Base beyond 32K |
+    | Qwen3-Next-80B-A3B (2025) | 3 Gated DeltaNet : 1 gated attention, 48 layers, MoE in every layer | 80B total, 3B active | 262,144 native context; the model card gives the Base model 10× the inference throughput of Qwen3-32B-Base for contexts over 32K |
     | Kimi Linear (Moonshot, 2025) | 3 Kimi Delta Attention : 1 MLA | 48B total, 3B active | KDA is Gated DeltaNet with finer, per-channel gates; up to 75% less KV cache and up to 6× decoding throughput at 1M context |
 
     </div>
@@ -912,7 +912,7 @@ hybrid.body:
 
     **Zoology (Arora и др., 2023).** Авторы обучили 17 моделей от 70M до 1,4B параметров: attention и модели с «gated convolution» (H3, Hyena, RWKV, RetNet и другие). Модели с gated convolution были до 2,1 пункта perplexity хуже на Pile. **82% этого разрыва** дал один навык — associative recall, то есть вспомнить, что шло после токена раньше в том же тексте. Модель с attention на 70M справлялась с такими токенами лучше, чем Hyena на 1,4B, в 20 раз больше. Авторы ввели задачу **MQAR** (multi-query associative recall: много пар key–value в контексте, затем много запросов) и показали, что для gated convolution нужная ширина модели растёт с длиной последовательности, а для attention — нет. Немного разреженного attention, зависящего от входа, закрыло 97,4% разрыва.
 
-    **Repeat After Me (Jelassi и др., ICML 2024).** Теория и эксперимент про копирование. Двухслойный трансформер может копировать строки, длина которых экспоненциальна по его размеру. Обобщённая state-space модель не может: её состояние фиксированного размера, и весь вход приходится в него втиснуть. На практике трансформеры Pythia (410M, 1,4B, 2,8B) обошли модели Mamba похожих размеров в поиске номера в телефонной книге, данной в контексте, хотя у Mamba perplexity на Pile была ниже. Perplexity эту слабость прячет.
+    **Repeat After Me (Jelassi и др., ICML 2024).** Теория и эксперимент про копирование. Двухслойный трансформер может копировать строки, длина которых экспоненциальна по числу его голов. Обобщённая state-space модель не может: её состояние фиксированного размера, и весь вход приходится в него втиснуть. На практике трансформеры Pythia (410M, 1,4B, 2,8B) обошли модели Mamba похожих размеров в поиске номера в телефонной книге, данной в контексте, хотя у Mamba perplexity на Pile была ниже. Perplexity эту слабость прячет.
 
     **Отсюда гибриды.** Оставить несколько слоёв attention для точного поиска, а везде ещё — дешёвые слои. Доли, как их дают отчёты:
 
@@ -920,11 +920,11 @@ hybrid.body:
 
     | Модель | Смесь | Размер | Заметки из отчёта или карточки модели |
     |---|---|---|---|
-    | Jamba (AI21, 2024) | 1 attention : 7 слоёв Mamba, MoE в каждом 2-м слое (16 экспертов, top-2) | 52B всего, 12B активных | контекст 256K; KV cache на 256K в 16 битах: 4 GB против 32 GB у Mixtral; влезает на одну GPU на 80 GB; 3× пропускная способность Mixtral на длинном контексте |
+    | Jamba (AI21, 2024) | 1 attention : 7 слоёв Mamba, MoE в каждом 2-м слое (16 экспертов, top-2) | 52B всего, 12B активных | контекст 256K; KV cache на 256K в 16 битах: 4 GB против 32 GB у Mixtral; модель с весами в int8 влезает на одну GPU на 80 GB (там контекст примерно в 2× длиннее, чем у Mixtral); 3× пропускная способность Mixtral на 128K (batch 1, 4 A100) |
     | Samba (Microsoft, ICLR 2025) | слои Mamba, sliding-window attention (окно 2 048) и MLP; полного attention нет | 3,8B, 3,2T токенов | обучена на 4K; после 500 шагов дообучения на 4K — идеальный passkey retrieval до 256K; 3,73× пропускная способность против трансформеров с GQA на промптах 128K |
     | Nemotron-H (NVIDIA, 2025) | около 8% attention: 4 из 52 слоёв (8B), 10 из 118 (56B); остальное Mamba-2 и FFN | 8B, 56B | инференс до 3× быстрее похожих трансформеров (65 536 входных и 1 024 выходных токена) |
     | MiniMax-01 (2025) | 1 слой softmax attention после каждых 7 слоёв lightning attention | 456B всего, 45,9B активных | обучена до контекста 1M, в инференсе 4M; отчёт говорит, что у чистого lightning attention retrieval был ограничен — отсюда гибрид |
-    | Qwen3-Next-80B-A3B (2025) | 3 Gated DeltaNet : 1 gated attention, 48 слоёв, MoE в каждом слое | 80B всего, 3B активных | родной контекст 262 144; у Base-модели пропускная способность больше чем в 10× выше, чем у Qwen3-32B-Base, после 32K |
+    | Qwen3-Next-80B-A3B (2025) | 3 Gated DeltaNet : 1 gated attention, 48 слоёв, MoE в каждом слое | 80B всего, 3B активных | родной контекст 262 144; по карточке модели у Base-модели пропускная способность инференса в 10× выше, чем у Qwen3-32B-Base, на контекстах длиннее 32K |
     | Kimi Linear (Moonshot, 2025) | 3 Kimi Delta Attention : 1 MLA | 48B всего, 3B активных | KDA — это Gated DeltaNet с более тонкими гейтами по каналам; KV cache до 75% меньше и до 6× пропускная способность decode на контексте 1M |
 
     </div>
@@ -987,7 +987,7 @@ choose.body:
 
     **A worked plan: an 8B model, 128k context, 32 users, one H100 80 GB.** Use the [KV-cache page's](../kv-cache/#plan) budget: 80 GiB × 0.9 = 72 GiB, minus about 15 GiB of BF16 weights, leaves **about 57 GiB** for the cache.
 
-    - **Llama-3-8B shape (GQA, 8 KV heads):** 32 layers × 8 heads × 128 × 2 (K and V) × 2 bytes = 128 KiB per token. × 131,072 tokens = 16 GiB per user. 32 users need **512 GiB**. One GPU holds **3** users. With an FP8 cache: 8 GiB per user, 7 users. Either way you need about 9 GPUs' worth of memory, or shorter contexts.
+    - **Llama-3-8B shape (GQA, 8 KV heads):** 32 layers × 8 heads × 128 × 2 (K and V) × 2 bytes = 128 KiB per token. × 131,072 tokens = 16 GiB per user. 32 users need **512 GiB**. One GPU holds **3** users. With an FP8 cache: 8 GiB per user, 7 users. So 32 users need about 9 GPUs' worth of cache budget in BF16 (512 / 57 GiB), about 4.5 in FP8, or shorter contexts.
     - **Nemotron-H-8B shape (4 attention + 24 Mamba-2 layers):** attention 4 × 8 × 128 × 2 × 2 bytes = 16 KiB per token, so 2 GiB at 128k. State: 24 layers × (1,048,576 + 30,720) numbers × 2 bytes ≈ 49 MiB, whatever the length. Total ≈ 2.05 GiB per user; 32 users ≈ **65.5 GiB**, just over the budget, so **27** users fit. With the KV part in FP8 and the state kept in BF16: about 1.05 GiB per user, 32 users ≈ 33.5 GiB, and they fit.
     - **What the plan does not tell you:** whether the hybrid answers your users' questions as well. That comes from step 4's evals, not from arithmetic.
   ru: |
@@ -1005,7 +1005,7 @@ choose.body:
 
     **Разобранный план: модель 8B, контекст 128k, 32 пользователя, одна H100 80 GB.** Бюджет берём со [страницы про KV cache](../kv-cache/#plan): 80 GiB × 0,9 = 72 GiB минус около 15 GiB весов в BF16 — остаётся **около 57 GiB** под кэш.
 
-    - **Форма Llama-3-8B (GQA, 8 голов KV):** 32 слоя × 8 голов × 128 × 2 (K и V) × 2 байта = 128 KiB на токен. × 131 072 токена = 16 GiB на пользователя. 32 пользователям нужно **512 GiB**. Одна GPU вмещает **3** пользователей. С кэшем в FP8: 8 GiB на пользователя, 7 пользователей. В любом случае нужно памяти примерно на 9 GPU — или контексты короче.
+    - **Форма Llama-3-8B (GQA, 8 голов KV):** 32 слоя × 8 голов × 128 × 2 (K и V) × 2 байта = 128 KiB на токен. × 131 072 токена = 16 GiB на пользователя. 32 пользователям нужно **512 GiB**. Одна GPU вмещает **3** пользователей. С кэшем в FP8: 8 GiB на пользователя, 7 пользователей. Значит, 32 пользователям нужен бюджет кэша примерно 9 GPU в BF16 (512 / 57 GiB), около 4,5 в FP8 — или контексты короче.
     - **Форма Nemotron-H-8B (4 слоя attention + 24 слоя Mamba-2):** attention 4 × 8 × 128 × 2 × 2 байта = 16 KiB на токен, то есть 2 GiB на 128k. Состояние: 24 слоя × (1 048 576 + 30 720) чисел × 2 байта ≈ 49 MiB при любой длине. Итого ≈ 2,05 GiB на пользователя; 32 пользователя ≈ **65,5 GiB**, чуть больше бюджета, поэтому влезает **27** пользователей. С частью KV в FP8 и состоянием в BF16: около 1,05 GiB на пользователя, 32 пользователя ≈ 33,5 GiB — влезают.
     - **Чего план не скажет:** отвечает ли гибрид на вопросы ваших пользователей так же хорошо. Это покажут оценки из шага 4, а не арифметика.
 
@@ -1019,7 +1019,7 @@ traps.list:
     - "With a sliding window the model cannot use tokens beyond W." It can, through the layers (up to about layers × W), but indirectly and with loss. Cutting the cache of a model trained with full attention is a different thing, and it breaks without the attention-sink tokens.
     - "Linear attention, RWKV and Mamba are just faster attention." They are different models with a fixed-size state. They are weaker at exact recall and copying (Zoology, Repeat After Me), which is why production models are hybrids.
     - "Mamba has no memory cost." It has a fixed state per sequence per layer, about 2 MiB per Mamba-2 layer in Nemotron-H-8B in BF16, and it makes prefix caching, branching and speculative-decoding rollback harder.
-    - "A 95% sparse mask gives a 20× speed-up." Only block-sparse patterns run fast on GPUs, the selection itself costs time, and dense layers remain. MoBA at 95% sparsity reports up to 6.5× on 1M-token prefill.
+    - "A 95% sparse mask gives a 20× speed-up." Only block-sparse patterns run fast on GPUs, the selection itself costs time, and dense layers remain. MoBA at 95% sparsity reports up to 6.5× for the attention layers alone on 1M-token prefill.
     - "Passing needle-in-a-haystack proves long-context recall." It is the easiest test. Use multi-needle, multi-hop and aggregation tasks (RULER-style) at the target length, and test exact copying on your own data.
   ru: |
     - «FlashAttention экономит FLOPs». FLOPs у него больше, потому что обратный проход пересчитывает scores, и всё равно он в несколько раз быстрее: время уходит на обмен с HBM, а не на математику. Он точен с точностью до порядка сложений чисел с плавающей точкой.
@@ -1028,5 +1028,5 @@ traps.list:
     - «Со скользящим окном модель не может использовать токены дальше W». Может — через слои (примерно до слоёв × W), но косвенно и с потерями. Обрезать кэш модели, обученной с полным attention, — другое дело, и без токенов attention sink это ломается.
     - «Линейный attention, RWKV и Mamba — это просто быстрый attention». Это другие модели с состоянием фиксированного размера. Они слабее в точном recall и копировании (Zoology, Repeat After Me), поэтому продакшен-модели — гибриды.
     - «У Mamba нет затрат памяти». У неё фиксированное состояние на последовательность и слой — около 2 MiB на слой Mamba-2 в Nemotron-H-8B в BF16, — и она усложняет prefix caching, ветвление и откат при speculative decoding.
-    - «Маска с разреженностью 95% даёт ускорение в 20 раз». Быстро на GPU работают только блочные шаблоны, сам выбор стоит времени, и плотные слои остаются. MoBA при разреженности 95% сообщает до 6,5× на prefill в 1M токенов.
+    - «Маска с разреженностью 95% даёт ускорение в 20 раз». Быстро на GPU работают только блочные шаблоны, сам выбор стоит времени, и плотные слои остаются. MoBA при разреженности 95% сообщает до 6,5× только для слоёв attention на prefill в 1M токенов.
     - «Прошла needle-in-a-haystack — значит, recall на длинном контексте есть». Это самый лёгкий тест. Используйте задачи с несколькими иголками, многошаговые и на агрегацию (в стиле RULER) на целевой длине и проверяйте точное копирование на своих данных.
