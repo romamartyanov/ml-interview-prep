@@ -1,0 +1,977 @@
+# Text of the self-supervised vision page. Page structure: src/content/concepts/cv/self-supervised-vision.yaml.
+# Values are markdown + KaTeX ($…$, $$…$$). Raw HTML is allowed (e.g. <div class="table-wrap">).
+# Numbers come from the papers, official repos and the Meta DINOv3 blog (URLs in the writer's report). Benchmark
+# numbers are quoted as each paper reports them, with the paper's own protocol; they are not comparable across papers.
+
+title: { en: "Self-supervised vision: from SimCLR to DINOv3", ru: "Self-supervised зрение: от SimCLR до DINOv3" }
+summary:
+  en: "How vision models learn from images without labels: the five families (contrastive, self-distillation, non-contrastive, masked image modelling, latent prediction), collapse and how each family avoids it (complete vs dimensional, VICReg terms, stop-gradient, centring and sharpening, and how to measure it with std, effective rank and k-NN), DINO → iBOT → DINOv2 in depth, DINOv3 in depth (data curation, Gram anchoring, the high-resolution step, the distilled ViT and ConvNeXt family, the satellite model, dino.txt, the licence and the benchmarks as reported), BEiT, MAE, SimMIM and data2vec, I-JEPA and V-JEPA 2, language-free vs language-supervised encoders for VLMs and OCR, evaluation protocols and why numbers differ across papers, production use of frozen backbones, and Lead decisions on building vs reusing and curating data."
+  ru: "Как модели зрения учатся на картинках без разметки: пять семейств (контрастивные, self-distillation, неконтрастивные, masked image modelling, предсказание в латентном пространстве), коллапс и как каждое семейство его избегает (полный и размерный, слагаемые VICReg, stop-gradient, центрирование и заострение, и как его измерить через std, эффективный ранг и k-NN), DINO → iBOT → DINOv2 подробно, DINOv3 подробно (отбор данных, Gram anchoring, шаг высокого разрешения, дистиллированное семейство ViT и ConvNeXt, спутниковая модель, dino.txt, лицензия и бенчмарки так, как их приводит статья), BEiT, MAE, SimMIM и data2vec, I-JEPA и V-JEPA 2, энкодеры без языка и с языковым обучением для VLM и OCR, протоколы оценки и почему числа разных статей несравнимы, frozen backbone в продакшене и решения уровня Lead: строить или брать готовое и как отбирать данные."
+
+# ---------- idea ----------
+h.idea: { en: "The idea in one minute", ru: "Идея за минуту" }
+idea.body:
+  en: |
+    *This page is written for Senior interviews. The first sections cover the basics quickly; the Senior and Lead blocks go deeper.*
+
+    Labels are expensive, and images are cheap. **Self-supervised learning (SSL)** trains an image encoder with a task that the images themselves provide. A typical task: "two random crops of the same photo should get similar features". Another one: "hide most of the patches and predict what was there". Nobody labels anything.
+
+    The result is a **backbone**: a network whose features you reuse for many tasks. You freeze it and train small heads on top, or you fine-tune it. This page explains how these backbones are trained and how to choose and use one. For how a ViT turns an image into tokens, see [ViT and patching](../vit-patching/). For the InfoNCE loss and CLIP, see [contrastive learning and CLIP](../contrastive-clip/).
+
+    An everyday example. A child sees thousands of cats before anyone says the word "cat". They already know that a cat from the front and a cat from the side are the same kind of thing. SSL tries to learn that kind of knowledge first, so that later a few labels are enough.
+
+    The field has five families. They differ in what the model must predict and in how they stop the trivial solution.
+
+    <div class="table-wrap">
+
+    | Family | What the model learns to do | Main examples | What stops collapse |
+    |---|---|---|---|
+    | Contrastive | pull two views of one image together, push other images away | SimCLR, MoCo | the negatives |
+    | Self-distillation / clustering | a student matches a teacher's soft assignment to prototypes | SwAV, DINO, iBOT, DINOv2, DINOv3 | centring + sharpening, or Sinkhorn-Knopp |
+    | Non-contrastive | match two views without negatives | BYOL, SimSiam, Barlow Twins, VICReg | a predictor + stop-gradient, or variance and decorrelation terms |
+    | Masked image modelling (MIM) | rebuild hidden patches (pixels or tokens) | BEiT, MAE, SimMIM | the task itself: pixels cannot all be equal |
+    | Latent prediction | predict the *features* of hidden parts | data2vec, I-JEPA, V-JEPA 2 | an average (EMA) teacher + stop-gradient |
+
+    </div>
+
+    The main danger in all view-matching methods is **collapse**: the easiest way to make two views "agree" is to give every image the same output. Most of the ideas on this page are ways to avoid it.
+  ru: |
+    *Эта страница написана для собеседований уровня Senior. Первые разделы быстро проходят основы; блоки Senior и Lead идут глубже.*
+
+    Разметка стоит дорого, а картинки дёшевы. **Self-supervised learning (SSL)** обучает энкодер изображений на задаче, которую дают сами картинки. Типичная задача: «два случайных кропа одной фотографии должны получить похожие признаки». Другая: «спрячь большую часть патчей и угадай, что там было». Размечать ничего не нужно.
+
+    Результат — **backbone**: сеть, чьи признаки потом используют для многих задач. Её замораживают и обучают сверху маленькие головы или делают fine-tuning. Эта страница объясняет, как такие backbone обучают и как выбрать и использовать готовый. Как ViT превращает картинку в токены, смотрите на странице [ViT и патчи](../vit-patching/). Про лосс InfoNCE и CLIP — на странице [контрастивное обучение и CLIP](../contrastive-clip/).
+
+    Пример из жизни. Ребёнок видит тысячи кошек до того, как кто-то скажет слово «кошка». Он уже знает, что кошка спереди и кошка сбоку — одно и то же. SSL пытается сначала выучить такое знание, чтобы потом хватило нескольких меток.
+
+    В области пять семейств. Они различаются тем, что модель должна предсказать, и тем, как они мешают тривиальному решению.
+
+    <div class="table-wrap">
+
+    | Семейство | Чему учится модель | Главные примеры | Что мешает коллапсу |
+    |---|---|---|---|
+    | Контрастивные | сближать два вида одной картинки и отталкивать другие картинки | SimCLR, MoCo | негативы |
+    | Self-distillation / кластеризация | ученик повторяет мягкое распределение учителя по прототипам | SwAV, DINO, iBOT, DINOv2, DINOv3 | центрирование + заострение или Sinkhorn-Knopp |
+    | Неконтрастивные | совместить два вида без негативов | BYOL, SimSiam, Barlow Twins, VICReg | предиктор + stop-gradient или слагаемые дисперсии и декорреляции |
+    | Masked image modelling (MIM) | восстановить спрятанные патчи (пиксели или токены) | BEiT, MAE, SimMIM | сама задача: пиксели не могут быть все одинаковыми |
+    | Предсказание в латентах | предсказать *признаки* спрятанных частей | data2vec, I-JEPA, V-JEPA 2 | усреднённый (EMA) учитель + stop-gradient |
+
+    </div>
+
+    Главная опасность всех методов, сравнивающих виды, — **коллапс (collapse)**: проще всего «согласовать» два вида, если выдавать для всех картинок один и тот же выход. Большая часть идей на этой странице — способы этого избежать.
+
+# ---------- see ----------
+h.see: { en: "See it: collapse in a small toy", ru: "Посмотреть вживую: коллапс в маленькой игрушке" }
+see.body:
+  en: |
+    A linear encoder learns from two noisy views of each point. Step through the five objectives. Watch both meters: the **std** (are the embeddings spread out?) and the **effective rank** (how many directions do they use?). One of the two failures is invisible to the std meter.
+  ru: |
+    Линейный энкодер учится на двух зашумлённых видах каждой точки. Пройдите по пяти целям обучения. Смотрите на оба показателя: **std** (разбросаны ли эмбеддинги?) и **эффективный ранг** (сколько направлений они используют?). Один из двух сбоев показатель std не видит.
+
+# ---------- collapse ----------
+h.collapse: { en: "Collapse: the failure every method must avoid", ru: "Коллапс: сбой, которого должен избежать каждый метод" }
+collapse.body:
+  en: |
+    Take two augmented views $x, x'$ of one image and an encoder $f$. If the only goal is "make $f(x)$ close to $f(x')$", a constant $f$ is a perfect solution. There are two ways to fail:
+
+    - **Complete collapse.** Every image gets the same vector. The per-dimension std of the embeddings goes to 0.
+    - **Dimensional collapse.** The embeddings are spread out, but only along a few directions. A 2048-dimensional embedding that really lives on 30 directions wastes most of its size. Jing et al. (2021) showed this happens **even in contrastive learning**, not only without negatives.
+
+    How each family avoids it:
+
+    - **Contrastive (SimCLR, MoCo).** Other images are negatives, so a constant output gets a high loss. The cost: you need many negatives (large batches or a queue; see [batch size and negatives](../contrastive-clip/#batch)).
+    - **VICReg (Bardes et al., 2021).** Three explicit terms. *Invariance*: the two views agree. *Variance*: a hinge keeps the std of every dimension above $\gamma = 1$. *Covariance*: off-diagonal covariances are pushed to 0, so dimensions carry different information. Barlow Twins does something similar with the cross-correlation matrix of the two views.
+    - **BYOL and SimSiam.** One branch gets an extra small network (the *predictor*). The other branch is a fixed target in this step (*stop-gradient*). BYOL's target is an EMA of the online network; SimSiam (Chen and He, 2020) shows the EMA is not needed. Without stop-gradient, SimSiam collapses: 0.1% linear accuracy, against 67.7% with it in the paper's 100-epoch ablation.
+    - **DINO.** The teacher's output is *centred* (a running mean is subtracted) and *sharpened* (a low temperature). The two act in opposite directions (see below).
+    - **MAE.** No collapse problem of this kind: the target is the pixels themselves.
+
+    How to **detect** collapse, from cheap to expensive:
+
+    1. **Per-dimension std** of a batch of embeddings (after L2 normalisation, or raw). Near 0 means complete collapse. This is what the VICReg variance term watches.
+    2. **Effective rank** of the embedding matrix. RankMe (Garrido et al., 2022) uses the exponential of the entropy of the normalised singular values:
+       $$\mathrm{RankMe}(Z) = \exp\Big(-\sum_k p_k \log p_k\Big), \qquad p_k = \frac{\sigma_k(Z)}{\sum_j \sigma_j(Z)} + \varepsilon.$$
+       It is 1 when all variance is in one direction and $d$ when all directions are equal. The paper uses it to pick hyperparameters without labels. A falling rank with a healthy std is dimensional collapse.
+    3. **A k-NN probe** on a small labelled set every few epochs. It is the real test: accuracy near chance means the features are useless, whatever the meters say.
+
+    For the DINO head there are two more signals: the entropy of each teacher output and the entropy of the batch-mean output. The second lab below shows them.
+  ru: |
+    Возьмём два аугментированных вида $x, x'$ одной картинки и энкодер $f$. Если цель только «сделать $f(x)$ близким к $f(x')$», идеальное решение — постоянная $f$. Сбой бывает двух видов:
+
+    - **Полный коллапс (complete collapse).** Все картинки получают один и тот же вектор. Std эмбеддингов по каждому измерению стремится к 0.
+    - **Размерный коллапс (dimensional collapse).** Эмбеддинги разбросаны, но лишь вдоль нескольких направлений. 2048-мерный эмбеддинг, который на деле живёт в 30 направлениях, тратит большую часть размера впустую. Jing et al. (2021) показали, что это бывает **даже в контрастивном обучении**, а не только без негативов.
+
+    Как каждое семейство его избегает:
+
+    - **Контрастивные (SimCLR, MoCo).** Другие картинки служат негативами, поэтому постоянный выход получает большой лосс. Цена: нужно много негативов (большие batch или очередь; см. [размер batch и негативы](../contrastive-clip/#batch)).
+    - **VICReg (Bardes et al., 2021).** Три явных слагаемых. *Инвариантность*: два вида совпадают. *Дисперсия*: порог держит std каждого измерения выше $\gamma = 1$. *Ковариация*: внедиагональные ковариации прижимаются к 0, и измерения несут разную информацию. Barlow Twins делает похожее с матрицей взаимной корреляции двух видов.
+    - **BYOL и SimSiam.** Одна ветка получает дополнительную маленькую сеть (*предиктор*). Другая ветка на этом шаге служит неподвижной целью (*stop-gradient*). В BYOL цель — EMA онлайн-сети; SimSiam (Chen и He, 2020) показывает, что EMA не обязателен. Без stop-gradient SimSiam коллапсирует: 0,1% точности линейной пробы против 67,7% со stop-gradient в 100-эпоховой абляции статьи.
+    - **DINO.** Выход учителя *центрируют* (вычитают скользящее среднее) и *заостряют* (низкая температура). Они действуют в противоположные стороны (см. ниже).
+    - **MAE.** Коллапса такого рода нет: цель — сами пиксели.
+
+    Как **обнаружить** коллапс, от дешёвого к дорогому:
+
+    1. **Std по каждому измерению** для batch эмбеддингов (после L2-нормировки или сырых). Около 0 — полный коллапс. Именно за этим следит слагаемое дисперсии в VICReg.
+    2. **Эффективный ранг** матрицы эмбеддингов. RankMe (Garrido et al., 2022) берёт экспоненту энтропии нормированных сингулярных чисел:
+       $$\mathrm{RankMe}(Z) = \exp\Big(-\sum_k p_k \log p_k\Big), \qquad p_k = \frac{\sigma_k(Z)}{\sum_j \sigma_j(Z)} + \varepsilon.$$
+       Он равен 1, когда вся дисперсия в одном направлении, и $d$, когда все направления равны. Статья использует его, чтобы подбирать гиперпараметры без меток. Падающий ранг при нормальном std — это размерный коллапс.
+    3. **k-NN проба** на небольшом размеченном наборе раз в несколько эпох. Это настоящая проверка: точность около случайной значит, что признаки бесполезны, что бы ни показывали измерители.
+
+    У головы DINO есть ещё два сигнала: энтропия каждого выхода учителя и энтропия среднего по batch выхода. Их показывает вторая лаборатория ниже.
+collapsedeep.teaser: { en: "why BYOL and SimSiam do not collapse is only partly understood, what batch size really does, and what VICReg's own ablation says about the weights", ru: "почему BYOL и SimSiam не коллапсируют, понятно лишь частично; что на самом деле делает размер batch; и что собственная абляция VICReg говорит про веса" }
+collapsedeep.body:
+  en: |
+    Interviewers like this question because the honest answer is "we know it works, and the theory is partial".
+
+    - **BYOL is an empirical result.** The paper says so: collapsed solutions exist for its loss, and it shows *empirically* that training does not reach them. Removing the predictor or the target network makes it collapse. Tian et al. (2021) analysed the learning dynamics for **linear** networks and showed how the predictor and stop-gradient keep the weights from shrinking to 0. That is a useful theory, but not a proof for deep networks.
+    - **Batch size.** Negatives make SimCLR sensitive to batch size. In BYOL's own table, BYOL drops from 72.5% to 69.6% as the batch goes from 4096 to 128, while their SimCLR reproduction drops from 67.9% to 63.6%. BYOL's remaining batch dependence comes from batch normalisation, say the authors.
+    - **VICReg's weights matter.** In its ImageNet ablation the defaults $\lambda = \mu = 25$, $\nu = 1$ give 68.6%. Some other settings collapse: invariance + covariance without variance, and $(1, 1, 1)$. Invariance + variance alone ($1, 1, 0$) trains, but only to 57.5%. So "add the terms" is not enough; the balance is part of the method.
+    - **One detail for a whiteboard.** The paper's equation for the invariance term divides by $n$. Its pseudocode and the official code use `F.mse_loss`, which also divides by $d$. The published defaults go with the code.
+
+    In the toy lab above, invariance + variance keeps the std but loses rank, and predictor + stop-gradient does not collapse. Those are properties of that toy. Do not quote them as facts about ImageNet.
+  ru: |
+    Интервьюеры любят этот вопрос, потому что честный ответ такой: «мы знаем, что это работает, а теория частичная».
+
+    - **BYOL — экспериментальный результат.** Статья так и пишет: у её лосса есть коллапсирующие решения, и она показывает *на экспериментах*, что обучение их не достигает. Если убрать предиктор или целевую сеть, она коллапсирует. Tian et al. (2021) разобрали динамику обучения для **линейных** сетей и показали, как предиктор и stop-gradient не дают весам сжаться до 0. Это полезная теория, но не доказательство для глубоких сетей.
+    - **Размер batch.** Из-за негативов SimCLR чувствителен к размеру batch. В таблице самого BYOL точность BYOL падает с 72,5% до 69,6% при уменьшении batch с 4096 до 128, а их воспроизведение SimCLR — с 67,9% до 63,6%. Оставшуюся зависимость BYOL от batch авторы объясняют batch normalization.
+    - **Веса VICReg важны.** В абляции на ImageNet значения по умолчанию $\lambda = \mu = 25$, $\nu = 1$ дают 68,6%. Некоторые другие варианты коллапсируют: инвариантность + ковариация без дисперсии, а также $(1, 1, 1)$. Инвариантность + дисперсия без ковариации ($1, 1, 0$) обучается, но лишь до 57,5%. Так что «добавить слагаемые» мало; баланс — часть метода.
+    - **Деталь для доски.** В формуле статьи слагаемое инвариантности делится на $n$. Псевдокод статьи и официальный код используют `F.mse_loss`, который делит ещё и на $d$. Опубликованные значения по умолчанию подобраны под код.
+
+    В игрушечной лаборатории выше инвариантность + дисперсия сохраняет std, но теряет ранг, а предиктор + stop-gradient не коллапсирует. Это свойства игрушки. Не выдавайте их за факты про ImageNet.
+
+# ---------- DINO ----------
+h.dino: { en: "DINO: self-distillation without labels", ru: "DINO: self-distillation без меток" }
+dino.body:
+  en: |
+    **DINO** (Caron et al., Meta, 2021) is "self-**di**stillation with **no** labels". A **student** and a **teacher** have the same architecture (a ViT plus a small head). Both output a probability distribution over $K$ **prototypes** (learned vectors; the official code uses $K = 65{,}536$). The student must match the teacher's distribution on a different view of the same image. The teacher is not trained by gradients: it is an exponential moving average (EMA) of the student.
+
+    **Multi-crop.** From one image, take 2 **global** crops (224 × 224, covering 40–100% of the image) and several **local** crops (96 × 96, covering 5–40%; the official default is 8). The student sees all crops; the teacher sees only the 2 global ones. So the student learns "local to global": from a small piece, predict what the teacher says about the whole picture.
+
+    **The loss.** For teacher logits $t$ and student logits $s$ over $K$ prototypes:
+    $$P_t = \mathrm{softmax}\!\Big(\frac{t - c}{\tau_t}\Big), \qquad P_s = \mathrm{softmax}\!\Big(\frac{s}{\tau_s}\Big), \qquad L = -\sum_k P_t^{(k)} \log P_s^{(k)}.$$
+    In words: centre the teacher's logits, divide by a low temperature, and ask the student to put its probability in the same place. The loss is summed over all pairs (teacher global view $i$, student view $v \ne i$). With 2 global and 8 local crops that is $2 \times 10 - 2 = 18$ pairs. The teacher's output is a fixed target: no gradient flows into it.
+
+    **The two anti-collapse tricks pull in opposite directions:**
+
+    - **Centring** subtracts a running mean $c$ of the teacher's logits:
+      $$c \leftarrow m\,c + (1 - m)\,\frac{1}{B}\sum_{i=1}^{B} t_i, \qquad m = 0.9.$$
+      This stops one prototype from winning for every image. On its own it pushes the output toward uniform.
+    - **Sharpening** uses a teacher temperature lower than the student's: $\tau_t = 0.04$ against $\tau_s = 0.1$ (the paper warms $\tau_t$ up from 0.04 to 0.07 over the first 30 epochs). This keeps each output peaked. On its own it lets one prototype dominate.
+
+    The paper puts it with entropy: the loss $H(P_t, P_s) = h(P_t) + \mathrm{KL}(P_t \| P_s)$. Collapse means the KL goes to 0. Without centring, the entropy $h$ goes to 0 (one prototype); without sharpening, $h$ goes to $\log K$ (uniform). Only the two together keep the KL above 0.
+
+    **The teacher.** Its weights follow $\theta_t \leftarrow \lambda\,\theta_t + (1 - \lambda)\,\theta_s$, with $\lambda$ going from 0.996 to 1 on a cosine schedule. The paper finds the teacher is better than the student during training, a bit like model averaging.
+  ru: |
+    **DINO** (Caron et al., Meta, 2021) — это «self-**di**stillation with **no** labels». **Ученик (student)** и **учитель (teacher)** имеют одну архитектуру (ViT плюс маленькая голова). Оба выдают распределение вероятностей по $K$ **прототипам (prototypes)**, то есть выученным векторам; в официальном коде $K = 65\,536$. Ученик должен повторить распределение учителя на другом виде той же картинки. Учителя не обучают градиентом: это экспоненциальное скользящее среднее (EMA) ученика.
+
+    **Multi-crop.** Из одной картинки берут 2 **глобальных** кропа (224 × 224, 40–100% площади) и несколько **локальных** (96 × 96, 5–40% площади; по умолчанию в официальном коде 8). Ученик видит все кропы, учитель — только 2 глобальных. Так ученик учится «от локального к глобальному»: по маленькому куску предсказать, что учитель скажет про всю картинку.
+
+    **Лосс.** Для логитов учителя $t$ и ученика $s$ по $K$ прототипам:
+    $$P_t = \mathrm{softmax}\!\Big(\frac{t - c}{\tau_t}\Big), \qquad P_s = \mathrm{softmax}\!\Big(\frac{s}{\tau_s}\Big), \qquad L = -\sum_k P_t^{(k)} \log P_s^{(k)}.$$
+    Словами: центрируем логиты учителя, делим на низкую температуру и просим ученика положить вероятность туда же. Лосс суммируется по всем парам (глобальный вид учителя $i$, вид ученика $v \ne i$). При 2 глобальных и 8 локальных кропах это $2 \times 10 - 2 = 18$ пар. Выход учителя — неподвижная цель: градиент в него не течёт.
+
+    **Два приёма против коллапса тянут в разные стороны:**
+
+    - **Центрирование (centering)** вычитает скользящее среднее $c$ логитов учителя:
+      $$c \leftarrow m\,c + (1 - m)\,\frac{1}{B}\sum_{i=1}^{B} t_i, \qquad m = 0.9.$$
+      Оно не даёт одному прототипу побеждать для всех картинок. Само по себе оно толкает выход к равномерному.
+    - **Заострение (sharpening)** — температура учителя ниже, чем у ученика: $\tau_t = 0.04$ против $\tau_s = 0.1$ (в статье $\tau_t$ разогревают с 0,04 до 0,07 за первые 30 эпох). Так каждый выход остаётся острым. Само по себе заострение даёт одному прототипу доминировать.
+
+    Статья объясняет это через энтропию: лосс $H(P_t, P_s) = h(P_t) + \mathrm{KL}(P_t \| P_s)$. Коллапс значит, что KL уходит в 0. Без центрирования энтропия $h$ уходит в 0 (один прототип); без заострения $h$ уходит в $\log K$ (равномерно). Только вместе они держат KL выше 0.
+
+    **Учитель.** Его веса обновляются как $\theta_t \leftarrow \lambda\,\theta_t + (1 - \lambda)\,\theta_s$, где $\lambda$ растёт от 0,996 до 1 по косинусу. В статье учитель во время обучения лучше ученика, примерно как усреднение моделей.
+dino.after:
+  en: |
+    The toy above is a caricature; the paper's own ablations show the same two failures on ImageNet (k-NN top-1, ViT-S, 100 epochs):
+
+    - **Centre momentum** $m$: 0 → 69.1%, 0.9 → 69.7%, 0.99 → 69.4%, 0.999 → 0.1% (collapse: the centre follows too slowly).
+    - **Teacher temperature** $\tau_t$: 0.02 → 66.7%, 0.04 → 69.6%, 0.06 → 68.7%, 0.08 → 0.1% (collapse to uniform); warm-up 0.04 → 0.07 gives 69.7%.
+
+    **What DINO got, and why people noticed.** ViT-S/16 reaches 77.0% linear and 74.5% k-NN on ImageNet; ViT-B/8 reaches 80.1% linear. Supervised ViT-S gets 79.8%. The surprise was elsewhere: the [CLS] token's self-attention maps segment objects without any mask labels. On PASCAL VOC12, the Jaccard overlap of the attention mask with the true object is 45.9 for DINO ViT-S/16 against 27.3 for a supervised ViT-S/16. Smaller patches help dense tasks: /8 models are much better at DAVIS video segmentation than /16.
+  ru: |
+    Игрушка выше — карикатура; собственные абляции статьи показывают те же два сбоя на ImageNet (k-NN top-1, ViT-S, 100 эпох):
+
+    - **Момент центра** $m$: 0 → 69,1%, 0,9 → 69,7%, 0,99 → 69,4%, 0,999 → 0,1% (коллапс: центр следует слишком медленно).
+    - **Температура учителя** $\tau_t$: 0,02 → 66,7%, 0,04 → 69,6%, 0,06 → 68,7%, 0,08 → 0,1% (коллапс к равномерному); разогрев 0,04 → 0,07 даёт 69,7%.
+
+    **Чего добился DINO и почему его заметили.** ViT-S/16 даёт 77,0% линейной пробы и 74,5% k-NN на ImageNet; ViT-B/8 — 80,1% линейной пробы. Supervised ViT-S даёт 79,8%. Удивительным было другое: карты self-attention токена [CLS] выделяют объекты без всякой разметки масок. На PASCAL VOC12 пересечение (Jaccard) маски attention с настоящим объектом — 45,9 у DINO ViT-S/16 против 27,3 у supervised ViT-S/16. Мелкие патчи помогают плотным задачам: модели /8 намного лучше модели /16 на сегментации видео DAVIS.
+dinodeep.teaser: { en: "the head, what the paper says about batch size and training length, the learning-rate rule, and the name clash with the DINO detector", ru: "голова, что статья говорит про размер batch и длину обучения, правило learning rate и путаница с детектором DINO" }
+dinodeep.body:
+  en: |
+    - **The head.** A 3-layer MLP (hidden size 2048), then L2 normalisation, then a weight-normalised linear layer with $K$ outputs. No predictor and no batch norm anywhere, so DINO works with plain ViTs.
+    - **Batch size.** The paper's k-NN results after 100 epochs without multi-crop: batch 128 → 57.9%, 256 → 59.1%, 512 → 59.6%, 1024 → 59.9%. So a large batch helps a little but is not required. The authors even report a run with batch 8 on one GPU that reached 35.2% after 50 epochs.
+    - **Training length.** ViT-S with 100 / 300 / 800 epochs: 70.9 / 72.8 / 74.5% k-NN. The default run uses batch 1024 on 16 GPUs for ViT-S/16 and the learning rate $0.0005 \times \text{batch}/256$.
+    - **Weight decay** grows from 0.04 to 0.4 on a cosine schedule.
+    - **Name clash.** "DINO" in **Grounding DINO** and the 2022 detector of Zhang et al. is a DETR-style detector ("DETR with improved denoising anchor boxes"), not this method. See [object detection](../object-detection/). In an interview, say which one you mean.
+  ru: |
+    - **Голова.** 3-слойный MLP (скрытый размер 2048), затем L2-нормировка, затем линейный слой с нормировкой весов (weight norm) и $K$ выходами. Ни предиктора, ни batch norm, поэтому DINO работает с обычными ViT.
+    - **Размер batch.** Результаты k-NN из статьи после 100 эпох без multi-crop: batch 128 → 57,9%, 256 → 59,1%, 512 → 59,6%, 1024 → 59,9%. Большой batch немного помогает, но не обязателен. Авторы даже приводят запуск с batch 8 на одном GPU, который дошёл до 35,2% за 50 эпох.
+    - **Длина обучения.** ViT-S на 100 / 300 / 800 эпохах: 70,9 / 72,8 / 74,5% k-NN. Базовый запуск — batch 1024 на 16 GPU для ViT-S/16 и learning rate $0.0005 \times \text{batch}/256$.
+    - **Weight decay** растёт с 0,04 до 0,4 по косинусу.
+    - **Путаница имён.** «DINO» в **Grounding DINO** и в детекторе Zhang et al. 2022 года — это детектор в стиле DETR («DETR with improved denoising anchor boxes»), а не этот метод. См. [детекцию объектов](../object-detection/). На собеседовании уточняйте, о каком DINO речь.
+
+# ---------- iBOT and DINOv2 ----------
+h.dinov2: { en: "iBOT and DINOv2: patch-level targets and curated data", ru: "iBOT и DINOv2: цели на уровне патчей и отобранные данные" }
+dinov2.body:
+  en: |
+    DINO trains only the image-level [CLS] output. Dense tasks (segmentation, depth) need good **patch** features too. Two steps fixed that.
+
+    **iBOT** (Zhou et al., 2021) adds a masked-image objective to DINO. Mask some patches of the student's input (in blocks). For every masked patch, the student must match the teacher's output **for that patch** on the unmasked image. The teacher acts as an "online tokenizer": unlike BEiT, no separate tokenizer is trained first. iBOT reached 82.3% linear and 87.8% fine-tuned on ImageNet-1k.
+
+    **DINOv2** (Oquab et al., Meta, 2023) keeps the DINO + iBOT recipe and changes four things:
+
+    1. **Curated data: LVD-142M.** Start from 1.2 billion unique web images. Remove near-copies (a copy-detection model), and remove images too close to the test and validation sets of the evaluation benchmarks. Then, for each image of curated sets (ImageNet-22k, the ImageNet-1k train split, Google Landmarks, fine-grained sets), retrieve similar web images by embedding search. Result: 142 million images. The embeddings come from a self-supervised ViT-H/16.
+    2. **Training changes.** Separate heads for the DINO and iBOT losses. Sinkhorn-Knopp centring for the teacher (3 iterations) in place of the running mean. A **KoLeo** regulariser that spreads the features in a batch: $L_{\text{koleo}} = -\frac{1}{n}\sum_i \log d_{n,i}$, where $d_{n,i}$ is the distance from feature $i$ to its nearest neighbour in the batch.
+    3. **A short high-resolution phase** at 518 × 518 at the end of training. The ablation: a short phase at the end gets about the result of full high-resolution training, which costs about 3× more.
+    4. **Scale and distillation.** The largest model is ViT-g/14: 1.1B parameters, 40 blocks, width 1536. The smaller models (S, B, L) are **distilled** from the frozen ViT-g, not trained from scratch.
+
+    Results, frozen features with a linear head on ImageNet-1k: ViT-S/14 81.1%, B/14 84.5%, L/14 86.3%, g/14 86.5%. OpenCLIP ViT-G/14 gets 86.2% in the same table. DINOv2 was released under **Apache 2.0**, and it became the default frozen backbone for dense tasks.
+  ru: |
+    DINO обучает только выход [CLS] на уровне всей картинки. Плотным задачам (сегментация, глубина) нужны хорошие признаки **патчей**. Это исправили два шага.
+
+    **iBOT** (Zhou et al., 2021) добавляет к DINO задачу маскирования. Часть патчей на входе ученика маскируют (блоками). Для каждого замаскированного патча ученик должен повторить выход учителя **для этого патча** на немаскированной картинке. Учитель работает как «онлайн-токенизатор»: в отличие от BEiT, отдельный токенизатор заранее не обучают. iBOT дошёл до 82,3% линейной пробы и 87,8% после fine-tuning на ImageNet-1k.
+
+    **DINOv2** (Oquab et al., Meta, 2023) сохраняет рецепт DINO + iBOT и меняет четыре вещи:
+
+    1. **Отобранные данные: LVD-142M.** Начинают с 1,2 миллиарда уникальных картинок из интернета. Убирают почти-копии (моделью обнаружения копий) и картинки, слишком близкие к тестовым и валидационным наборам бенчмарков оценки. Затем для каждой картинки из курированных наборов (ImageNet-22k, train-часть ImageNet-1k, Google Landmarks, fine-grained наборы) находят похожие веб-картинки поиском по эмбеддингам. Итог: 142 миллиона картинок. Эмбеддинги дал self-supervised ViT-H/16.
+    2. **Изменения обучения.** Отдельные головы для лоссов DINO и iBOT. Центрирование учителя через Sinkhorn-Knopp (3 итерации) вместо скользящего среднего. Регуляризатор **KoLeo**, который раздвигает признаки в batch: $L_{\text{koleo}} = -\frac{1}{n}\sum_i \log d_{n,i}$, где $d_{n,i}$ — расстояние от признака $i$ до ближайшего соседа в batch.
+    3. **Короткая фаза высокого разрешения** 518 × 518 в конце обучения. Абляция: короткая фаза в конце даёт примерно результат полного обучения в высоком разрешении, которое стоит примерно в 3 раза дороже.
+    4. **Масштаб и дистилляция.** Самая большая модель — ViT-g/14: 1,1B параметров, 40 блоков, ширина 1536. Меньшие модели (S, B, L) **дистиллируют** из замороженной ViT-g, а не обучают с нуля.
+
+    Результаты замороженных признаков с линейной головой на ImageNet-1k: ViT-S/14 81,1%, B/14 84,5%, L/14 86,3%, g/14 86,5%. OpenCLIP ViT-G/14 в той же таблице даёт 86,2%. DINOv2 выпустили под **Apache 2.0**, и он стал стандартным замороженным backbone для плотных задач.
+dinov2deep.teaser: { en: "what each DINOv2 change bought in the ablation, why curation beats raw web data, and how the distillation was set up", ru: "что дало каждое изменение DINOv2 в абляции, почему отбор данных лучше сырого интернета и как устроена дистилляция" }
+dinov2deep.body:
+  en: |
+    - **The ablation path.** Starting from iBOT (72.9% k-NN, 82.3% linear), the listed changes take the model to 82.0% k-NN and 84.5% linear. KoLeo alone adds 2.3 points of k-NN, and it helps retrieval most (Oxford-M 55.6 → 63.9). The patch-level MIM loss helps segmentation (ADE20k 44.2 → 47.1 mIoU). Sinkhorn-Knopp made no difference in that table.
+    - **Curation vs raw data.** The same model trained on uncurated web images gets 83.3% on ImageNet-1k linear; on LVD-142M 85.8%; on ImageNet-22k 85.9%. The curated set wins by far on fine-grained and retrieval tasks (iNat2018 68.0 → 82.3; Oxford-M 54.3 → 64.6). Raw data is slightly better only on ADE20k (48.5 vs 47.7).
+    - **Distillation recipe.** The frozen ViT-g is the teacher. The student uses the same losses but no masking and no stochastic depth, and the final model is an EMA of the student. The distilled ViT-L beats a ViT-L trained from scratch on all 12 benchmarks they checked (ImageNet 86.3% vs 84.5%, against 86.5% for the ViT-g teacher). For the general KD picture, see [knowledge distillation](../../llm/distillation/); DINO-style distillation matches output distributions over prototypes and patch tokens, not class labels.
+    - **Not everything is better than CLIP.** On ImageNet-R and ImageNet-C the paper's own robustness table shows OpenCLIP ViT-G ahead (ImageNet-R 87.8 vs 78.8). DINOv2 is ahead on ImageNet-A (75.9 vs 63.8).
+    - **Artefacts.** Large DINOv2 models show a few patch tokens with very high norm in the background, which hurt dense use. The fix is *registers*: extra tokens that the model can use as scratch space (Darcet et al., 2023). See [registers](../vit-patching/#registers); the `*_reg` DINOv2 checkpoints have them.
+  ru: |
+    - **Путь абляции.** Начиная с iBOT (72,9% k-NN, 82,3% линейной пробы), перечисленные изменения доводят модель до 82,0% k-NN и 84,5% линейной пробы. Один KoLeo добавляет 2,3 пункта k-NN и больше всего помогает поиску (Oxford-M 55,6 → 63,9). Лосс MIM на уровне патчей помогает сегментации (ADE20k 44,2 → 47,1 mIoU). Sinkhorn-Knopp в той таблице ничего не изменил.
+    - **Отбор против сырых данных.** Та же модель на неотобранных веб-картинках даёт 83,3% линейной пробы на ImageNet-1k; на LVD-142M — 85,8%; на ImageNet-22k — 85,9%. Отобранный набор сильно выигрывает на fine-grained задачах и поиске (iNat2018 68,0 → 82,3; Oxford-M 54,3 → 64,6). Сырые данные чуть лучше только на ADE20k (48,5 против 47,7).
+    - **Рецепт дистилляции.** Учитель — замороженная ViT-g. Ученик использует те же лоссы, но без маскирования и без stochastic depth, а итоговая модель — EMA ученика. Дистиллированная ViT-L обходит ViT-L, обученную с нуля, на всех 12 проверенных бенчмарках (ImageNet 86,3% против 84,5%, у учителя ViT-g 86,5%). Общую картину KD смотрите на странице [дистилляции знаний](../../llm/distillation/); дистилляция в стиле DINO повторяет распределения по прототипам и по токенам патчей, а не метки классов.
+    - **Не во всём лучше CLIP.** На ImageNet-R и ImageNet-C собственная таблица устойчивости статьи показывает впереди OpenCLIP ViT-G (ImageNet-R 87,8 против 78,8). DINOv2 впереди на ImageNet-A (75,9 против 63,8).
+    - **Артефакты.** У больших моделей DINOv2 есть несколько токенов патчей с очень большой нормой на фоне, и они мешают плотным задачам. Решение — *регистры (registers)*: дополнительные токены, которые модель может использовать как черновик (Darcet et al., 2023). См. [регистры](../vit-patching/#registers); у них есть checkpoint DINOv2 `*_reg`.
+
+# ---------- DINOv3 ----------
+h.dinov3: { en: "DINOv3: scaling to 7B and keeping the patch features", ru: "DINOv3: масштаб до 7B без потери признаков патчей" }
+dinov3.intro:
+  en: |
+    **DINOv3** (Siméoni et al., Meta, August 2025) asks what breaks when you scale the DINOv2 recipe up: a 7B-parameter ViT, 1.7 billion images, 1 million training steps. The paper names three problems:
+
+    1. **Data.** How to pick useful images from a huge unlabelled pool.
+    2. **Schedules.** Cosine schedules need to know the training length in advance. At this scale you want to train "as long as it helps".
+    3. **Dense features get worse with long training.** For models larger than ViT-L (300M) and runs longer than about 200k iterations, the patch features degrade even while the ImageNet score keeps rising.
+
+    The third problem is the new one, and its fix (**Gram anchoring**) is the paper's main idea.
+
+    ### What changed from DINOv2
+
+    <div class="table-wrap">
+
+    | | DINOv2 (largest) | DINOv3 (largest) |
+    |---|---|---|
+    | Model | ViT-giant, 1.1B parameters | ViT-7B, 6.7B parameters |
+    | Blocks × width | 40 × 1536 | 40 × 4096 |
+    | Heads × head size | 24 × 64 | 32 × 128 |
+    | FFN | SwiGLU, hidden 4096 | SwiGLU, hidden 8192 |
+    | Patch size | 14 | 16 |
+    | Positions | learned | RoPE (with random rescaling of the coordinate box as augmentation) |
+    | Registers | 4 | 4 |
+    | DINO head / prototypes | 4096-4096-256 / 128k | 8192-8192-512 / 256k |
+    | iBOT head / prototypes | 4096-4096-256 / 128k | 8192-8192-384 / 96k |
+    | Data | LVD-142M | LVD-1689M |
+    | Schedules | cosine | constant learning rate, weight decay and teacher momentum (after a warm-up) |
+    | Extra stages | short high-resolution phase | Gram anchoring, then high-resolution adaptation, then distillation |
+
+    </div>
+
+    The loss during the main phase is $L = L_{\text{DINO}} + L_{\text{iBOT}} + 0.1\, L_{\text{KoLeo}}$. Sinkhorn-Knopp is used in both DINO and iBOT terms, and KoLeo is computed over small groups of 16 images across GPUs.
+
+    **The training run in numbers.** Batch 4096 images on 256 GPUs, 1M iterations. Each image gives 2 global crops at 256 px and 8 local crops at 112 px. With 16-px patches that is $2 \times (256/16)^2 + 8 \times (112/16)^2 = 2 \times 256 + 8 \times 49 = 904$ patch tokens per image, and $4096 \times 904 \approx 3.7$M tokens per batch, as the paper says. Pretraining the 7B model took 61,440 H100 GPU-hours, which on 256 GPUs is $61{,}440 / 256 = 240$ hours, about 10 days. The whole project, with all ablations and students, used about 9 million GPU-hours.
+
+    ### Data: LVD-1689M
+
+    The pool: about 17 billion images from public Instagram posts. The curated set mixes three parts:
+
+    - **Clustering-based curation.** Embed the pool with DINOv2 and run hierarchical k-means with 5 levels (200M, 8M, 800k, 100k and 25k clusters). Then sample evenly across clusters, so that rare concepts are not drowned by common ones. This gives **LVD-1689M**: 1,689 million images.
+    - **Retrieval-based curation**, as in DINOv2: images similar to those of chosen seed datasets.
+    - **Raw public datasets**: ImageNet-1k, ImageNet-22k and Mapillary street-level images.
+
+    In 10% of the iterations a batch is made only of ImageNet-1k images; the other batches mix the sources.
+
+    Why the mix: at 200k iterations, each source alone wins somewhere. Clustering is best on retrieval (Paris 85.2), retrieval-based curation on classification (ImageNet-1k linear 86.7%), and the mix is best or close on all (ImageNet-1k linear 87.2%, iNat21 87.0, Paris 85.9). Raw uncurated data is worst on fine-grained classes (iNat21 70.1).
+  ru: |
+    **DINOv3** (Siméoni et al., Meta, август 2025) спрашивает, что ломается при масштабировании рецепта DINOv2: ViT на 7B параметров, 1,7 миллиарда картинок, 1 миллион шагов обучения. Статья называет три проблемы:
+
+    1. **Данные.** Как выбрать полезные картинки из огромного неразмеченного пула.
+    2. **Расписания.** Косинусным расписаниям нужно заранее знать длину обучения. На таком масштабе хочется обучать «пока помогает».
+    3. **Плотные признаки портятся при долгом обучении.** У моделей больше ViT-L (300M) и в запусках длиннее примерно 200k итераций признаки патчей деградируют, даже когда результат на ImageNet продолжает расти.
+
+    Третья проблема новая, и её решение (**Gram anchoring**) — главная идея статьи.
+
+    ### Что изменилось по сравнению с DINOv2
+
+    <div class="table-wrap">
+
+    | | DINOv2 (самая большая) | DINOv3 (самая большая) |
+    |---|---|---|
+    | Модель | ViT-giant, 1,1B параметров | ViT-7B, 6,7B параметров |
+    | Блоки × ширина | 40 × 1536 | 40 × 4096 |
+    | Головы × размер головы | 24 × 64 | 32 × 128 |
+    | FFN | SwiGLU, скрытый 4096 | SwiGLU, скрытый 8192 |
+    | Размер патча | 14 | 16 |
+    | Позиции | обучаемые | RoPE (со случайным масштабом рамки координат как аугментацией) |
+    | Регистры | 4 | 4 |
+    | Голова DINO / прототипы | 4096-4096-256 / 128k | 8192-8192-512 / 256k |
+    | Голова iBOT / прототипы | 4096-4096-256 / 128k | 8192-8192-384 / 96k |
+    | Данные | LVD-142M | LVD-1689M |
+    | Расписания | косинусные | постоянные learning rate, weight decay и момент учителя (после разогрева) |
+    | Доп. этапы | короткая фаза высокого разрешения | Gram anchoring, затем адаптация к высокому разрешению, затем дистилляция |
+
+    </div>
+
+    Лосс в основной фазе: $L = L_{\text{DINO}} + L_{\text{iBOT}} + 0.1\, L_{\text{KoLeo}}$. Sinkhorn-Knopp используется в обоих слагаемых, DINO и iBOT, а KoLeo считают по маленьким группам из 16 картинок на разных GPU.
+
+    **Запуск обучения в числах.** Batch 4096 картинок на 256 GPU, 1M итераций. Каждая картинка даёт 2 глобальных кропа по 256 px и 8 локальных по 112 px. С патчами 16 px это $2 \times (256/16)^2 + 8 \times (112/16)^2 = 2 \times 256 + 8 \times 49 = 904$ токена патчей на картинку и $4096 \times 904 \approx 3.7$M токенов на batch, как и пишет статья. Предобучение модели 7B заняло 61 440 GPU-часов H100; на 256 GPU это $61\,440 / 256 = 240$ часов, около 10 дней. Весь проект со всеми абляциями и учениками занял около 9 миллионов GPU-часов.
+
+    ### Данные: LVD-1689M
+
+    Пул: около 17 миллиардов картинок из публичных постов Instagram. Отобранный набор смешивает три части:
+
+    - **Отбор через кластеризацию.** Пул кодируют DINOv2 и запускают иерархический k-means с 5 уровнями (200M, 8M, 800k, 100k и 25k кластеров). Затем берут картинки равномерно по кластерам, чтобы частые понятия не заглушали редкие. Так получается **LVD-1689M**: 1689 миллионов картинок.
+    - **Отбор через поиск**, как в DINOv2: картинки, похожие на картинки выбранных эталонных наборов.
+    - **Сырые публичные наборы**: ImageNet-1k, ImageNet-22k и уличные снимки Mapillary.
+
+    В 10% итераций batch состоит только из картинок ImageNet-1k; остальные batch смешивают источники.
+
+    Зачем смесь: на 200k итерациях каждый источник в одиночку где-то выигрывает. Кластеризация лучше всего на поиске (Paris 85,2), отбор через поиск — на классификации (линейная проба ImageNet-1k 86,7%), а смесь лучшая или близка к лучшей везде (ImageNet-1k 87,2%, iNat21 87,0, Paris 85,9). Сырые неотобранные данные хуже всего на fine-grained классах (iNat21 70,1).
+dinov3.gram:
+  en: |
+    ### Gram anchoring: why patch features degrade and how to fix it
+
+    **The problem.** Train the 7B model for a long time and track two things. ImageNet linear accuracy keeps going up. Linear segmentation on VOC goes up until about 200k iterations and then goes **down**; for the 7B model it ends below its own early level. The paper's diagnosis: the cosine similarity between the [CLS] token and the patch tokens grows during training. Patch features become more "global" and less local. Neighbouring patches of different objects start to look alike, and the similarity maps get noisy.
+
+    This is **not** the high-norm artefact that registers fix. DINOv3 already has 4 registers, and the patch norms stay stable.
+
+    **The fix.** Keep an early copy of the teacher, from the time when patch features were still good. Call it the **Gram teacher**. Then ask the student to keep the same *pairwise similarities* between patches as the Gram teacher. Let $X_S$ and $X_G$ be the $P \times d$ matrices of L2-normalised patch features of the student and of the Gram teacher ($P$ patches). The **Gram matrix** $X X^\top$ holds the cosine similarity of every pair of patches. The loss is
+    $$L_{\text{Gram}} = \big\| X_S X_S^\top - X_G X_G^\top \big\|_F^2 .$$
+    In words: the features themselves may change, but "which patches look alike" must stay as it was. That is why it does not fight with the DINO loss on [CLS].
+
+    **How it is used.**
+
+    - It starts **after** the main 1M iterations, as a refinement phase, and it still repairs features that had already degraded. Dense gains show up within about 10k iterations.
+    - The Gram teacher is an early EMA teacher. It is refreshed every 10k iterations (at most 3 times), and $w_{\text{Gram}} = 2$. It applies only to the global crops.
+    - Refinement loss: $L_{\text{Ref}} = w_D L_{\text{DINO}} + L_{\text{iBOT}} + w_{DK} L_{\text{KoLeo}} + w_{\text{Gram}} L_{\text{Gram}}$.
+    - **High-resolution Gram teacher.** Feed the Gram teacher images at 2× resolution, then downsample its patch features by 2 (bicubic). Cleaner targets; about +2 mIoU on ADE20k.
+
+    **What it bought** (7B model; ImageNet-1k linear / ADE20k mIoU / NYU depth RMSE, lower is better):
+
+    <div class="table-wrap">
+
+    | Setting | IN-1k | ADE20k | NYU ↓ |
+    |---|---|---|---|
+    | No Gram | 88.2 | 50.3 | 0.307 |
+    | Gram teacher from 200k it., normal resolution | 88.0 | 53.6 | 0.285 |
+    | Gram teacher from 200k it., 2× resolution | 88.0 | 55.7 | 0.281 |
+    | Gram teacher from 100k it., 2× resolution | 87.9 | 55.7 | 0.284 |
+    | Gram teacher from 1M it., 2× resolution | 88.1 | 54.9 | 0.290 |
+
+    </div>
+
+    So: +5.4 mIoU on ADE20k for −0.2 on ImageNet. An early teacher is better than a late one: the late one has already lost some locality.
+  ru: |
+    ### Gram anchoring: почему признаки патчей портятся и как это исправить
+
+    **Проблема.** Обучайте модель 7B долго и следите за двумя вещами. Точность линейной пробы на ImageNet растёт. Линейная сегментация на VOC растёт примерно до 200k итераций, а потом **падает**; у модели 7B она заканчивает ниже собственного раннего уровня. Диагноз статьи: косинусная близость между токеном [CLS] и токенами патчей растёт во время обучения. Признаки патчей становятся более «глобальными» и менее локальными. Соседние патчи разных объектов начинают выглядеть похоже, и карты сходства шумят.
+
+    Это **не** артефакт больших норм, который чинят регистры. У DINOv3 уже есть 4 регистра, и нормы патчей стабильны.
+
+    **Решение.** Сохранить раннюю копию учителя — из времени, когда признаки патчей ещё были хорошими. Назовём её **Gram-учитель (Gram teacher)**. Затем просить ученика сохранять те же *попарные сходства* патчей, что у Gram-учителя. Пусть $X_S$ и $X_G$ — матрицы $P \times d$ L2-нормированных признаков патчей ученика и Gram-учителя ($P$ патчей). **Матрица Грама** $X X^\top$ содержит косинусное сходство каждой пары патчей. Лосс:
+    $$L_{\text{Gram}} = \big\| X_S X_S^\top - X_G X_G^\top \big\|_F^2 .$$
+    Словами: сами признаки могут меняться, но «какие патчи похожи» должно остаться как было. Поэтому этот лосс не спорит с лоссом DINO на [CLS].
+
+    **Как его используют.**
+
+    - Он включается **после** основного 1M итераций, как фаза доработки, и всё равно чинит признаки, которые уже испортились. Выигрыш на плотных задачах появляется примерно за 10k итераций.
+    - Gram-учитель — ранний EMA-учитель. Его обновляют каждые 10k итераций (не больше 3 раз), $w_{\text{Gram}} = 2$. Лосс применяют только к глобальным кропам.
+    - Лосс доработки: $L_{\text{Ref}} = w_D L_{\text{DINO}} + L_{\text{iBOT}} + w_{DK} L_{\text{KoLeo}} + w_{\text{Gram}} L_{\text{Gram}}$.
+    - **Gram-учитель в высоком разрешении.** Gram-учителю дают картинки в 2 раза большего разрешения, а затем уменьшают его признаки патчей в 2 раза (бикубически). Цели чище; примерно +2 mIoU на ADE20k.
+
+    **Что это дало** (модель 7B; линейная проба ImageNet-1k / ADE20k mIoU / RMSE глубины NYU, меньше лучше):
+
+    <div class="table-wrap">
+
+    | Вариант | IN-1k | ADE20k | NYU ↓ |
+    |---|---|---|---|
+    | Без Gram | 88,2 | 50,3 | 0,307 |
+    | Gram-учитель с 200k итераций, обычное разрешение | 88,0 | 53,6 | 0,285 |
+    | Gram-учитель с 200k итераций, разрешение 2× | 88,0 | 55,7 | 0,281 |
+    | Gram-учитель с 100k итераций, разрешение 2× | 87,9 | 55,7 | 0,284 |
+    | Gram-учитель с 1M итераций, разрешение 2× | 88,1 | 54,9 | 0,290 |
+
+    </div>
+
+    Итого: +5,4 mIoU на ADE20k ценой −0,2 на ImageNet. Ранний учитель лучше позднего: поздний уже потерял часть локальности.
+dinov3.rest:
+  en: |
+    ### The high-resolution step
+
+    After Gram refinement comes a short **high-resolution adaptation**: 10k iterations with global crops of 512 or 768 px and local crops of 112 to 336 px, mixed by fixed probabilities. Gram anchoring stays on, with the 7B model as its own Gram teacher at up to 1152 px. The paper calls Gram anchoring "essential" in this step; without it the dense features degrade again.
+
+    The effect: ImageNet gains a little; ADE20k and DAVIS keep improving as the input resolution grows; the features stay stable at resolutions above 4k.
+
+    ### The distilled family, including ConvNeXt
+
+    Almost nobody runs a 7B backbone. The released family is **distilled** from the 7B teacher. The teacher is fixed (no EMA teacher), the objective is the same, and there is no Gram term. Each student trains 1M iterations plus a 250k cosine cool-down, then gets the high-resolution phase.
+
+    - **ViTs:** S (21M), S+ (29M), B (86M), L (0.3B), H+ (0.84B), all with patch 16.
+    - **ConvNeXts:** T (29M), S (50M), B (89M), L (198M). The stated reason: transformers "often do not lend themselves well to quantization", while quantizing convolutional nets is well understood. That matters for edge devices. See [CNN architectures](../cnn-architectures/) for ConvNeXt itself.
+    - **Multi-student distillation.** The expensive part is the 7B teacher's forward pass. So the teacher runs once per batch, spread over all GPUs, and its outputs are shared with every student group. The group sizes are tuned so all students take the same time per step.
+
+    Compute per image (GFLOPs at 256 px / 512 px): ConvNeXt-T 5 / 20, ViT-S 12 / 63, ViT-B 47 / 216, ViT-L 163 / 721, ViT-H+ 450 / 1903, ViT-7B 3550 / 14515. So at 512 px the 7B costs $14{,}515 / 721 \approx 20\times$ a ViT-L.
+
+    ### The satellite model
+
+    The same recipe on **SAT-493M**: 493 million 512 × 512 RGB crops of Maxar satellite imagery at 0.6 m per pixel. The paper trains a 7B satellite model and distils it into a ViT-L.
+
+    The honest result: the **satellite** model is best for metric tasks such as canopy height (for example, mean absolute error on Open-Canopy 2.02 m against 2.42 m for the previous best, Tolan et al. 2024). The **web** 7B model is as good or better on many semantic remote-sensing tasks (GEO-Bench classification mean 81.6 vs 81.1 for the satellite 7B). The paper reports that its frozen satellite and web models together set a new state of the art on 12 of 15 classification, segmentation and detection tasks. Lesson: domain pretraining helps most where the signal is physical (height, texture at a fixed scale), less where it is semantic.
+
+    ### dino.txt: adding text
+
+    DINOv3 itself has no text encoder. **dino.txt** (Jose et al., 2025) trains one afterwards, in the LiT style: the vision backbone stays frozen (DINOv3 ViT-L plus 2 new trainable transformer layers), and a text encoder trained from scratch is aligned to it. The image side uses the [CLS] token concatenated with the mean of the patch tokens.
+
+    Reported numbers, all for ViT-L-size models at the same sequence length of 576 (ImageNet-1k zero-shot / ADE20k open-vocabulary segmentation mIoU): DINOv3 dino.txt 82.3 / 24.7; SigLIP 2 83.1 / 10.8; Perception Encoder 83.5 / 17.6; the original dino.txt on DINOv2 81.6 / 19.2. So it is a little behind the best CLIP-style models on global zero-shot and retrieval, and far ahead on dense open-vocabulary segmentation. For how LiT freezes the image tower, see [the CLIP family](../contrastive-clip/#family).
+
+    ### The licence
+
+    DINOv2 is **Apache 2.0**. DINOv3 is not. It uses a custom **DINOv3 License** (dated August 19, 2025):
+
+    - You may use, copy, modify and redistribute the models and derivatives, royalty-free. Meta's release blog calls it a **commercial licence**, so commercial use is allowed under its terms.
+    - You must redistribute under the same terms with a copy of the licence, and acknowledge DINOv3 in publications.
+    - It forbids some uses: military and warfare, nuclear, espionage, weapons, and uses covered by ITAR. You must follow trade-control and sanctions law.
+    - The licence ends if you sue Meta over IP in this area; Meta may update the terms.
+    - Downloads are **gated**: on Hugging Face you request access and accept the licence; on GitHub you request the weights by a form.
+
+    For a product, the practical point is: a custom licence needs a legal review, and gated weights need a download process in your pipeline. This page is not legal advice.
+  ru: |
+    ### Шаг высокого разрешения
+
+    После доработки с Gram идёт короткая **адаптация к высокому разрешению**: 10k итераций с глобальными кропами 512 или 768 px и локальными от 112 до 336 px, смешанными по заданным вероятностям. Gram anchoring остаётся включённым, а Gram-учитель — сама модель 7B на разрешении до 1152 px. Статья называет Gram anchoring на этом шаге «необходимым»; без него плотные признаки снова портятся.
+
+    Эффект: ImageNet немного растёт; ADE20k и DAVIS продолжают улучшаться с ростом входного разрешения; признаки стабильны на разрешениях выше 4k.
+
+    ### Дистиллированное семейство, включая ConvNeXt
+
+    Backbone на 7B почти никто не запускает. Выпущенное семейство **дистиллировано** из учителя 7B. Учитель неподвижен (без EMA-учителя), цель та же, слагаемого Gram нет. Каждый ученик обучается 1M итераций плюс 250k итераций косинусного охлаждения, затем проходит фазу высокого разрешения.
+
+    - **ViT:** S (21M), S+ (29M), B (86M), L (0,3B), H+ (0,84B), все с патчем 16.
+    - **ConvNeXt:** T (29M), S (50M), B (89M), L (198M). Причина в статье: трансформеры «часто плохо поддаются квантизации», а квантизация свёрточных сетей хорошо изучена. Это важно для edge-устройств. Про сам ConvNeXt смотрите на странице [архитектуры CNN](../cnn-architectures/).
+    - **Дистилляция сразу нескольких учеников.** Самое дорогое — прямой проход учителя 7B. Поэтому учитель считается один раз на batch, распределённо по всем GPU, и его выходы раздаются всем группам учеников. Размеры групп подобраны так, чтобы все ученики тратили на шаг одинаковое время.
+
+    Вычисления на картинку (GFLOPs при 256 px / 512 px): ConvNeXt-T 5 / 20, ViT-S 12 / 63, ViT-B 47 / 216, ViT-L 163 / 721, ViT-H+ 450 / 1903, ViT-7B 3550 / 14515. То есть на 512 px модель 7B стоит $14\,515 / 721 \approx 20$ раз больше ViT-L.
+
+    ### Спутниковая модель
+
+    Тот же рецепт на **SAT-493M**: 493 миллиона RGB-кропов 512 × 512 спутниковых снимков Maxar с разрешением 0,6 м на пиксель. Статья обучает спутниковую модель 7B и дистиллирует её в ViT-L.
+
+    Честный результат: **спутниковая** модель лучше всего на метрических задачах, например на высоте полога леса (средняя абсолютная ошибка на Open-Canopy 2,02 м против 2,42 м у прежнего лучшего, Tolan et al. 2024). **Веб**-модель 7B так же хороша или лучше на многих семантических задачах дистанционного зондирования (среднее по классификации GEO-Bench 81,6 против 81,1 у спутниковой 7B). Статья сообщает, что замороженные спутниковая и веб-модели вместе дают новый state of the art на 12 задачах из 15 (классификация, сегментация, детекция). Вывод: доменное предобучение сильнее всего помогает там, где сигнал физический (высота, текстура в фиксированном масштабе), и слабее там, где он семантический.
+
+    ### dino.txt: добавляем текст
+
+    У самого DINOv3 нет текстового энкодера. **dino.txt** (Jose et al., 2025) обучает его потом, в стиле LiT: визуальный backbone заморожен (DINOv3 ViT-L плюс 2 новых обучаемых слоя трансформера), а текстовый энкодер, обученный с нуля, выравнивают под него. Со стороны картинки берут токен [CLS], склеенный со средним по токенам патчей.
+
+    Числа из статьи, все для моделей размера ViT-L при одной длине последовательности 576 (zero-shot на ImageNet-1k / open-vocabulary сегментация ADE20k, mIoU): DINOv3 dino.txt 82,3 / 24,7; SigLIP 2 83,1 / 10,8; Perception Encoder 83,5 / 17,6; исходный dino.txt на DINOv2 81,6 / 19,2. То есть он немного отстаёт от лучших моделей в стиле CLIP на глобальном zero-shot и поиске и сильно впереди на плотной open-vocabulary сегментации. Как LiT замораживает башню картинок, смотрите в [семействе CLIP](../contrastive-clip/#family).
+
+    ### Лицензия
+
+    DINOv2 распространяется под **Apache 2.0**. DINOv3 — нет. У него своя **DINOv3 License** (от 19 августа 2025):
+
+    - Можно использовать, копировать, изменять и распространять модели и производные работы без отчислений. Блог Meta о релизе называет её **коммерческой лицензией**, так что коммерческое использование разрешено на её условиях.
+    - Распространять нужно на тех же условиях с копией лицензии и упоминать DINOv3 в публикациях.
+    - Запрещены некоторые применения: военные, ядерные, шпионаж, оружие и всё, что попадает под ITAR. Нужно соблюдать законы об экспортном контроле и санкциях.
+    - Лицензия прекращается, если вы судитесь с Meta по IP в этой области; Meta может менять условия.
+    - Скачивание **по запросу (gated)**: на Hugging Face нужно запросить доступ и принять лицензию; на GitHub веса запрашивают через форму.
+
+    Для продукта практический вывод такой: своя лицензия требует юридической проверки, а gated-веса требуют процесса скачивания в вашем пайплайне. Эта страница не юридическая консультация.
+dinov3bench.teaser: { en: "the benchmark tables as the paper reports them: dense probes, classification, the distilled ViT-L against SigLIP 2 and PE, video, OCR-heavy tasks, and full systems on a frozen 7B", ru: "таблицы бенчмарков так, как их приводит статья: плотные пробы, классификация, дистиллированная ViT-L против SigLIP 2 и PE, видео, задачи с текстом на картинке и полные системы на замороженной 7B" }
+dinov3bench.body:
+  en: |
+    All numbers below are from the DINOv3 paper, with its own protocols: frozen backbone, linear or light heads, high input resolution. They show where DINOv3 leads and where it does not. They are not directly comparable to numbers in other papers (see [evaluation](#eval)).
+
+    **Dense linear probes** (ADE20k and Cityscapes and VOC mIoU, higher is better; NYU and KITTI depth RMSE, lower is better):
+
+    <div class="table-wrap">
+
+    | Model | ADE20k | Cityscapes | VOC | NYU ↓ | KITTI ↓ |
+    |---|---|---|---|---|---|
+    | DINOv3 7B | 55.9 | 81.1 | 86.6 | 0.309 | 2.346 |
+    | AM-RADIOv2.5 g | 53.0 | 78.4 | 85.4 | 0.340 | 2.918 |
+    | DINOv2 g | 49.5 | 75.6 | 83.1 | 0.372 | 2.624 |
+    | PEspatial G | 49.3 | 73.2 | 82.7 | 0.362 | 3.082 |
+    | Web-DINO 7B | 42.7 | 68.3 | 76.1 | 0.466 | 3.158 |
+    | SigLIP 2 g | 42.7 | 64.8 | 72.7 | 0.494 | 3.273 |
+    | PEcore G | 38.9 | 61.1 | 69.2 | 0.590 | 4.119 |
+
+    </div>
+
+    Here DINOv3 leads clearly: +6.4 mIoU on ADE20k over DINOv2 and +13.2 over SigLIP 2.
+
+    **Global classification** (linear probe; ImageNet-1k val and ObjectNet): DINOv3 7B 88.4 / 79.0; PEcore G 89.3 / 80.2; SigLIP 2 g 89.1 / 78.6; DINOv2 g 87.3 / 66.4. So the best **weakly supervised** (image–text) models are still a little ahead on ImageNet. DINOv3 closes most of the gap and jumps far ahead of DINOv2 on ObjectNet. On fine-grained iNat21 it leads (89.8 vs 87.0 for PEcore G).
+
+    **The distilled ViT-L against same-size models** (IN-ReaL / ObjectNet / ADE20k / NYU ↓ / DAVIS J&F):
+
+    <div class="table-wrap">
+
+    | ViT-L model | IN-ReaL | ObjectNet | ADE20k | NYU ↓ | DAVIS |
+    |---|---|---|---|---|---|
+    | DINOv3 L | 90.2 | 74.8 | 54.9 | 0.352 | 79.9 |
+    | SigLIP 2 L | 90.1 | 75.0 | 43.6 | 0.484 | 66.3 |
+    | PEcore L | 90.1 | 74.9 | 39.7 | 0.650 | 48.2 |
+    | DINOv2 L | 89.7 | 64.7 | 48.8 | 0.394 | 73.4 |
+
+    </div>
+
+    Global scores are a tie with the CLIP-style models; dense scores are far ahead.
+
+    **Video.** Tracking by propagating patch features, DAVIS J&F at the largest resolution: 83.3 for DINOv3 vs 76.6 for DINOv2. Video classification with an attentive probe: on Something-Something v2, V-JEPA 2 is ahead (73.8 vs 70.1); on Kinetics-400 (single clip) DINOv3 is ahead (87.8 vs 83.3), level with PEcore (87.9).
+
+    **Text in images** (an appendix table of OCR-heavy classification: traffic signs, logos, products). DINOv3 is much better than DINOv2 (for example Logo-2K+ 86.0 vs 52.9) but behind PE-core (93.2). The paper says the gap to weakly supervised models "remains large".
+
+    **Full systems on a frozen 7B backbone.** COCO detection with a Plain-DETR decoder (about 100M trainable parameters): 66.1 mAP with test-time augmentation, just above the best earlier results in its table (66.0 for PEspatial with DETA, 65.9 for EVA-02 with Co-DETR). ADE20k semantic segmentation with a Mask2Former-style decoder: 63.0 mIoU with test-time augmentation, equal to the best earlier result in its table (ONE-PEACE, 63.0). Monocular depth with the Depth Anything V2 pipeline on a frozen backbone: NYU relative error 4.3 vs 4.4 for DAv2. The point is that a **frozen** backbone plus a trained decoder reached the level of fully fine-tuned systems.
+  ru: |
+    Все числа ниже из статьи DINOv3, с её собственными протоколами: замороженный backbone, линейные или лёгкие головы, высокое входное разрешение. Они показывают, где DINOv3 впереди, а где нет. Напрямую сравнивать их с числами других статей нельзя (см. [оценку](#eval)).
+
+    **Плотные линейные пробы** (mIoU на ADE20k, Cityscapes и VOC, больше лучше; RMSE глубины на NYU и KITTI, меньше лучше):
+
+    <div class="table-wrap">
+
+    | Модель | ADE20k | Cityscapes | VOC | NYU ↓ | KITTI ↓ |
+    |---|---|---|---|---|---|
+    | DINOv3 7B | 55,9 | 81,1 | 86,6 | 0,309 | 2,346 |
+    | AM-RADIOv2.5 g | 53,0 | 78,4 | 85,4 | 0,340 | 2,918 |
+    | DINOv2 g | 49,5 | 75,6 | 83,1 | 0,372 | 2,624 |
+    | PEspatial G | 49,3 | 73,2 | 82,7 | 0,362 | 3,082 |
+    | Web-DINO 7B | 42,7 | 68,3 | 76,1 | 0,466 | 3,158 |
+    | SigLIP 2 g | 42,7 | 64,8 | 72,7 | 0,494 | 3,273 |
+    | PEcore G | 38,9 | 61,1 | 69,2 | 0,590 | 4,119 |
+
+    </div>
+
+    Здесь DINOv3 явно впереди: +6,4 mIoU на ADE20k к DINOv2 и +13,2 к SigLIP 2.
+
+    **Глобальная классификация** (линейная проба; ImageNet-1k val и ObjectNet): DINOv3 7B 88,4 / 79,0; PEcore G 89,3 / 80,2; SigLIP 2 g 89,1 / 78,6; DINOv2 g 87,3 / 66,4. То есть лучшие модели со **слабой разметкой** (картинка–текст) всё ещё немного впереди на ImageNet. DINOv3 закрывает большую часть разрыва и сильно обходит DINOv2 на ObjectNet. На fine-grained iNat21 он впереди (89,8 против 87,0 у PEcore G).
+
+    **Дистиллированная ViT-L против моделей того же размера** (IN-ReaL / ObjectNet / ADE20k / NYU ↓ / DAVIS J&F):
+
+    <div class="table-wrap">
+
+    | Модель ViT-L | IN-ReaL | ObjectNet | ADE20k | NYU ↓ | DAVIS |
+    |---|---|---|---|---|---|
+    | DINOv3 L | 90,2 | 74,8 | 54,9 | 0,352 | 79,9 |
+    | SigLIP 2 L | 90,1 | 75,0 | 43,6 | 0,484 | 66,3 |
+    | PEcore L | 90,1 | 74,9 | 39,7 | 0,650 | 48,2 |
+    | DINOv2 L | 89,7 | 64,7 | 48,8 | 0,394 | 73,4 |
+
+    </div>
+
+    Глобальные результаты — ничья с моделями в стиле CLIP; плотные — далеко впереди.
+
+    **Видео.** Трекинг через распространение признаков патчей, DAVIS J&F на самом большом разрешении: 83,3 у DINOv3 против 76,6 у DINOv2. Классификация видео с attentive-пробой: на Something-Something v2 впереди V-JEPA 2 (73,8 против 70,1); на Kinetics-400 (один клип) впереди DINOv3 (87,8 против 83,3), наравне с PEcore (87,9).
+
+    **Текст на картинках** (таблица в приложении: классификация, где важен текст — дорожные знаки, логотипы, товары). DINOv3 намного лучше DINOv2 (например, Logo-2K+ 86,0 против 52,9), но позади PE-core (93,2). Статья пишет, что разрыв с моделями со слабой разметкой «остаётся большим».
+
+    **Полные системы на замороженной 7B.** Детекция на COCO с декодером Plain-DETR (около 100M обучаемых параметров): 66,1 mAP с test-time augmentation, чуть выше лучших прежних результатов в её таблице (66,0 у PEspatial с DETA, 65,9 у EVA-02 с Co-DETR). Семантическая сегментация ADE20k с декодером в стиле Mask2Former: 63,0 mIoU с test-time augmentation, наравне с лучшим прежним результатом в таблице (ONE-PEACE, 63,0). Монокулярная глубина в пайплайне Depth Anything V2 на замороженном backbone: относительная ошибка на NYU 4,3 против 4,4 у DAv2. Смысл в том, что **замороженный** backbone плюс обученный декодер вышел на уровень систем с полным fine-tuning.
+dinov3.practice:
+  en: |
+    ### What DINOv3 changes for a practitioner
+
+    - **Dense tasks from a frozen backbone got much better.** If you segment, estimate depth, match keypoints or track, try a frozen DINOv3 ViT-S/B/L with a small head first. Fine-tuning is now often optional.
+    - **Pick a distilled model, not the 7B.** ViT-L or H+ keeps most of the quality at about 1/20 or 1/8 of the compute. ConvNeXt students exist for edge devices and quantization.
+    - **Patch 16, not 14.** At 224 px that is $(224/16)^2 = 196$ patches instead of $(224/14)^2 = 256$. Your feature-map size, upsampling and caches change. Check the grid from the input size: $H/16 \times W/16$.
+    - **High resolution works.** The features stay stable at high input resolution, so run dense tasks at 512 px or more if latency allows. Tokens grow as $(H/16)^2$: 512 px is 1,024 patches, 1024 px is 4,096.
+    - **Outputs to use.** After the final LayerNorm: [CLS] for image-level tasks, patch tokens for dense ones, and skip the 4 register tokens. The paper notes a few feature dimensions with very large values in intermediate layers; normalise (BatchNorm or PCA) before using those.
+    - **Still use CLIP-style encoders** when you need text alignment out of the box, OCR or document understanding, or a VLM encoder that was trained with language.
+    - **Check the licence.** DINOv2 stays Apache 2.0. DINOv3 is a custom, gated licence; plan legal review and downloads.
+  ru: |
+    ### Что DINOv3 меняет для практика
+
+    - **Плотные задачи на замороженном backbone стали намного лучше.** Если вы сегментируете, оцениваете глубину, сопоставляете ключевые точки или трекаете, сначала попробуйте замороженный DINOv3 ViT-S/B/L с маленькой головой. Fine-tuning теперь часто необязателен.
+    - **Берите дистиллированную модель, а не 7B.** ViT-L или H+ сохраняют большую часть качества примерно за 1/20 или 1/8 вычислений. Для edge-устройств и квантизации есть ученики ConvNeXt.
+    - **Патч 16, а не 14.** При 224 px это $(224/16)^2 = 196$ патчей вместо $(224/14)^2 = 256$. Меняются размер карты признаков, апсемплинг и кэши. Считайте сетку от размера входа: $H/16 \times W/16$.
+    - **Высокое разрешение работает.** Признаки стабильны на большом входном разрешении, так что запускайте плотные задачи на 512 px и выше, если позволяет задержка. Число токенов растёт как $(H/16)^2$: 512 px — это 1024 патча, 1024 px — 4096.
+    - **Какие выходы брать.** После финального LayerNorm: [CLS] для задач на уровне картинки, токены патчей для плотных, а 4 токена регистров пропускать. Статья отмечает несколько измерений признаков с очень большими значениями в промежуточных слоях; перед использованием их нормируют (BatchNorm или PCA).
+    - **Энкодеры в стиле CLIP всё ещё нужны**, когда требуется выравнивание с текстом из коробки, OCR или понимание документов, или энкодер для VLM, обученный с языком.
+    - **Проверьте лицензию.** DINOv2 остаётся под Apache 2.0. У DINOv3 своя лицензия с доступом по запросу; заложите юридическую проверку и процесс скачивания.
+
+# ---------- MIM ----------
+h.mim: { en: "Masked image modelling: BEiT, MAE, SimMIM, data2vec", ru: "Masked image modelling: BEiT, MAE, SimMIM, data2vec" }
+mim.body:
+  en: |
+    The other big family hides parts of the image and asks the model to fill them in, like BERT does with words.
+
+    - **BEiT** (Bao et al., 2021). Turn each patch into a discrete token with a pretrained image tokenizer (the DALL-E dVAE, vocabulary 8192). Mask about 40% of the patches in blocks and predict their tokens. ViT-B reached 83.2% after fine-tuning on ImageNet-1k, against 81.8% for DeiT trained with labels.
+    - **MAE** (He et al., 2021). Mask 75% of the patches, encode only the visible 25%, and rebuild the **pixels** with a small decoder. The basics are on the [ViT page](../vit-patching/#pretrain); here only what matters for SSL.
+    - **SimMIM** (Xie et al., 2021). Even simpler: random masking with large mask patches (32 × 32), regress raw pixels, use a single linear layer as the "decoder". Also works with Swin (hierarchical) encoders. ViT-B: 83.8% fine-tuned.
+    - **data2vec** (Baevski et al., 2022). The target is not pixels but the **features** of an EMA teacher that sees the full input: the average of its top 8 blocks. The same method works for speech, text and images. This is the bridge to latent prediction below.
+
+    **Why MIM features usually need fine-tuning.** The MAE paper shows that linear probing and fine-tuning are "largely uncorrelated". MAE ViT-L gets 73.5% with a linear probe, but fine-tuning just the last block lifts it to 81.0%. In DINOv2's table, MAE ViT-H/14 gets 76.6% linear and only 49.4% k-NN, while DINOv2 ViT-g gets 86.5% and 83.5%. The reason: pixel reconstruction keeps low-level detail (textures, colours) that a linear layer cannot turn into classes, but a few trainable layers can. Contrastive and DINO-style methods compress toward semantic, linearly separable features. So: **MIM = strong start for fine-tuning and dense tasks; DINO-style = strong frozen features.** This matches the rule on the [contrastive page](../contrastive-clip/#family). MIM is also cheap (MAE's encoder sees a quarter of the tokens), and SAM's image encoder is an MAE-pretrained ViT (see [segmentation](../segmentation/)).
+  ru: |
+    Другое большое семейство прячет часть картинки и просит модель её дорисовать — как BERT со словами.
+
+    - **BEiT** (Bao et al., 2021). Каждый патч превращают в дискретный токен готовым токенизатором картинок (dVAE из DALL-E, словарь 8192). Блоками маскируют около 40% патчей и предсказывают их токены. ViT-B дошёл до 83,2% после fine-tuning на ImageNet-1k против 81,8% у DeiT, обученного с метками.
+    - **MAE** (He et al., 2021). Маскируют 75% патчей, кодируют только видимые 25% и восстанавливают **пиксели** маленьким декодером. Основы — на [странице про ViT](../vit-patching/#pretrain); здесь только то, что важно для SSL.
+    - **SimMIM** (Xie et al., 2021). Ещё проще: случайное маскирование крупными масками (32 × 32), регрессия сырых пикселей, в роли «декодера» один линейный слой. Работает и с иерархическими энкодерами Swin. ViT-B: 83,8% после fine-tuning.
+    - **data2vec** (Baevski et al., 2022). Цель — не пиксели, а **признаки** EMA-учителя, который видит весь вход: среднее по его верхним 8 блокам. Один и тот же метод работает для речи, текста и картинок. Это мост к предсказанию в латентах ниже.
+
+    **Почему признакам MIM обычно нужен fine-tuning.** Статья MAE показывает, что линейная проба и fine-tuning «в основном не коррелируют». MAE ViT-L даёт 73,5% с линейной пробой, но fine-tuning одного последнего блока поднимает это до 81,0%. В таблице DINOv2 у MAE ViT-H/14 76,6% линейной пробы и лишь 49,4% k-NN, а у DINOv2 ViT-g — 86,5% и 83,5%. Причина: восстановление пикселей сохраняет низкоуровневые детали (текстуры, цвета), которые линейный слой не может превратить в классы, а несколько обучаемых слоёв могут. Контрастивные методы и методы в стиле DINO сжимают признаки к семантическим и линейно разделимым. Итого: **MIM — сильный старт для fine-tuning и плотных задач; стиль DINO — сильные замороженные признаки.** Это совпадает с правилом на [странице про контрастивное обучение](../contrastive-clip/#family). MIM ещё и дёшев (энкодер MAE видит четверть токенов), а энкодер картинок SAM — это ViT, предобученный MAE (см. [сегментацию](../segmentation/)).
+
+# ---------- JEPA ----------
+h.jepa: { en: "Latent prediction: I-JEPA, V-JEPA and V-JEPA 2", ru: "Предсказание в латентах: I-JEPA, V-JEPA и V-JEPA 2" }
+jepa.body:
+  en: |
+    **JEPA** means *joint-embedding predictive architecture*. Like MIM, it hides parts of the input. Unlike MAE, it predicts the **features** of the hidden parts, not their pixels. The idea: the model should not waste capacity on details that cannot be predicted, such as the exact texture of leaves.
+
+    - **I-JEPA** (Assran et al., Meta, 2023). From one image, take a large **context** block and several **target** blocks. A context encoder sees only the context. A predictor must output the target blocks' features, as computed by an EMA target encoder on the full image. No hand-made augmentations (no colour jitter, no multi-crop). The design choices that matter: large target blocks and an informative, spread-out context. ViT-H/14 trained on 16 A100 GPUs in under 72 hours, and it beats MAE on linear probing.
+    - **V-JEPA** (Bardes et al., 2024). The same idea for video: mask big spacetime regions and predict their features. Trained on 2 million videos; a frozen ViT-H/16 reaches 81.9% on Kinetics-400 and 72.2% on Something-Something v2 with an attentive probe.
+    - **V-JEPA 2** (Meta, 2025). More than 1 million hours of video plus 1 million images, models up to 1B parameters (ViT-g). 77.3% on Something-Something v2. An action-conditioned version, V-JEPA 2-AC, is trained on under 62 hours of robot video and used for planning.
+
+    When JEPA-style models matter: motion and video understanding (Something-Something v2 needs motion, not just appearance), and world models for robotics. In DINOv3's own comparison, V-JEPA 2 still leads on SSv2.
+  ru: |
+    **JEPA** — это *joint-embedding predictive architecture*. Как и MIM, она прячет часть входа. В отличие от MAE, она предсказывает **признаки** спрятанных частей, а не их пиксели. Идея: модель не должна тратить ёмкость на непредсказуемые детали, например точную текстуру листьев.
+
+    - **I-JEPA** (Assran et al., Meta, 2023). Из одной картинки берут большой **контекстный** блок и несколько **целевых**. Энкодер контекста видит только контекст. Предиктор должен выдать признаки целевых блоков, которые EMA-энкодер цели посчитал по всей картинке. Никаких ручных аугментаций (ни colour jitter, ни multi-crop). Важные решения: большие целевые блоки и информативный, растянутый контекст. ViT-H/14 обучился на 16 GPU A100 меньше чем за 72 часа и обходит MAE по линейной пробе.
+    - **V-JEPA** (Bardes et al., 2024). Та же идея для видео: маскируют большие пространственно-временные области и предсказывают их признаки. Обучена на 2 миллионах видео; замороженная ViT-H/16 даёт 81,9% на Kinetics-400 и 72,2% на Something-Something v2 с attentive-пробой.
+    - **V-JEPA 2** (Meta, 2025). Больше 1 миллиона часов видео плюс 1 миллион картинок, модели до 1B параметров (ViT-g). 77,3% на Something-Something v2. Версия с условием на действия, V-JEPA 2-AC, обучена меньше чем на 62 часах видео с роботов и используется для планирования.
+
+    Когда модели в стиле JEPA важны: понимание движения и видео (Something-Something v2 требует движения, а не только внешнего вида) и модели мира для робототехники. В собственном сравнении DINOv3 на SSv2 всё ещё впереди V-JEPA 2.
+
+# ---------- language-free vs language-supervised ----------
+h.lang: { en: "Without language or with it: DINO vs CLIP and SigLIP", ru: "Без языка или с ним: DINO против CLIP и SigLIP" }
+lang.body:
+  en: |
+    CLIP-style encoders learn from image–text pairs (*language supervision*); DINO-style encoders learn from images alone. Which one is better depends on the task.
+
+    - **Dense and geometric tasks** (segmentation, depth, correspondence, tracking): language-free wins clearly. See the dense table in the DINOv3 section: ADE20k linear 55.9 for DINOv3 7B against 42.7 for SigLIP 2 g.
+    - **Zero-shot by text, retrieval by text**: only language-supervised models do this out of the box. dino.txt adds text to DINOv3 later, and is a little behind the best CLIP-style models on global zero-shot.
+    - **OCR, charts, documents**: language supervision wins, because captions often contain the text in the image. DINOv3's own appendix says the gap "remains large".
+    - **As the image encoder of a VLM**: Cambrian-1 found CLIP/SigLIP-style encoders better than DINOv2 overall, most of all on charts and OCR, with the gap shrinking with more data and tuning (see [multimodal LLMs](../../llm/multimodal-llms/)).
+
+    **Web-SSL** (Fan et al., 2025) tested whether this is about language or about data. They trained DINO-style models (Web-DINO, 1B to 7B) and CLIP on the **same** 2 billion MetaCLIP images, and evaluated them as VLM encoders on 16 VQA tasks. Findings:
+
+    - SSL scales better with model size and does not saturate at 7B; from about 5B parameters it passes CLIP on the average VQA score.
+    - OCR and chart performance keeps rising with more data seen.
+    - Data composition matters a lot: keeping only images that contain text (about 50% of the data) improved OCR and chart VQA by 6.4 points; a heavy filter (1.3%, mostly charts and documents) was best on OCR.
+
+    So a large part of "CLIP is better at OCR" is "CLIP saw images with text". It does not mean DINO-style encoders cannot learn it. For a product today: text-heavy → SigLIP-style; dense or geometric → DINOv3; both → use both encoders, or one with adapters.
+  ru: |
+    Энкодеры в стиле CLIP учатся на парах картинка–текст (*языковое обучение*); энкодеры в стиле DINO — только на картинках. Что лучше, зависит от задачи.
+
+    - **Плотные и геометрические задачи** (сегментация, глубина, соответствия, трекинг): без языка выигрывает явно. См. таблицу плотных проб в разделе DINOv3: линейная ADE20k 55,9 у DINOv3 7B против 42,7 у SigLIP 2 g.
+    - **Zero-shot по тексту, поиск по тексту**: из коробки это умеют только модели с языковым обучением. dino.txt добавляет текст к DINOv3 потом и немного отстаёт от лучших моделей в стиле CLIP на глобальном zero-shot.
+    - **OCR, графики, документы**: выигрывает языковое обучение, потому что подписи часто содержат текст с картинки. Собственное приложение DINOv3 говорит, что разрыв «остаётся большим».
+    - **Как энкодер картинок для VLM**: Cambrian-1 обнаружил, что энкодеры в стиле CLIP/SigLIP в целом лучше DINOv2, сильнее всего на графиках и OCR, а разрыв сокращается с ростом данных и настройкой (см. [мультимодальные LLM](../../llm/multimodal-llms/)).
+
+    **Web-SSL** (Fan et al., 2025) проверили, дело в языке или в данных. Они обучили модели в стиле DINO (Web-DINO, от 1B до 7B) и CLIP на **одних и тех же** 2 миллиардах картинок MetaCLIP и оценили их как энкодеры VLM на 16 задачах VQA. Выводы:
+
+    - SSL лучше масштабируется с размером модели и не насыщается на 7B; примерно с 5B параметров она обходит CLIP по среднему VQA.
+    - Результат на OCR и графиках продолжает расти с количеством увиденных данных.
+    - Состав данных очень важен: если оставить только картинки с текстом (около 50% данных), VQA на OCR и графиках растёт на 6,4 пункта; жёсткий фильтр (1,3%, в основном графики и документы) оказался лучшим на OCR.
+
+    Так что большая часть «CLIP лучше на OCR» — это «CLIP видел картинки с текстом». Это не значит, что энкодеры в стиле DINO не могут этому научиться. Для продукта сегодня: много текста → стиль SigLIP; плотные или геометрические задачи → DINOv3; и то и другое → два энкодера или один с адаптерами.
+
+# ---------- evaluation ----------
+h.eval: { en: "Evaluation: how SSL features are measured", ru: "Оценка: как измеряют признаки SSL" }
+eval.body:
+  en: |
+    An SSL model has no task of its own, so you measure it by what it gives other tasks. The standard protocols, from cheapest to most expensive:
+
+    - **k-NN.** No training at all. DINO's version: L2-normalise the features, find the $k = 20$ nearest training images by cosine similarity, and let each vote for its label with weight $\exp(\text{sim}/T)$, $T = 0.07$. Fast, and a good health check during pretraining.
+    - **Linear probe.** Freeze the backbone, train one linear layer on the features. It measures how *linearly* the classes are separated.
+    - **Fine-tuning.** Train the whole network. It measures how good the starting point is. MAE-style models look much better here than under a linear probe.
+    - **Low-shot.** Use 1% or 10% of the labels, or a few images per class. This is closest to why you use SSL in the first place.
+    - **Dense probes** on patch features: a linear layer per patch for semantic segmentation (ADE20k, mIoU) and monocular depth (NYUv2, RMSE); keypoint correspondence between two images (SPair-71k, NAVI); video object segmentation by propagating labels through patch similarities (DAVIS 2017, J&F).
+
+    The drill implements k-NN exactly like this, and the effective rank from the collapse section.
+  ru: |
+    У SSL-модели нет своей задачи, поэтому её измеряют тем, что она даёт другим задачам. Стандартные протоколы, от дешёвого к дорогому:
+
+    - **k-NN.** Никакого обучения. Вариант DINO: L2-нормировать признаки, найти $k = 20$ ближайших обучающих картинок по косинусной близости и дать каждой проголосовать за свою метку с весом $\exp(\text{sim}/T)$, $T = 0.07$. Быстро, и это хорошая проверка здоровья во время предобучения.
+    - **Линейная проба (linear probe).** Заморозить backbone и обучить один линейный слой на признаках. Измеряет, насколько классы разделяются *линейно*.
+    - **Fine-tuning.** Обучить всю сеть. Измеряет, насколько хороша стартовая точка. Модели в стиле MAE здесь выглядят намного лучше, чем под линейной пробой.
+    - **Low-shot.** Использовать 1% или 10% меток или несколько картинок на класс. Это ближе всего к тому, зачем вообще нужен SSL.
+    - **Плотные пробы** на признаках патчей: линейный слой на каждый патч для семантической сегментации (ADE20k, mIoU) и монокулярной глубины (NYUv2, RMSE); соответствие ключевых точек между двумя картинками (SPair-71k, NAVI); сегментация объектов в видео распространением меток через сходство патчей (DAVIS 2017, J&F).
+
+    В упражнении k-NN реализован именно так, а также эффективный ранг из раздела про коллапс.
+evaldeep.teaser: { en: "why the same model gets different numbers in different papers, and what to fix before you compare", ru: "почему одна и та же модель получает разные числа в разных статьях и что зафиксировать перед сравнением" }
+evaldeep.body:
+  en: |
+    Numbers for "linear probe on ImageNet" or "ADE20k linear" are **not comparable across papers** unless the protocol matches. What differs:
+
+    - **Input resolution and token count.** DINOv3 compares patch-16 models at 512 px and patch-14 models at 448 px, so both get $32 \times 32 = 1024$ patch tokens. A paper that runs everything at 224 px gets lower dense numbers for all models, and a different ranking.
+    - **Which features.** [CLS] only, [CLS] + mean of patches, the last layer or several layers concatenated, with or without the final LayerNorm, with a BatchNorm on top (DINOv3's dense probes use the normalised features plus a trained BatchNorm).
+    - **The head and its tuning.** Linear vs attentive probe vs a full decoder (Mask2Former, DPT); how many learning rates and weight decays were swept; augmentation during probe training.
+    - **Labels and splits.** ImageNet val vs ReaL labels; single-crop vs test-time augmentation; which COCO or ADE split.
+    - **Data overlap.** If the pretraining data contains near-copies of test images, scores go up. DINOv2 and DINOv3 remove near-duplicates of benchmark test sets during curation; a random web crawl does not. See [data splits and leakage](../../core/data-splits-leakage/).
+
+    The safe way to compare two backbones: run both yourself with one protocol, at the resolution and token budget you will use in production.
+  ru: |
+    Числа вида «линейная проба на ImageNet» или «линейная ADE20k» **несравнимы между статьями**, если протокол не совпадает. Что отличается:
+
+    - **Входное разрешение и число токенов.** DINOv3 сравнивает модели с патчем 16 на 512 px, а с патчем 14 на 448 px, чтобы обе получали $32 \times 32 = 1024$ токена патчей. Статья, которая запускает всё на 224 px, получает более низкие плотные числа для всех моделей и другой порядок.
+    - **Какие признаки.** Только [CLS], [CLS] + среднее по патчам, последний слой или склейка нескольких, с финальным LayerNorm или без, с BatchNorm сверху (плотные пробы DINOv3 используют нормированные признаки плюс обучаемый BatchNorm).
+    - **Голова и её настройка.** Линейная проба, attentive-проба или полный декодер (Mask2Former, DPT); сколько learning rate и weight decay перебрали; аугментации при обучении пробы.
+    - **Метки и разбиения.** ImageNet val или метки ReaL; один кроп или test-time augmentation; какое разбиение COCO или ADE.
+    - **Пересечение данных.** Если в данных предобучения есть почти-копии тестовых картинок, результаты растут. DINOv2 и DINOv3 при отборе убирают почти-дубликаты тестовых наборов бенчмарков; случайный обход интернета этого не делает. См. [разбиения данных и утечки](../../core/data-splits-leakage/).
+
+    Надёжный способ сравнить два backbone: прогнать оба самому по одному протоколу, на том разрешении и с тем бюджетом токенов, которые будут в продакшене.
+
+# ---------- code ----------
+h.code: { en: "Code: load DINOv3 or DINOv2, get features, train a linear probe", ru: "Код: загрузить DINOv3 или DINOv2, получить признаки, обучить линейную пробу" }
+code.body:
+  en: |
+    **DINOv3 through Hugging Face Transformers** (version 4.56 or later). The repositories are gated: accept the licence on the model page first.
+
+    ```python
+    import torch
+    from transformers import AutoImageProcessor, AutoModel
+    from transformers.image_utils import load_image
+
+    name = "facebook/dinov3-vitb16-pretrain-lvd1689m"
+    processor = AutoImageProcessor.from_pretrained(name)
+    model = AutoModel.from_pretrained(name).eval()
+
+    inputs = processor(images=load_image("photo.jpg"), return_tensors="pt")
+    with torch.inference_mode():
+        out = model(**inputs)
+
+    h = out.last_hidden_state                 # [B, 1 + R + N, D], after the final LayerNorm
+    R = model.config.num_register_tokens      # 4
+    p = model.config.patch_size               # 16
+    cls = h[:, 0]                             # [B, D], image-level feature (= out.pooler_output)
+    patches = h[:, 1 + R:]                    # [B, N, D], skip the register tokens
+    H, W = inputs["pixel_values"].shape[-2:]
+    grid = patches.unflatten(1, (H // p, W // p))   # [B, H/16, W/16, D] for dense heads
+    ```
+
+    Compute the grid from the actual `pixel_values` shape, not from the size you think the processor used.
+
+    **DINOv2 through torch.hub** (Apache 2.0, not gated). `forward_features` returns a dict with the normalised tokens:
+
+    ```python
+    model = torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14_reg").eval()   # "_reg" = with registers
+    with torch.inference_mode():
+        f = model.forward_features(x)        # x: [B, 3, H, W], H and W multiples of 14
+    cls, patches = f["x_norm_clstoken"], f["x_norm_patchtokens"]   # [B, D], [B, N, D]
+    ```
+
+    The DINOv3 GitHub repo also loads models by torch.hub (`dinov3_vits16`, …, `dinov3_vit7b16`, `dinov3_convnext_tiny`, …) from weights you download after the access request.
+
+    **A linear probe on cached features.** Extract once, cache, then train the head many times:
+
+    ```python
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+
+    def extract(loader):                              # loader yields (pixel_values, labels)
+        feats, ys = [], []
+        with torch.inference_mode():
+            for x, y in loader:
+                feats.append(model(pixel_values=x).pooler_output.float().cpu().numpy())
+                ys.append(y.numpy())
+        f = np.concatenate(feats)
+        return f / np.linalg.norm(f, axis=1, keepdims=True), np.concatenate(ys)
+
+    Xtr, ytr = extract(train_loader)
+    Xva, yva = extract(val_loader)
+    for C in [0.1, 1.0, 10.0]:                       # sweep the regularisation: probes are sensitive to it
+        clf = LogisticRegression(C=C, max_iter=2000).fit(Xtr, ytr)
+        print(C, clf.score(Xva, yva))
+    ```
+
+    For a dense probe, do the same per patch: a `Linear(D, n_classes)` on `grid`, upsample the logits to the mask size, and train with cross-entropy.
+  ru: |
+    **DINOv3 через Hugging Face Transformers** (версия 4.56 или новее). Репозитории с доступом по запросу: сначала примите лицензию на странице модели.
+
+    ```python
+    import torch
+    from transformers import AutoImageProcessor, AutoModel
+    from transformers.image_utils import load_image
+
+    name = "facebook/dinov3-vitb16-pretrain-lvd1689m"
+    processor = AutoImageProcessor.from_pretrained(name)
+    model = AutoModel.from_pretrained(name).eval()
+
+    inputs = processor(images=load_image("photo.jpg"), return_tensors="pt")
+    with torch.inference_mode():
+        out = model(**inputs)
+
+    h = out.last_hidden_state                 # [B, 1 + R + N, D], после финального LayerNorm
+    R = model.config.num_register_tokens      # 4
+    p = model.config.patch_size               # 16
+    cls = h[:, 0]                             # [B, D], признак всей картинки (= out.pooler_output)
+    patches = h[:, 1 + R:]                    # [B, N, D], токены регистров пропускаем
+    H, W = inputs["pixel_values"].shape[-2:]
+    grid = patches.unflatten(1, (H // p, W // p))   # [B, H/16, W/16, D] для плотных голов
+    ```
+
+    Считайте сетку по реальной форме `pixel_values`, а не по размеру, который, как вам кажется, выбрал процессор.
+
+    **DINOv2 через torch.hub** (Apache 2.0, без запроса доступа). `forward_features` возвращает словарь с нормированными токенами:
+
+    ```python
+    model = torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14_reg").eval()   # "_reg" = с регистрами
+    with torch.inference_mode():
+        f = model.forward_features(x)        # x: [B, 3, H, W], H и W кратны 14
+    cls, patches = f["x_norm_clstoken"], f["x_norm_patchtokens"]   # [B, D], [B, N, D]
+    ```
+
+    Репозиторий DINOv3 на GitHub тоже загружает модели через torch.hub (`dinov3_vits16`, …, `dinov3_vit7b16`, `dinov3_convnext_tiny`, …) из весов, скачанных после запроса доступа.
+
+    **Линейная проба на закэшированных признаках.** Извлеките признаки один раз, закэшируйте и обучайте голову много раз:
+
+    ```python
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+
+    def extract(loader):                              # loader выдаёт (pixel_values, labels)
+        feats, ys = [], []
+        with torch.inference_mode():
+            for x, y in loader:
+                feats.append(model(pixel_values=x).pooler_output.float().cpu().numpy())
+                ys.append(y.numpy())
+        f = np.concatenate(feats)
+        return f / np.linalg.norm(f, axis=1, keepdims=True), np.concatenate(ys)
+
+    Xtr, ytr = extract(train_loader)
+    Xva, yva = extract(val_loader)
+    for C in [0.1, 1.0, 10.0]:                       # перебираем регуляризацию: пробы к ней чувствительны
+        clf = LogisticRegression(C=C, max_iter=2000).fit(Xtr, ytr)
+        print(C, clf.score(Xva, yva))
+    ```
+
+    Для плотной пробы то же самое на каждый патч: `Linear(D, n_classes)` на `grid`, апсемплинг логитов до размера маски и обучение с cross-entropy.
+
+# ---------- production ----------
+h.prod: { en: "Using an SSL backbone in production", ru: "SSL backbone в продакшене" }
+prod.teaser: { en: "frozen backbone + many heads, patch features, continued pretraining on your domain, caching arithmetic, resolution and patch size, registers", ru: "замороженный backbone + много голов, признаки патчей, дообучение SSL на своём домене, арифметика кэша, разрешение и размер патча, регистры" }
+prod.body:
+  en: |
+    This is where SSL pays off: one backbone, many cheap heads.
+
+    - **Frozen backbone + heads.** Run the backbone once per image and feed several small heads: a classifier on [CLS], a segmentation head on the patch grid, an embedding for search. Adding a task is then a small training job, not a new model. The [CNN architectures](../cnn-architectures/) page makes the same multi-task point.
+    - **Use the patch features.** They give segmentation, depth, keypoint matching and "find this part in other images" almost for free. A PCA of the patch features to 3 dimensions, shown as RGB, is the quickest sanity check: objects and parts should show up as clean coloured regions.
+    - **Continued pretraining on your domain.** If your images are far from web photos (microscopy, satellite, X-ray, industrial), continue the SSL objective on your unlabelled images, starting from the public checkpoint. Keep a frozen copy to compare against. DINOv3's satellite model is the large-scale version of this idea: it won metric tasks and lost some semantic ones to the web model.
+    - **Cache features, carefully.** Example with a ViT-L (D = 1024) and 10 million images:
+      - [CLS] only, fp16: $10^7 \times 1024 \times 2$ bytes $\approx 20$ GB. Easy.
+      - All patches at 512 px: $1024$ tokens × 1024 × 2 bytes = 2 MiB per image, so about 21 TB for 10 million. Too much.
+      - So cache [CLS] plus pooled or PCA-reduced patches (for example 128 dimensions: $1024 \times 128 \times 2$ = 256 KiB per image, about 2.6 TB), or recompute patches on demand.
+      A cache is tied to one checkpoint, one resolution and one preprocessing. Version it.
+    - **Resolution and patch size.** Tokens grow as $(H/p)^2$ and attention cost grows faster. DINOv3 at 512 px gives 1,024 tokens; at 1024 px, 4,096. Pick the resolution on your validation set, because small objects and thin structures need it and large objects do not.
+    - **Registers.** DINOv3 has 4 built in. With DINOv2, use the `_reg` checkpoints for dense work, and always drop register tokens before building the patch grid. See [registers](../vit-patching/#registers).
+  ru: |
+    Здесь SSL окупается: один backbone, много дешёвых голов.
+
+    - **Замороженный backbone + головы.** Backbone запускают один раз на картинку и подают его выход нескольким маленьким головам: классификатор на [CLS], голова сегментации на сетке патчей, эмбеддинг для поиска. Новая задача — это тогда маленькое обучение, а не новая модель. Страница [архитектуры CNN](../cnn-architectures/) говорит то же про многозадачность.
+    - **Используйте признаки патчей.** Они дают сегментацию, глубину, сопоставление ключевых точек и «найди эту часть на других картинках» почти даром. PCA признаков патчей до 3 измерений, показанная как RGB, — самая быстрая проверка: объекты и их части должны выглядеть чистыми цветными областями.
+    - **Дообучение SSL на своём домене.** Если ваши картинки далеки от веб-фото (микроскопия, спутник, рентген, промышленные снимки), продолжите SSL-цель на своих неразмеченных картинках, начиная с публичного checkpoint. Держите замороженную копию для сравнения. Спутниковая модель DINOv3 — крупная версия этой идеи: она выиграла метрические задачи и уступила веб-модели часть семантических.
+    - **Кэшируйте признаки аккуратно.** Пример для ViT-L (D = 1024) и 10 миллионов картинок:
+      - Только [CLS] в fp16: $10^7 \times 1024 \times 2$ байта $\approx 20$ ГБ. Легко.
+      - Все патчи при 512 px: $1024$ токена × 1024 × 2 байта = 2 МиБ на картинку, то есть около 21 ТБ на 10 миллионов. Слишком много.
+      - Поэтому кэшируют [CLS] плюс усреднённые или сжатые PCA патчи (например, до 128 измерений: $1024 \times 128 \times 2$ = 256 КиБ на картинку, около 2,6 ТБ) или пересчитывают патчи по запросу.
+      Кэш привязан к одному checkpoint, одному разрешению и одной предобработке. Версионируйте его.
+    - **Разрешение и размер патча.** Число токенов растёт как $(H/p)^2$, а цена attention — быстрее. DINOv3 на 512 px даёт 1024 токена, на 1024 px — 4096. Разрешение выбирайте по валидации: мелким объектам и тонким структурам оно нужно, крупным — нет.
+    - **Регистры.** У DINOv3 их 4 встроенных. С DINOv2 для плотных задач берите checkpoint `_reg` и всегда выбрасывайте токены регистров перед построением сетки патчей. См. [регистры](../vit-patching/#registers).
+
+# ---------- Lead ----------
+h.lead: { en: "Lead decisions: build or reuse, data curation, and an eval suite", ru: "Решения уровня Lead: строить или брать готовое, отбор данных и набор оценок" }
+build.teaser: { en: "the ladder from a frozen public backbone to pretraining from scratch, with cost numbers", ru: "лестница от замороженного публичного backbone до предобучения с нуля, с числами стоимости" }
+build.body:
+  en: |
+    Most teams should never pretrain a foundation backbone. Climb this ladder only as far as the evidence pushes you:
+
+    1. **Frozen public backbone + heads.** Days of work. Try 2–3 candidates (DINOv3 ViT-B/L, DINOv2, a SigLIP-style model) on your eval suite.
+    2. **Fine-tune** the best one, fully or with adapters, if the frozen probe is not enough.
+    3. **Continued SSL pretraining** on your unlabelled domain images, from the public checkpoint. Worth it when the domain is far from the web and you have millions of images.
+    4. **Distil** a big public model into your own small architecture (a ConvNeXt or a small ViT) on your images, for latency, memory or quantization targets.
+    5. **Pretrain from scratch.** Only with a very different input (extra bands, depth sensors, 16-bit medical data), licence constraints that rule out the public weights, or a business that depends on owning the model.
+
+    **The cost of step 5 at the top end.** DINOv3's 7B pretraining alone was 61,440 H100 GPU-hours. At an *assumed* \$2 per GPU-hour that is about \$123k for one final run. The whole project, with ablations and the distilled family, was about 9 million GPU-hours: about \$18M at the same assumed price. You pay for the exploration, not the final run.
+
+    **What moves the decision:** how far your images are from web photos; how many unlabelled images you have; whether the licence of the best public model fits your product; latency and hardware targets; and whether dense tasks or text-heavy tasks dominate.
+  ru: |
+    Большинству команд никогда не нужно предобучать базовый backbone. Поднимайтесь по этой лестнице только так далеко, как толкают данные:
+
+    1. **Замороженный публичный backbone + головы.** Дни работы. Попробуйте 2–3 кандидата (DINOv3 ViT-B/L, DINOv2, модель в стиле SigLIP) на своём наборе оценок.
+    2. **Fine-tuning** лучшего из них, полный или с адаптерами, если замороженной пробы мало.
+    3. **Дообучение SSL** на своих неразмеченных картинках домена, от публичного checkpoint. Стоит того, когда домен далёк от интернета и картинок миллионы.
+    4. **Дистилляция** большой публичной модели в свою маленькую архитектуру (ConvNeXt или маленький ViT) на своих картинках — ради задержки, памяти или квантизации.
+    5. **Предобучение с нуля.** Только при сильно другом входе (дополнительные каналы, датчики глубины, 16-битные медицинские данные), при лицензии, которая исключает публичные веса, или если бизнес зависит от владения моделью.
+
+    **Цена шага 5 на верхнем краю.** Одно предобучение DINOv3 7B заняло 61 440 GPU-часов H100. При *предполагаемой* цене \$2 за GPU-час это около \$123k за один финальный запуск. Весь проект с абляциями и дистиллированным семейством — около 9 миллионов GPU-часов: около \$18M по той же предполагаемой цене. Платите вы за поиск, а не за финальный запуск.
+
+    **Что сдвигает решение:** насколько ваши картинки далеки от веб-фото; сколько у вас неразмеченных картинок; подходит ли лицензия лучшей публичной модели вашему продукту; цели по задержке и железу; и что важнее — плотные задачи или задачи с текстом.
+curate.teaser: { en: "what DINOv2 and DINOv3 teach about curating a billion images, including removing your eval sets from the pool", ru: "чему DINOv2 и DINOv3 учат в отборе миллиарда картинок, включая удаление ваших наборов оценки из пула" }
+curate.body:
+  en: |
+    The DINOv2 and DINOv3 ablations say the same thing: **curation is worth more than raw scale**. A pipeline that works:
+
+    1. **Deduplicate.** Remove exact and near copies with a copy-detection embedding. Duplicates waste compute and over-weight popular images.
+    2. **Remove near-duplicates of every evaluation set** you will report on, before training. Otherwise your probes measure memory, not features. This is the same leakage problem as in supervised learning; see [data splits and leakage](../../core/data-splits-leakage/).
+    3. **Balance by clustering.** Embed the pool, run (hierarchical) k-means and sample evenly over clusters, so rare concepts are not drowned by common ones. DINOv3 used 5 levels, down to 25k top-level clusters.
+    4. **Retrieve around seed sets** of images you care about (your product domain), and mix them in.
+    5. **Test the mix small.** DINOv3 compared data options at 200k iterations before the full run. Do the same at your scale with a small model and the real eval suite.
+    6. **Governance.** Know the source and licence of every image, handle faces and personal data, and keep the curation code and embeddings versioned so you can explain and repeat it.
+  ru: |
+    Абляции DINOv2 и DINOv3 говорят одно: **отбор данных ценнее сырого масштаба**. Рабочий пайплайн:
+
+    1. **Дедупликация.** Уберите точные и почти-копии эмбеддингом для обнаружения копий. Дубликаты тратят вычисления и завышают вес популярных картинок.
+    2. **Уберите почти-дубликаты каждого набора оценки**, по которому будете отчитываться, до обучения. Иначе пробы измеряют память, а не признаки. Это та же проблема утечки, что и в обучении с учителем; см. [разбиения данных и утечки](../../core/data-splits-leakage/).
+    3. **Баланс через кластеризацию.** Закодируйте пул, запустите (иерархический) k-means и берите картинки равномерно по кластерам, чтобы частые понятия не заглушали редкие. DINOv3 использовал 5 уровней, до 25k кластеров на верхнем уровне.
+    4. **Поиск вокруг эталонных наборов** картинок, которые вам важны (ваш продуктовый домен), и подмешивание найденного.
+    5. **Проверьте смесь в малом.** DINOv3 сравнивал варианты данных на 200k итерациях до полного запуска. Сделайте так же в своём масштабе: маленькая модель и настоящий набор оценок.
+    6. **Управление данными.** Знайте источник и лицензию каждой картинки, работайте с лицами и персональными данными по правилам и версионируйте код отбора и эмбеддинги, чтобы процесс можно было объяснить и повторить.
+suite.teaser: { en: "the eval suite to build before you pick a backbone, and the decision rule", ru: "набор оценок, который нужно собрать до выбора backbone, и правило решения" }
+suite.body:
+  en: |
+    Choose a backbone with your own suite, not with a leaderboard. A good suite takes a day to run on each candidate:
+
+    - **Your tasks, frozen.** k-NN and a linear probe on your labelled images (global); a linear segmentation or depth probe if you have dense tasks; retrieval recall if you search. Use small labelled sets: that is the SSL use case.
+    - **One protocol for all candidates.** The same resolution, the same token budget, the same feature choice and the same hyperparameter sweep.
+    - **Hard slices.** Small objects, rare classes, night or low-quality images, images with text if they matter, and images from the regions and groups your product serves. The DINOv3 paper itself reports lower accuracy on images from low-income households in a geographic fairness benchmark.
+    - **Cost at your target.** Latency and memory at the resolution you will serve, on the real hardware, after quantization if you will quantize.
+    - **Licence and access.** Can you ship it, and can your pipeline download it?
+
+    **Decision rule:** take the smallest model within your quality bar on the hard slices, at your latency budget, with a licence you can ship. Re-run the suite when a new backbone comes out; with cached eval features that is a cheap habit.
+  ru: |
+    Выбирайте backbone по своему набору оценок, а не по лидерборду. Хороший набор прогоняется на каждом кандидате за день:
+
+    - **Ваши задачи, замороженный backbone.** k-NN и линейная проба на ваших размеченных картинках (глобальные задачи); линейная проба сегментации или глубины, если есть плотные задачи; recall поиска, если вы ищете. Берите маленькие размеченные наборы: это и есть сценарий SSL.
+    - **Один протокол для всех кандидатов.** То же разрешение, тот же бюджет токенов, тот же выбор признаков и тот же перебор гиперпараметров.
+    - **Трудные срезы.** Мелкие объекты, редкие классы, ночные или плохие снимки, картинки с текстом, если это важно, и картинки из регионов и групп, которым служит ваш продукт. Статья DINOv3 сама сообщает о более низкой точности на картинках из домохозяйств с низким доходом в географическом бенчмарке справедливости.
+    - **Цена на вашей цели.** Задержка и память при том разрешении, на котором будете сервить, на настоящем железе, после квантизации, если будете квантизовать.
+    - **Лицензия и доступ.** Можно ли это выпускать и может ли пайплайн это скачать?
+
+    **Правило решения:** берите самую маленькую модель, которая проходит вашу планку качества на трудных срезах при вашем бюджете задержки и с лицензией, которую можно выпускать. Перезапускайте набор при выходе нового backbone; с закэшированными признаками оценки это дешёвая привычка.
+
+# ---------- traps ----------
+h.traps: { en: "Traps candidates fall into", ru: "Ловушки, в которые попадают кандидаты" }
+traps.list:
+  en: |
+    - "Self-supervised means contrastive." Contrastive is one family of five. DINO-style self-distillation, MIM (MAE) and latent prediction (JEPA) use no negatives at all.
+    - "The std of the embeddings looks fine, so there is no collapse." That rules out only complete collapse. Dimensional collapse keeps the std and loses directions; check the effective rank and a k-NN probe.
+    - "BYOL and SimSiam are proven not to collapse." It is an empirical result with partial theory (linear networks). Remove stop-gradient or the predictor and they do collapse.
+    - "MAE features are weak because the linear probe is low." MAE is built for fine-tuning: ViT-L goes from 73.5% linear to 81.0% when only the last block is fine-tuned, and MAE pretraining is strong for detection and segmentation.
+    - "DINO in Grounding DINO is the self-supervised DINO." It is a DETR-style detector (Zhang et al., 2022) with the same name.
+    - "DINOv3 beats everything." It leads dense tasks by a wide margin. On ImageNet linear PEcore G and SigLIP 2 g are slightly ahead, V-JEPA 2 leads Something-Something v2, and text-heavy tasks still favour CLIP-style models.
+    - "DINOv3 is open like DINOv2." DINOv2 is Apache 2.0. DINOv3 has its own licence with use restrictions and gated downloads.
+    - "Take the biggest model." The 7B costs about 20× a ViT-L at 512 px, and the distilled ViT-L and H+ keep most of the quality. Also, patch 16 vs 14 changes your token grid.
+  ru: |
+    - «Self-supervised значит контрастивное». Контрастивные — одно семейство из пяти. Self-distillation в стиле DINO, MIM (MAE) и предсказание в латентах (JEPA) вообще не используют негативы.
+    - «Std эмбеддингов в порядке, значит коллапса нет». Это исключает только полный коллапс. Размерный коллапс сохраняет std и теряет направления; проверяйте эффективный ранг и k-NN пробу.
+    - «Доказано, что BYOL и SimSiam не коллапсируют». Это экспериментальный результат с частичной теорией (линейные сети). Уберите stop-gradient или предиктор — и они коллапсируют.
+    - «Признаки MAE слабые, раз линейная проба низкая». MAE сделан для fine-tuning: ViT-L растёт с 73,5% линейной пробы до 81,0%, если дообучить только последний блок, а предобучение MAE сильно для детекции и сегментации.
+    - «DINO в Grounding DINO — это self-supervised DINO». Это детектор в стиле DETR (Zhang et al., 2022) с тем же именем.
+    - «DINOv3 лучше всех». Он с большим отрывом впереди на плотных задачах. На линейной пробе ImageNet немного впереди PEcore G и SigLIP 2 g, на Something-Something v2 впереди V-JEPA 2, а задачи с текстом на картинке всё ещё за моделями в стиле CLIP.
+    - «DINOv3 открыт, как DINOv2». DINOv2 под Apache 2.0. У DINOv3 своя лицензия с ограничениями использования и скачиванием по запросу.
+    - «Берём самую большую модель». 7B стоит примерно в 20 раз дороже ViT-L на 512 px, а дистиллированные ViT-L и H+ сохраняют большую часть качества. К тому же патч 16 вместо 14 меняет вашу сетку токенов.
